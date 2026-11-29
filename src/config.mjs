@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { studioDefaults } from './studio/defaults.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA = path.resolve(process.env.WAKIL_DATA || path.join(ROOT, 'data'));
@@ -15,6 +16,7 @@ export const paths = {
   aiWork: path.join(DATA, 'ai-work'),
   models: path.join(DATA, 'models'),
   docs: path.join(DATA, 'documents'),
+  studio: path.join(DATA, 'studio'),
   log: path.join(DATA, 'wakil.log'),
 };
 
@@ -68,6 +70,8 @@ export function defaults() {
     panel: { port: 8790, webhookPort: 8791, allowLan: false, password: '', preventSleep: true, publicUrl: '', autoTunnel: true },
     schedule: { reviewHour: 23, weeklyReport: true },
     study: { months: 12, maxChars: 300000, importHistory: true, weekly: true },
+    // Студия: ролики для Instagram из ваших видео и фото (src/studio/)
+    studio: { ...studioDefaults(), telegram: { ...studioDefaults().telegram, bindCode: crypto.randomBytes(5).toString('hex') } },
   };
 }
 

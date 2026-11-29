@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { config, paths, log } from './config.mjs';
+import { ffmpegPath } from './studio/ffmpeg.mjs';
 
 export const VOICE_ENGINES = {
   local: 'На этом компьютере (бесплатно)',
@@ -91,7 +92,7 @@ export async function decodeAudio(file) {
     } finally { d.free(); }
   }
   if (head === 'RIFF') return parseWav(buf);
-  const ffmpeg = findBin('ffmpeg');
+  const ffmpeg = ffmpegPath() || findBin('ffmpeg'); // ffmpeg ставится вместе с Вакилем (для Студии)
   if (ffmpeg) {
     const raw = await run(ffmpeg, ['-v', 'error', '-i', file, '-f', 'f32le', '-ac', '1', '-ar', '16000', '-']);
     return new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.length / 4));
@@ -101,7 +102,7 @@ export async function decodeAudio(file) {
     try { await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEF32@16000', '-c', '1', file, tmp]); return parseWav(fs.readFileSync(tmp)); }
     finally { fs.rm(tmp, { force: true }, () => {}); }
   }
-  throw new Error('этот формат аудио (mp4/m4a/mp3) можно расшифровать только с программой ffmpeg — или выберите расшифровку в облаке');
+  throw new Error('этот формат аудио (mp4/m4a/mp3) можно расшифровать только с программой ffmpeg (перезапустите Вакиль — лаунчер доставит её) — или выберите расшифровку в облаке');
 }
 
 // ---------- Whisper на компьютере ----------

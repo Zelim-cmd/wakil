@@ -99,6 +99,16 @@ CREATE TABLE IF NOT EXISTS documents (            -- документы для �
   title TEXT DEFAULT '', summary TEXT DEFAULT '', knowledge_file TEXT DEFAULT '', result TEXT DEFAULT '{}', error TEXT DEFAULT '',
   created_at INTEGER NOT NULL, done_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS studio_projects (      -- Студия: ролики для Instagram
+  id INTEGER PRIMARY KEY,
+  status TEXT DEFAULT 'draft',                    -- draft (собираем материалы) | working | ready | queued | publishing | published | error
+  step TEXT DEFAULT '',                           -- что делается сейчас: «пишу сценарий», «озвучиваю», «монтирую»
+  title TEXT DEFAULT '', prompt TEXT DEFAULT '', notes TEXT DEFAULT '[]', assets TEXT DEFAULT '[]',
+  plan TEXT DEFAULT 'null', voice TEXT DEFAULT '{}', result TEXT DEFAULT '{}',
+  video TEXT DEFAULT '', preview TEXT DEFAULT '', cover TEXT DEFAULT '', caption TEXT DEFAULT '',
+  scheduled_at INTEGER, published_at INTEGER, ig_media_id TEXT DEFAULT '', permalink TEXT DEFAULT '', insights TEXT DEFAULT '{}',
+  error TEXT DEFAULT '', via TEXT DEFAULT 'panel', tg_msg INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER
+);
 `;
 
 export function openDb(file) {

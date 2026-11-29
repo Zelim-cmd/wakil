@@ -24,6 +24,9 @@ const tunnel = await import('./tunnel.mjs');
 const telegram = await import('./telegram.mjs');
 const { preloadVoice } = await import('./voice.mjs');
 const { resumeDocuments } = await import('./documents.mjs');
+// Студия (ролики для Instagram): если что-то в ней сломается, Вакиль всё равно отвечает клиентам
+let studio = null, studioBot = null;
+try { studio = await import('./studio/index.mjs'); studioBot = await import('./studio/bot.mjs'); } catch (e) { console.error('Студия не загрузилась:', e); }
 
 loadConfig();
 openDb(paths.db);
@@ -52,7 +55,7 @@ async function syncWaQr() {
   }
 }
 await syncWaQr();
-onConfigChange(() => { syncWaQr(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); });
+onConfigChange(() => { syncWaQr(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); studioBot?.syncStudioBot().catch((e) => log('Студия:', e)); });
 if (!config().channels.waQr.enabled) {
   // чтобы панель показывала «выключен», даже пока модуль не загружен
   hub.register('waqr', { send: async () => ({ ok: false, error: 'WhatsApp (QR) выключен' }), status: () => ({ state: 'off' }) });
@@ -61,6 +64,8 @@ if (!config().channels.waQr.enabled) {
 startServers();
 tunnel.syncTunnel();
 telegram.syncTelegram().catch((e) => log('Telegram:', e));
+try { studio?.recoverStudio(); } catch (e) { log('Студия:', e); }
+studioBot?.syncStudioBot().catch((e) => log('Студия:', e));
 // модель распознавания голосовых загружаем заранее, чтобы первое голосовое клиента не ждало
 setTimeout(preloadVoice, 5000);
 // документы, которые не успели разобрать до перезапуска, — дочитываем
@@ -98,6 +103,8 @@ async function tick() {
       await notifyOwner('report', `📊 Неделя в цифрах\n${summaryText(7)}`);
     }
     await refreshInstagramToken();
+    // Студия: публикация по расписанию, статистика роликов, уборка
+    if (studio && config().studio?.enabled !== false) await studio.studioTick();
     // временные файлы ИИ старше суток
     try {
       for (const f of fs.readdirSync(paths.aiWork)) {
@@ -116,6 +123,7 @@ async function shutdown() {
   try { await waqr?.stop(); } catch {}
   try { tunnel.stop(); } catch {}
   try { telegram.stopTelegram(); } catch {}
+  try { studioBot?.stopStudioBot(); } catch {}
   try { closeDb(); } catch {}
   process.exit(0);
 }

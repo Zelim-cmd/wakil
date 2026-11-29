@@ -25,6 +25,8 @@ import {
 import { stats, analyst, exportCsv, EXPORT_NAMES } from './analytics.mjs';
 import { stageUpload, finishUpload, runStudy, studyStatus, saveProfile, deleteExample, fetchInstagramHistory } from './study.mjs';
 import { addDocument, listDocuments, deleteDocument, processDocument, DOC_ACCEPT, MAX_DOC_BYTES } from './documents.mjs';
+import { studioRoutes } from './studio/web.mjs';
+import { servePublic } from './studio/instagram.mjs';
 
 const WEB = path.join(ROOT, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ogg': 'audio/ogg', '.mp4': 'video/mp4' };
@@ -86,6 +88,7 @@ route('GET', '/api/overview', () => {
       lessons: get("SELECT COUNT(*) n FROM lessons WHERE status = 'active'").n,
       contacts: get("SELECT COUNT(*) n FROM contacts WHERE channel != 'test' AND imported = 0").n,
       archive: get('SELECT COUNT(*) n FROM contacts WHERE imported = 1').n,
+      studioReady: get("SELECT COUNT(*) n FROM studio_projects WHERE status = 'ready'").n,
     },
     events: all("SELECT * FROM events WHERE type IN ('notify','ai_limit','send_error') ORDER BY id DESC LIMIT 40").map((e) => ({ ...e, data: JSON.parse(e.data || '{}') })),
     lastReview: kvGet('last_review', null),
@@ -338,6 +341,9 @@ route('POST', '/api/test/reset', () => {
 
 function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
 
+// Студия: ролики для Instagram (src/studio/web.mjs)
+studioRoutes(route, httpError);
+
 // ---------- панель ----------
 async function handlePanel(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -358,11 +364,12 @@ async function handlePanel(req, res) {
       if (!m) continue;
       try {
         let body = {};
-        if (req.method === 'POST') {
+        if (req.method === 'POST' && r.stream) body = req; // большой файл — пишется сразу на диск
+        else if (req.method === 'POST') {
           const raw = await readBody(req, r.limit || 3 * 1024 * 1024);
           body = r.raw ? raw : raw.length ? JSON.parse(raw.toString()) : {};
         }
-        const out = await r.fn(url.searchParams, m.groups || {}, body, res);
+        const out = await r.fn(url.searchParams, m.groups || {}, body, res, req);
         if (out !== undefined) send(res, 200, out);
       } catch (e) {
         if (!e.status) log('Панель:', req.method, url.pathname, e);
@@ -386,6 +393,8 @@ async function handlePanel(req, res) {
 // ---------- вебхуки Meta ----------
 async function handleWebhook(req, res) {
   const url = new URL(req.url, 'http://localhost');
+  // Студия: Instagram забирает готовый ролик по секретной ссылке на время публикации
+  if (url.pathname.startsWith('/studio/')) return servePublic(req, res);
   const channel = url.pathname === '/webhook/whatsapp' ? 'wacloud' : url.pathname === '/webhook/instagram' ? 'instagram' : null;
   if (!channel) return send(res, 404, 'not found', 'text/plain');
   if (req.method === 'GET') {

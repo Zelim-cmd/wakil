@@ -105,7 +105,7 @@ function collect(el) {
   const out = {};
   for (const i of $$('[data-k]', el)) {
     let v = i.type === 'checkbox' ? i.checked : i.value;
-    if (i.type === 'number') v = v === '' ? 0 : Number(v);
+    if (i.type === 'number' || i.type === 'range') v = v === '' ? 0 : Number(v);
     setPath(out, i.dataset.k, v);
   }
   return out;
@@ -133,6 +133,7 @@ async function refreshOverview() {
   $('#b-chats').textContent = OV.counts.attention || '';
   $('#b-bookings').textContent = OV.counts.claimed || '';
   $('#b-learn').textContent = (OV.counts.proposals + OV.counts.questions) || '';
+  const bs = $('#b-studio'); if (bs) bs.textContent = OV.counts.studioReady || '';
   $('#botSwitch').checked = OV.botEnabled;
   $('#botSwitchText').textContent = OV.botEnabled ? 'Бот включён' : 'Бот выключен';
 }

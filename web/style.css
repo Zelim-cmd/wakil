@@ -68,8 +68,8 @@ main { flex: 1; overflow-y: auto; padding: 22px 26px 40px; min-width: 0; }
 input, select, textarea { font: inherit; color: inherit; border: 1px solid #cfdad7; border-radius: 9px; padding: 8px 10px; background: #fff; width: 100%; }
 textarea { resize: vertical; min-height: 70px; }
 input:focus, select:focus, textarea:focus { outline: 2px solid #99d2c9; border-color: var(--primary); }
-label.f { display: block; margin-bottom: 10px; }
-label.f > span { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+label.f, div.f { display: block; margin-bottom: 10px; }
+label.f > span, div.f > span { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 12px; }
 .check { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; cursor: pointer; }
 .check input { width: auto; }
@@ -177,6 +177,36 @@ body[data-login] #app { display: none; }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
 .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #cfe3df; border-top-color: var(--primary); border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; }
 @keyframes sp { to { transform: rotate(360deg); } }
+
+/* Студия */
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 8px 12px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 500; }
+.tabs a.active { color: var(--primary); border-bottom-color: var(--primary); }
+.small-tabs a { padding: 6px 10px; font-size: 13px; }
+.st-strip { display: flex; gap: 8px 18px; flex-wrap: wrap; align-items: center; font-size: 13px; padding: 10px 14px; }
+.st-strip a { margin-left: auto; }
+.drop { display: block; border: 2px dashed #c9d5d2; border-radius: 12px; padding: 22px; text-align: center; color: var(--muted); cursor: pointer; margin: 8px 0; background: #fafcfb; }
+.drop.over { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.drop input { display: none; }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 12px; background: #eef2f1; margin: 2px 4px 2px 0; font-size: 12.5px; }
+.chip a { text-decoration: none; color: var(--muted); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.reels { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin-top: 14px; }
+.reel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; display: flex; flex-direction: column; }
+.reel video, .reel-ph { width: 100%; aspect-ratio: 9 / 16; max-height: 460px; background: #0d1f1c; object-fit: contain; display: block; }
+.reel-ph { display: flex; align-items: center; justify-content: center; font-size: 34px; color: #9fb8b2; }
+.reel-info { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+.wrap-btns { gap: 6px; margin-top: 4px; }
+.gold { color: var(--gold); }
+.voice-item { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+#vpBody { max-height: 60vh; overflow-y: auto; margin-top: 8px; }
+.assets { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.asset video, .asset img { width: 100%; height: 160px; object-fit: cover; border-radius: 8px; background: #0d1f1c; }
+.sub-prev { width: 190px; flex: none; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.sub-prev img { width: 190px; aspect-ratio: 9 / 16; border-radius: 10px; background: #2f5d55; object-fit: cover; }
+.logo-prev { height: 40px; max-width: 120px; object-fit: contain; background: #eef2f1; border-radius: 6px; padding: 3px; }
+input[type=color] { width: 100%; height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+input[type=range] { width: 100%; }
 
 @media (max-width: 1100px) {
   .chat-view { grid-template-columns: 1fr; }
