@@ -901,11 +901,13 @@ PAGES.connect = async () => {
       </div>
       ${sub ? '' : `<div class="form-grid">${fieldHtml({ k: 'ai.apiKey', label: 'Ключ API', type: 'password', hint: p.keyUrl ? `Взять ключ: <a href="${p.keyUrl}" target="_blank">${p.keyUrl}</a>` : '' }, c)}${fieldHtml({ k: 'ai.baseUrl', label: 'Адрес сервиса', ph: p.baseUrl || 'https://…/v1' }, c)}</div>`}
       ${c.ai.provider === 'claude-code' ? `<div class="note info"><b>Claude по подписке (Pro или Max).</b> Нужна программа Claude Code на этом компьютере и вход в ваш аккаунт Claude:
-        <ol style="margin:6px 0 0"><li>Откройте ${s.platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>${s.platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'}</code></li>
-        <li>Потом напишите <code>claude</code>, нажмите Enter и войдите в свой аккаунт Claude (откроется браузер).</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></div>` : ''}
+        ${s.platform === 'linux' ? `<ol style="margin:6px 0 0"><li>Подключитесь к серверу (SSH) и выполните: <code>curl -fsSL https://claude.ai/install.sh | bash</code></li>
+        <li>Потом напишите <code>claude</code>: программа покажет ссылку. Откройте её на своём компьютере или телефоне, войдите в аккаунт Claude и вставьте код обратно в окно сервера. Подробно — docs/linux-server.md.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol>`
+        : `<ol style="margin:6px 0 0"><li>Откройте ${s.platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>${s.platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'}</code></li>
+        <li>Потом напишите <code>claude</code>, нажмите Enter и войдите в свой аккаунт Claude (откроется браузер).</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol>`}</div>` : ''}
       ${c.ai.provider === 'codex' ? `<div class="note info"><b>ChatGPT по подписке (Plus или Pro).</b> Нужна программа Codex и вход в ваш аккаунт ChatGPT:
         <ol style="margin:6px 0 0"><li>Откройте ${s.platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>npm install -g @openai/codex</code></li>
-        <li>Потом: <code>codex login</code> — войдите через ChatGPT.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></div>` : ''}
+        <li>Потом: <code>${s.platform === 'linux' ? 'codex login --device-auth' : 'codex login'}</code> — войдите через ChatGPT.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></div>` : ''}
       <details style="margin-top:10px"><summary class="muted">Дополнительно</summary><div class="form-grid" style="margin-top:8px">
         ${fieldHtml({ k: 'ai.claudePath', label: 'Путь к программе claude (если не находится сама)' }, c)}${fieldHtml({ k: 'ai.codexPath', label: 'Путь к программе codex' }, c)}
         ${fieldHtml({ k: 'ai.concurrency', label: 'Сколько клиентов обрабатывать одновременно', type: 'number' }, c)}
@@ -1065,9 +1067,10 @@ PAGES.settings = async () => {
         ${fieldHtml({ k: 'study.importHistory', label: 'Загружать историю чатов при подключении WhatsApp по QR-коду', type: 'check' }, c)}
       </div>
       <div class="card"><h2>Панель</h2>
-        ${fieldHtml({ k: 'panel.preventSleep', label: 'Не давать Mac засыпать, пока работает бот', type: 'check', hint: 'На Windows: Параметры → Система → Питание → «Переводить в спящий режим: Никогда»' }, c)}
-        ${fieldHtml({ k: 'panel.allowLan', label: 'Открывать панель с телефона в той же Wi-Fi сети', type: 'check', hint: `Нужен пароль. После сохранения перезапустите Вакиль. Адрес: ${s.lan.map((a) => `http://${a}:${c.panel.port}`).join(' или ') || '—'}` }, c)}
-        ${fieldHtml({ k: 'panel.password', label: 'Пароль панели', type: 'password' }, c)}
+        ${s.platform === 'linux' ? `<p class="muted small">Вакиль работает на сервере.${s.publicHost ? ` Панель открывается из любого места по адресу <a href="https://${esc(s.publicHost)}" target="_blank">https://${esc(s.publicHost)}</a> — с паролем ниже.` : ''}</p>`
+          : `${fieldHtml({ k: 'panel.preventSleep', label: 'Не давать Mac засыпать, пока работает бот', type: 'check', hint: 'На Windows: Параметры → Система → Питание → «Переводить в спящий режим: Никогда»' }, c)}
+        ${fieldHtml({ k: 'panel.allowLan', label: 'Открывать панель с телефона в той же Wi-Fi сети', type: 'check', hint: `Нужен пароль. После сохранения перезапустите Вакиль. Адрес: ${s.lan.map((a) => `http://${a}:${c.panel.port}`).join(' или ') || '—'}` }, c)}`}
+        ${fieldHtml({ k: 'panel.password', label: 'Пароль панели', type: 'password', hint: s.platform === 'linux' ? 'Не короче 10 знаков. После смены панель попросит войти заново.' : '' }, c)}
         <p class="muted small">Порты: панель ${c.panel.port}, вебхуки ${c.panel.webhookPort}. Меняются в файле data/config.json.</p>
       </div>
     </div>`;

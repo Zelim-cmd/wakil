@@ -81,7 +81,7 @@ export async function addAsset(id, src, { name = '', note = '', move = true } = 
   const ext = (path.extname(name || src) || '.bin').toLowerCase();
   let file = path.join(dir, `${String(n).padStart(2, '0')}${ext}`);
   if (move) { try { fs.renameSync(src, file); } catch { fs.copyFileSync(src, file); fs.rmSync(src, { force: true }); } } else fs.copyFileSync(src, file);
-  // HEIC (фото с iPhone) ffmpeg не открывает — сначала в JPEG (на Mac встроенной программой sips)
+  // HEIC (фото с iPhone) ffmpeg не всегда открывает — сначала в JPEG (на Mac — sips, на Linux — libheif)
   if (/\.(heic|heif)$/i.test(file)) {
     const jpg = file.replace(/\.[^.]+$/, '.jpg');
     try { await toJpeg(file, jpg); } catch { fs.rmSync(file, { force: true }); throw new Error(`${name || 'фото'}: формат HEIC не открылся — пришлите JPG (на iPhone: Настройки → Камера → Форматы → «Наиболее совместимый»)`); }

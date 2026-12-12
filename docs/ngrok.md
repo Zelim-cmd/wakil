@@ -4,6 +4,8 @@ Meta присылает сообщения клиентов на адрес в �
 
 Для WhatsApp по QR-коду ngrok **не нужен**.
 
+На облачном сервере ([docs/linux-server.md](linux-server.md)) ngrok тоже **не нужен**: адрес вида `https://…sslip.io` или ваш домен настраивается при установке, вебхуки — `https://адрес/webhook/whatsapp` и `/webhook/instagram`.
+
 ## Один раз
 
 1. Зарегистрируйтесь на https://ngrok.com (бесплатно).

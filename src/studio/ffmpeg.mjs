@@ -2,9 +2,10 @@
 // берём ffmpeg из системы (Homebrew и т. п.). Здесь же — сведения о видео, кадры для ИИ и поиск пауз в речи.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { ROOT, log } from '../config.mjs';
+import { findBin, execBin } from '../sysbin.mjs';
 
 const require = createRequire(import.meta.url);
 export const FONTS_DIR = path.join(ROOT, 'assets', 'fonts');
@@ -20,7 +21,25 @@ function staticPath() { try { const p = require('ffmpeg-static'); return p && fs
 let cached = null;
 let installing = null;
 let lastError = '';
-export function ffmpegPath() { if (cached && fs.existsSync(cached)) return cached; cached = staticPath() || findInPath('ffmpeg'); return cached; }
+const filterCache = new Map();
+/** Какие фильтры умеет эта сборка ffmpeg (сборка ffmpeg-static для Linux — без drawtext). */
+function filtersOf(bin) {
+  if (!filterCache.has(bin)) {
+    let out = '';
+    try { out = execFileSync(bin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch {}
+    filterCache.set(bin, new Set([...out.matchAll(/^\s*[A-Z.|]{2,3}\s+(\w+)\s/gm)].map((m) => m[1])));
+  }
+  return filterCache.get(bin);
+}
+/** ffmpeg: свой из пакета ffmpeg-static или системный; если один из них не умеет надписи на кадрах — берём другой. */
+export function ffmpegPath() {
+  if (cached && fs.existsSync(cached)) return cached;
+  const all = [...new Set([staticPath(), findInPath('ffmpeg')].filter(Boolean))];
+  cached = (all.length > 1 && all.find((b) => filtersOf(b).has('drawtext'))) || all[0] || null;
+  return cached;
+}
+/** Умеет ли выбранный ffmpeg этот фильтр. */
+export const ffmpegHas = (filter) => { const b = ffmpegPath(); return !!b && filtersOf(b).has(filter); };
 
 /** Найти ffmpeg; если пакет установлен, но сама программа не скачалась (npm мог не запустить скрипт) — скачать. */
 export async function ensureFfmpeg() {
@@ -112,17 +131,38 @@ export function jpegOrientation(file) {
   return 1;
 }
 
-/** Фото в обычный JPEG (HEIC с iPhone и прочее): ffmpeg, а на Mac, если он не справился, — встроенный sips. */
+/**
+ * Фото в обычный JPEG (HEIC с iPhone и прочее): сначала ffmpeg; если он не справился —
+ * на Mac встроенный sips, на Linux — libheif (heif-dec / heif-convert) или ImageMagick.
+ */
 export async function toJpeg(file, out, maxSide = 3000) {
+  const scale = ['-vf', `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, '-frames:v', '1', '-q:v', '2'];
+  const made = () => fs.existsSync(out) && fs.statSync(out).size > 0;
+  let first;
   try {
-    await runFf(['-y', '-i', file, '-vf', `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, '-frames:v', '1', '-q:v', '2', out], { timeoutMs: 120000 });
-    if (fs.existsSync(out) && fs.statSync(out).size > 0) return out;
-  } catch (e) { if (process.platform !== 'darwin') throw e; }
-  await new Promise((resolve, reject) => {
-    const c = spawn('/usr/bin/sips', ['-s', 'format', 'jpeg', '-Z', String(maxSide), file, '--out', out], { windowsHide: true });
-    c.on('error', reject); c.on('close', (code) => (code === 0 ? resolve() : reject(new Error('не удалось открыть фото'))));
-  });
-  return out;
+    await runFf(['-y', '-i', file, ...scale, out], { timeoutMs: 120000 });
+    if (made()) return out;
+  } catch (e) { first = e; }
+  if (process.platform === 'darwin') {
+    await execBin('/usr/bin/sips', ['-s', 'format', 'jpeg', '-Z', String(maxSide), file, '--out', out]).catch(() => { throw new Error('не удалось открыть фото'); });
+    return out;
+  }
+  if (process.platform === 'win32') throw first || new Error('не удалось открыть фото');
+  const heif = findBin('heif-dec') || findBin('heif-convert');
+  if (heif && /\.(heic|heif|avif)$/i.test(file)) {
+    const full = out + '.full.jpg';
+    try {
+      await execBin(heif, ['-q', '92', file, full]);
+      await runFf(['-y', '-i', full, ...scale, out], { timeoutMs: 120000 });
+      if (made()) return out;
+    } finally { fs.rmSync(full, { force: true }); }
+  }
+  const magick = findBin('magick') || findBin('convert');
+  if (magick) {
+    await execBin(magick, [file + '[0]', '-auto-orient', '-resize', `${maxSide}x${maxSide}>`, '-quality', '92', out]);
+    if (made()) return out;
+  }
+  throw first || new Error('не удалось открыть фото');
 }
 
 const fmtT = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -134,10 +174,11 @@ export async function contactSheet(file, duration, out, { n = 6, tile = 320 } = 
   const times = Array.from({ length: n }, (_, i) => Math.max(0, Math.min(duration - 0.1, (duration * (i + 0.5)) / n)));
   const font = path.join(FONTS_DIR, 'Montserrat-Bold.ttf').replace(/\\/g, '/').replace(/:/g, '\\:');
   const inputs = [], parts = [];
+  const label = ffmpegHas('drawtext'); // без drawtext (ffmpeg-static на Linux) — кадры без подписи времени
   times.forEach((t, i) => {
     inputs.push('-skip_frame', 'nokey', '-ss', t.toFixed(2), '-i', file); // только опорные кадры: в 10 раз быстрее на видео с iPhone (4K HEVC)
     parts.push(`[${i}:v]scale=${tile}:${tile}:force_original_aspect_ratio=decrease,pad=${tile}:${tile}:(ow-iw)/2:(oh-ih)/2:color=black,` +
-      `drawtext=fontfile='${font}':text='${fmtT(t).replace(':', '\\:')}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6,setsar=1[t${i}]`);
+      (label ? `drawtext=fontfile='${font}':text='${fmtT(t).replace(':', '\\:')}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6,` : '') + `setsar=1[t${i}]`);
   });
   const cols = 3;
   const layout = times.map((_, i) => `${(i % cols) * tile}_${Math.floor(i / cols) * tile}`).join('|');

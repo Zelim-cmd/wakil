@@ -11,6 +11,7 @@ import { config, log } from '../config.mjs';
 import { prepareSpeech, parseDictionary, mapAlignment, estimateAlignment, wordTimes } from './text.mjs';
 import { audioDuration, silences, runFf } from './ffmpeg.mjs';
 import { VOICE_DEFAULTS } from './defaults.mjs';
+import { findBin } from '../sysbin.mjs';
 export { VOICE_DEFAULTS };
 
 export const VOICE_PROVIDERS = {
@@ -168,7 +169,31 @@ function runCmd(bin, args, input) {
     if (input != null) ch.stdin.end(input); else ch.stdin.end();
   });
 }
+// Linux (сервер): RHVoice — живые русские голоса (пакеты rhvoice, rhvoice-russian), иначе робот espeak-ng
+const RHVOICE_DIRS = ['/usr/share/RHVoice/voices', '/usr/local/share/RHVoice/voices', '/usr/share/rhvoice/voices'];
+function rhvoiceVoices() {
+  const out = [];
+  for (const d of RHVOICE_DIRS) {
+    let names = [];
+    try { names = fs.readdirSync(d); } catch { continue; }
+    for (const n of names) {
+      try {
+        const info = fs.readFileSync(path.join(d, n, 'voice.info'), 'utf8');
+        if (/^language=Russian/m.test(info)) out.push(/^name=(.+)$/m.exec(info)?.[1].trim() || n);
+      } catch {}
+    }
+  }
+  // сначала женский голос Anna и мужской Aleksandr — они звучат лучше остальных
+  const rank = (v) => ['Anna', 'Aleksandr-hq', 'Aleksandr', 'Elena', 'Irina'].indexOf(v) + 1 || 99;
+  return [...new Set(out)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+const linuxTts = () => ({ rhvoice: findBin('RHVoice-test'), espeak: findBin('espeak-ng') || findBin('espeak') });
+
 export async function systemVoices() {
+  if (process.platform === 'linux') {
+    const t = linuxTts();
+    return [...(t.rhvoice ? rhvoiceVoices() : []), ...(t.espeak ? ['espeak-ng (робот)'] : [])];
+  }
   if (process.platform !== 'darwin') return [];
   return new Promise((resolve) => {
     const ch = spawn('/usr/bin/say', ['-v', '?']); let out = '';
@@ -196,6 +221,26 @@ async function synthSystem(text, c, outBase) {
     await runCmd('powershell', ['-NoProfile', '-Command', ps]);
     fs.rmSync(txtFile, { force: true });
     return { file: wav, prepared, alignment: null, model: 'Windows', chars: 0 };
+  }
+  if (process.platform === 'linux') {
+    const prepared = text.ttsByTags('drop');
+    const t = linuxTts();
+    const voices = t.rhvoice ? rhvoiceVoices() : [];
+    const want = c.voice && !/^espeak/i.test(c.voice) && voices.includes(c.voice) ? c.voice : /^espeak/i.test(c.voice || '') ? '' : voices[0];
+    const wav = outBase + '.sys.wav';
+    const rate = Number(c.rate) || 180;
+    if (t.rhvoice && want) {
+      // скорость: 180 слов в минуту — обычная (100 %)
+      await runCmd(t.rhvoice, ['-p', want, '-r', String(Math.round(Math.max(50, Math.min(200, (rate / 180) * 100)))), '-o', wav], prepared.ttsText);
+      return { file: wav, prepared, alignment: null, model: 'голос сервера: ' + want, chars: 0 };
+    }
+    if (t.espeak) {
+      const txtFile = outBase + '.txt';
+      fs.writeFileSync(txtFile, prepared.ttsText, 'utf8');
+      try { await runCmd(t.espeak, ['-v', 'ru', '-s', String(Math.round(rate)), '-w', wav, '-f', txtFile]); } finally { fs.rmSync(txtFile, { force: true }); }
+      return { file: wav, prepared, alignment: null, model: 'голос сервера: espeak-ng', chars: 0 };
+    }
+    throw new Error('На сервере нет голоса: установите RHVoice (sudo apt install rhvoice rhvoice-russian) или выберите ElevenLabs / OpenAI');
   }
   throw new Error('Голоса компьютера на этой системе нет — выберите ElevenLabs или OpenAI');
 }
@@ -243,6 +288,7 @@ export function ttsStatus() {
     return { provider: c.provider, ready: !e, error: e, voice: c.elevenlabs.voiceName || '' };
   }
   if (c.provider === 'openai') return { provider: c.provider, ready: !!c.openai.apiKey, error: c.openai.apiKey ? '' : 'нет ключа OpenAI', voice: c.openai.voice };
-  const ok = process.platform === 'darwin' || process.platform === 'win32';
-  return { provider: 'system', ready: ok, error: ok ? '' : 'на этой системе нет встроенного голоса', voice: c.system.voice || 'по умолчанию' };
+  const lin = process.platform === 'linux' ? linuxTts() : null;
+  const ok = process.platform === 'darwin' || process.platform === 'win32' || !!(lin && (lin.rhvoice || lin.espeak));
+  return { provider: 'system', ready: ok, error: ok ? '' : lin ? 'на сервере нет голоса: установите RHVoice (sudo apt install rhvoice rhvoice-russian)' : 'на этой системе нет встроенного голоса', voice: c.system.voice || 'по умолчанию' };
 }
