@@ -16,6 +16,7 @@
 # Необязательные настройки (перед запуском):
 #   WAKIL_DOMAIN=bot.example.com  — свой адрес (иначе — бесплатный <ip>.sslip.io)
 #   WAKIL_EMAIL=you@example.com   — почта для писем Let's Encrypt о сертификате
+#   WAKIL_CLAUDE_TOKEN=sk-ant-oat… — ключ подписки Claude из «claude setup-token» (на Mac); хранится в /etc/wakil.env
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -64,6 +65,12 @@ if [ "$MEM_MB" -lt 3000 ] && ! swapon --show | grep -q .; then
   echo "  Памяти ${MEM_MB} МБ — добавляю файл подкачки 2 ГБ"
   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
+# Claude Code — ИИ по подписке (claude -p)
+if [ ! -x "$HOME/.local/bin/claude" ] && ! command -v claude >/dev/null; then
+  echo "  Ставлю Claude Code…"
+  curl -fsSL https://claude.ai/install.sh | bash || echo "  – Claude Code не установился, поставьте позже: curl -fsSL https://claude.ai/install.sh | bash"
 fi
 
 # ---------- 2. библиотеки ----------
@@ -154,6 +161,14 @@ if command -v iptables >/dev/null; then
 fi
 if command -v ufw >/dev/null && sudo ufw status | grep -q "Status: active"; then sudo ufw allow 80/tcp >/dev/null; sudo ufw allow 443/tcp >/dev/null; fi
 
+# ключ подписки Claude (claude setup-token) — в /etc/wakil.env, читать может только root (systemd передаст его Вакилю)
+if [ -n "${WAKIL_CLAUDE_TOKEN:-}" ]; then
+  sudo install -m 600 -o root -g root /dev/null /etc/wakil.env.new
+  { sudo grep -v '^CLAUDE_CODE_OAUTH_TOKEN=' /etc/wakil.env 2>/dev/null || true; echo "CLAUDE_CODE_OAUTH_TOKEN=${WAKIL_CLAUDE_TOKEN}"; } | sudo tee /etc/wakil.env.new >/dev/null
+  sudo mv /etc/wakil.env.new /etc/wakil.env
+  echo "  ✓ Ключ подписки Claude сохранён в /etc/wakil.env"
+fi
+
 # ---------- 5. автозапуск ----------
 say "5/6 Автозапуск"
 NODE_BIN="$(command -v node)"
@@ -171,6 +186,8 @@ WorkingDirectory=${DIR}
 Environment=WAKIL_DATA=${DATA}
 Environment=WAKIL_PUBLIC_HOST=${DOMAIN}
 Environment=PATH=${HOME}/.local/bin:$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin
+# секреты (ключ подписки Claude: CLAUDE_CODE_OAUTH_TOKEN=…), если есть
+EnvironmentFile=-/etc/wakil.env
 # после обновления (git pull) доставить новые библиотеки
 ExecStartPre=/bin/sh -c '${NODE_BIN} tools/check-deps.mjs >/dev/null 2>&1 || ${NPM_BIN} install --no-audit --no-fund'
 ExecStart=${NODE_BIN} src/main.mjs
@@ -232,8 +249,9 @@ cat <<DONE
 
 Осталось:
  • Если панель не открывается — в Oracle Cloud откройте порты 80 и 443 (docs/linux-server.md, шаг 3).
- • ИИ по подписке: выполните здесь  curl -fsSL https://claude.ai/install.sh | bash   потом  claude
-   и войдите в аккаунт Claude по ссылке. Затем в панели: «Подключения» → «Проверить связь».
+ • ИИ по подписке: на Mac выполните  claude setup-token  и запустите установку ещё раз с ключом:
+   WAKIL_CLAUDE_TOKEN=ключ bash tools/linux/install.sh   (или войдите здесь: ~/.local/bin/claude → /login).
+   Затем в панели: «Подключения» → «Проверить связь».
  • WhatsApp: в панели «Подключения» отсканируйте QR-код телефоном.
  • Вебхуки WhatsApp/Instagram (если подключали официально): адрес теперь https://${DOMAIN}/webhook/…
 DONE
