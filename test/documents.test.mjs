@@ -91,10 +91,38 @@ test('текст в кодировке Windows (cp1251) и UTF-8 с BOM', () => 
 
 test('неподходящие файлы: понятная подсказка, экспорт чата не путаем с документом', () => {
   assert.match(docs.docProblem('прайс.pages'), /PDF/);
-  assert.match(docs.docProblem('photo.heic'), /JPG/);
+  if (!docs.heicReadable()) assert.match(docs.docProblem('photo.heic'), /JPG/);
+  assert.equal(docs.docProblem('прайс.rtf'), '');
+  assert.equal(docs.docProblem('прайс.odt'), '');
   assert.equal(docs.docProblem('прайс.xlsx'), '');
   const chat = Array.from({ length: 6 }, (_, i) => `12.03.2026, 10:0${i} - ${i % 2 ? 'Ахмед' : 'Хасан'}: сообщение ${i}`).join('\n');
   assert.throws(() => docs.addDocument({ name: 'WhatsApp Chat with Ахмед.txt', buf: Buffer.from(chat) }), /экспорт чата/);
+});
+
+const U = (n) => String.fromCharCode(92) + 'u' + n + '?'; // так в RTF пишут Юникод
+test('RTF без внешних программ: кириллица cp1251, шрифт с fcharset204, Юникод, таблица', () => {
+  const rtf = String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\froman\fcharset0 Times;}{\f1\fswiss\fcharset204 Arial;}}
+{\*\generator Test;}{\info{\title Secret}}
+\pard\f1\'cf\'f0\'e0\'e9\'f1 \'ee\'f2\'e5\'eb\'e5\'e9\par
+\f0\uc1 ${U(1052)}${U(1077)}${U(1082)}${U(1082)}${U(1072)} \endash  2026\par
+\trowd\cellx1000\cellx2000 \f1\'ce\'f2\'e5\'eb\cell 500\cell\row
+\{x\} end\par
+}`;
+  assert.equal(docs.rtfText(Buffer.from(rtf, 'latin1')), 'Прайс отелей\nМекка – 2026\nОтел | 500\n{x} end');
+  const mac = String.raw`{\rtf1\ansi\ansicpg1251\cocoartf2580
+{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+\f0\fs24 \cf0 \'cc\'e5\'e4\'e8\'ed\'e0 \'97 3 \'ed\'ee\'f7\'e8\
+\'e2\'f2\'ee\'f0\'e0\'ff}`;
+  assert.equal(docs.rtfText(Buffer.from(mac, 'latin1')), 'Медина — 3 ночи\nвторая');
+});
+
+test('OpenDocument (.odt): абзацы и таблица', () => {
+  const odt = zip({ 'content.xml': '<?xml version="1.0"?><office:document-content><office:body><office:text>'
+    + '<text:h>Прайс &amp; условия</text:h><text:p>Hilton<text:s text:c="2"/>Makkah<text:tab/>5 ночей</text:p>'
+    + '<table:table><table:table-row><table:table-cell><text:p>Отель</text:p></table:table-cell><table:table-cell><text:p>Цена</text:p></table:table-cell></table:table-row></table:table>'
+    + '</office:text></office:body></office:document-content>' });
+  assert.equal(docs.odtText(odt), 'Прайс & условия\nHilton  Makkah\t5 ночей\nОтель | Цена');
 });
 
 test('документ Word → отели в карточки, остальное — в знания, вопросы владельцу', async () => {

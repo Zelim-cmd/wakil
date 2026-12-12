@@ -46,22 +46,47 @@ function send(res, code, body, type = 'application/json; charset=utf-8', extra =
 }
 
 // ---------- защита панели ----------
-const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+// На сервере панель открывают по HTTPS через Caddy (tools/linux): он подключается с этого же компьютера,
+// но добавляет заголовок X-Forwarded-For. Такие запросы — из интернета: без пароля не пускаем.
+const fromLocalSocket = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+const viaProxy = (req) => fromLocalSocket(req) && ['x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'forwarded'].some((h) => req.headers[h] !== undefined);
+const isLocal = (req) => fromLocalSocket(req) && !viaProxy(req);
+/** Адрес панели в интернете (сервер): WAKIL_PUBLIC_HOST или адрес из «Подключений», если это не ngrok. */
+export function proxyHost() {
+  const env = String(process.env.WAKIL_PUBLIC_HOST || '').trim();
+  if (env) return env.replace(/^https?:\/\//, '').replace(/[:/].*$/, '').toLowerCase();
+  try {
+    const h = new URL(String(config().panel.publicUrl || '')).hostname.toLowerCase();
+    return /\.ngrok(-free)?\.(app|dev|io)$/.test(h) ? '' : h;
+  } catch { return ''; }
+}
 const sessionToken = () => crypto.createHmac('sha256', config().panel.password || 'none').update('wakil-panel').digest('hex');
 function authed(req) {
   if (isLocal(req)) return true;
   const cfg = config().panel;
-  if (!cfg.allowLan || !cfg.password) return false;
+  if (!cfg.password) return false;
+  if (!viaProxy(req) && !cfg.allowLan) return false;
   const m = /(?:^|;\s*)wakil=([a-f0-9]+)/.exec(req.headers.cookie || '');
   return !!m && m[1] === sessionToken();
 }
 /** Защита от чужих сайтов: адрес должен быть наш, а запросы на изменение — с особым заголовком. */
 function hostOk(req) {
-  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
   if (['localhost', '127.0.0.1', '::1'].includes(host)) return true;
+  if (viaProxy(req) && host && host === proxyHost()) return true;
   if (!config().panel.allowLan) return false;
   return lanAddresses().includes(host) || /\.local$/.test(host);
 }
+// Подбор пароля: не больше 10 ошибок за 15 минут с одного адреса
+const clientIp = (req) => (viaProxy(req) ? String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || '').split(',').pop().trim() : '') || req.socket.remoteAddress || '';
+const failedLogins = new Map();
+function loginBlocked(ip) {
+  const now = Date.now();
+  for (const [k, v] of failedLogins) if (now - v.since > 15 * 60000) failedLogins.delete(k);
+  return (failedLogins.get(ip)?.n || 0) >= 10;
+}
+function loginFailed(ip) { const v = failedLogins.get(ip) || { n: 0, since: Date.now() }; v.n++; failedLogins.set(ip, v); }
+const samePassword = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
 export function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
 }
@@ -305,7 +330,7 @@ route('GET', '/api/export/:name', (q, p, b, res) => {
 // настройки и подключения
 route('GET', '/api/settings', () => ({
   config: publicConfig(), presets: PRESETS, stages: STAGES.map((s) => ({ key: s, label: STAGE_LABEL[s] })), channelLabels: CHANNEL_LABEL,
-  lan: lanAddresses(), platform: process.platform, voiceEngines: VOICE_ENGINES, voiceModels: LOCAL_MODELS,
+  lan: lanAddresses(), platform: process.platform, publicHost: proxyHost(), voiceEngines: VOICE_ENGINES, voiceModels: LOCAL_MODELS,
 }));
 route('POST', '/api/settings', (q, p, b) => {
   const patch = stripMasked(b || {});
@@ -348,12 +373,21 @@ studioRoutes(route, httpError);
 async function handlePanel(req, res) {
   const url = new URL(req.url, 'http://localhost');
   if (!hostOk(req)) return send(res, 403, { error: 'Неизвестный адрес' });
-  // вход по паролю (только если разрешён доступ из локальной сети)
+  // вход по паролю (доступ из локальной сети или через HTTPS на сервере)
   if (url.pathname === '/api/login' && req.method === 'POST') {
-    const b = JSON.parse((await readBody(req)).toString() || '{}');
+    const ip = clientIp(req);
+    if (loginBlocked(ip)) return send(res, 429, { error: 'Слишком много попыток. Подождите 15 минут.' });
+    let b = {};
+    try { b = JSON.parse((await readBody(req, 10000)).toString() || '{}'); } catch {}
     const pw = config().panel.password;
-    if (pw && b.password === pw) return send(res, 200, { ok: true }, undefined, { 'set-cookie': `wakil=${sessionToken()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` });
-    return send(res, 401, { error: 'Неверный пароль' });
+    if (pw && typeof b.password === 'string' && samePassword(b.password, pw)) {
+      failedLogins.delete(ip);
+      const secure = viaProxy(req) && String(req.headers['x-forwarded-proto'] || '').startsWith('https') ? '; Secure' : '';
+      return send(res, 200, { ok: true }, undefined, { 'set-cookie': `wakil=${sessionToken()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secure}` });
+    }
+    loginFailed(ip);
+    if (!pw) log('Панель: вход из интернета, но пароль панели не задан — задайте его: node tools/panel-password.mjs');
+    return send(res, 401, { error: pw ? 'Неверный пароль' : 'Пароль панели не задан. На сервере выполните: node tools/panel-password.mjs' });
   }
   if (url.pathname.startsWith('/api/')) {
     if (!authed(req)) return send(res, 401, { error: 'Нужен вход', login: true });

@@ -5,17 +5,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import os from 'node:os';
 import { config, paths, log } from './config.mjs';
 import { get, all, run, insert, update, addEvent, kvGet, kvSet } from './db.mjs';
 import { ask, canReadPdf } from './ai/providers.mjs';
 import { listHotels, mergeHotels, listKnowledge, saveKnowledge, deleteKnowledge, HOTEL_ITEM_SCHEMA, CITY_LABEL } from './knowledge.mjs';
 import { readZip, parseWhatsAppTxt } from './study.mjs';
+import { findBin, execBin } from './sysbin.mjs';
+import { toJpeg } from './studio/ffmpeg.mjs';
 
-export const DOC_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.txt,.md,.csv,.tsv,.html,.htm,.rtf,.doc,.odt,.jpg,.jpeg,.png,.webp,.gif';
+export const DOC_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.txt,.md,.csv,.tsv,.html,.htm,.rtf,.doc,.odt,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif';
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json']);
 const IMAGE_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
-const MAC_CONVERT = new Set(['doc', 'rtf', 'odt', 'rtfd', 'webarchive']); // на Mac их понимает встроенная программа textutil
+const MAC_ONLY = new Set(['rtfd', 'webarchive']); // их понимает только встроенная программа Mac textutil
 const MAX_CHARS = 120000;      // больше в одну просьбу к ИИ не отправляем
 const MAX_PDF_PAGES = 30;      // до стольких страниц PDF отдаём Claude целиком (видит таблицы и сканы)
 const MAX_IMAGE = 4.5 * 1024 * 1024;
@@ -23,12 +25,19 @@ export const MAX_DOC_BYTES = 50 * 1024 * 1024;
 
 const ext = (name) => path.extname(String(name || '')).slice(1).toLowerCase();
 
+/** Старый Word (.doc): на Mac — textutil, на Linux — antiword, catdoc или LibreOffice (что установлено). */
+const docReader = () => (process.platform === 'darwin' ? '/usr/bin/textutil' : findBin('antiword') || findBin('catdoc') || findBin('soffice') || findBin('libreoffice'));
+/** Фото HEIC (iPhone): на Mac — sips, на Linux — libheif (heif-dec / heif-convert) или ImageMagick. */
+export const heicReadable = () => process.platform === 'darwin' || (process.platform !== 'win32' && !!(findBin('heif-dec') || findBin('heif-convert') || findBin('magick') || findBin('convert')));
+
 /** Можно ли прочитать такой файл. Возвращает текст ошибки для владельца или ''. */
 export function docProblem(name) {
   const e = ext(name);
-  if (TEXT_EXT.has(e) || IMAGE_MIME[e] || ['pdf', 'docx', 'xlsx', 'xlsm', 'html', 'htm'].includes(e)) return '';
-  if (MAC_CONVERT.has(e) && process.platform === 'darwin') return '';
-  if (['doc', 'rtf', 'odt'].includes(e)) return 'Этот формат я читаю только на Mac. Сохраните файл как PDF или Word (.docx): «Файл → Сохранить как».';
+  if (TEXT_EXT.has(e) || IMAGE_MIME[e] || ['pdf', 'docx', 'xlsx', 'xlsm', 'html', 'htm', 'rtf', 'odt'].includes(e)) return '';
+  if (e === 'doc' && docReader()) return '';
+  if (MAC_ONLY.has(e) && process.platform === 'darwin') return '';
+  if ((e === 'heic' || e === 'heif') && heicReadable()) return '';
+  if (e === 'doc' || MAC_ONLY.has(e)) return 'Этот формат я здесь не читаю. Сохраните файл как PDF или Word (.docx): «Файл → Сохранить как».';
   if (e === 'xls' || e === 'ods' || e === 'numbers') return 'Сохраните таблицу как Excel (.xlsx) или PDF: «Файл → Сохранить как» (в Numbers — «Файл → Экспортировать → Excel»).';
   if (e === 'pages' || e === 'key' || e === 'ppt' || e === 'pptx') return 'Сохраните файл как PDF («Файл → Экспортировать → PDF») и пришлите снова.';
   if (e === 'heic' || e === 'heif') return 'Фото в формате HEIC я не читаю. Пришлите его как JPG или PNG (или обычной фотографией в Telegram).';
@@ -136,6 +145,121 @@ export function xlsxText(buf) {
   return tidy(out.join('\n\n'));
 }
 
+/** OpenDocument (.odt, LibreOffice): абзацы, табуляции, таблицы (ячейки через « | »). */
+export function odtText(buf) {
+  const f = readZip(buf, /^content\.xml$/i)[0];
+  if (!f) throw new Error('Файл не похож на документ OpenDocument (.odt).');
+  const xml = f.data.toString('utf8').replace(/<office:annotation\b[\s\S]*?<\/office:annotation>/g, '');
+  const body = /<office:body\b[\s\S]*<\/office:body>/.exec(xml)?.[0] || xml;
+  let out = '';
+  for (const [t] of body.matchAll(/<[^>]+>|[^<]+/g)) {
+    if (t[0] !== '<') out += xmlText(t);
+    else if (/^<\/text:(p|h)>|^<text:(p|h)\b[^>]*\/>$|^<text:line-break\b/.test(t)) out += '\n';
+    else if (/^<text:tab\b/.test(t)) out += '\t';
+    else if (/^<text:s\b/.test(t)) out += ' '.repeat(Number(attr(t, 'text:c')) || 1);
+    else if (t === '</table:table-cell>') out += ' | ';
+    else if (t === '</table:table-row>') out += '\n';
+  }
+  return tidy(out.replace(/\n \| /g, ' | ').replace(/ \| \n/g, '\n'));
+}
+
+// RTF: служебные группы, текст которых не нужен
+const RTF_SKIP = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'header', 'headerl', 'headerr', 'headerf', 'footer', 'footerl', 'footerr', 'footerf',
+  'themedata', 'colorschememapping', 'datastore', 'latentstyles', 'listtable', 'listoverridetable', 'rsidtbl', 'generator', 'xmlnstbl', 'mmathPr', 'filetbl', 'revtbl',
+  'fldinst', 'listtext', 'pntext', 'pntxta', 'pntxtb', 'shpinst', 'nonshppict', 'protusertbl', 'wgrffmtfilter', 'docvar', 'pgdsctbl', 'bkmkstart', 'bkmkend', 'xe', 'tc']);
+const RTF_CHARSET = { 0: 0, 204: 1251, 238: 1250, 161: 1253, 162: 1254, 177: 1255, 178: 1256, 186: 1257, 163: 1258, 222: 874, 128: 'shift_jis' };
+const RTF_WORD = { par: '\n', line: '\n', row: '\n', sect: '\n', page: '\n', tab: '\t', cell: ' | ', emdash: '—', endash: '–', bullet: '•', lquote: '‘', rquote: '’', ldblquote: '“', rdblquote: '”', emspace: ' ', enspace: ' ' };
+const decoders = {};
+const decoderFor = (cp) => {
+  const name = typeof cp === 'string' ? cp : 'windows-' + cp;
+  if (!decoders[name]) { try { decoders[name] = new TextDecoder(name); } catch { decoders[name] = new TextDecoder('windows-1252'); } }
+  return decoders[name];
+};
+
+/** RTF → текст: кириллица (\\ansicpg1251, \\fcharset204), Юникод (\\uN), таблицы (ячейки через « | »). Без внешних программ. */
+export function rtfText(buf) {
+  const s = buf.toString('latin1');
+  if (!s.startsWith('{\\rtf')) throw new Error('Файл не похож на RTF.');
+  const docCp = Number(/\\ansicpg(\d+)/.exec(s)?.[1]) || 1252;
+  const fontCp = {};
+  const at = s.indexOf('\\fonttbl');
+  const tbl = at < 0 ? '' : s.slice(at, at + 65536); // таблица шрифтов: {\f0\froman\fcharset204 Times New Roman;}
+  for (const m of tbl.matchAll(/(?:[{;]|fonttbl)\\f(\d+)[^;{}]*?\\fcharset(\d+)/g)) { const cp = RTF_CHARSET[m[2]]; if (cp) fontCp[m[1]] = cp; }
+  const stack = [];
+  let st = { skip: false, uc: 1, font: /\\deff(\d+)/.exec(s)?.[1] || '' };
+  let out = '', bytes = [], skipChars = 0;
+  const flush = () => { if (bytes.length) { out += decoderFor(fontCp[st.font] || docCp).decode(Uint8Array.from(bytes)); bytes = []; } };
+  for (let i = 0; i < s.length;) {
+    const ch = s[i];
+    if (ch === '{') { flush(); stack.push(st); st = { ...st }; skipChars = 0; i++; continue; }
+    if (ch === '}') { flush(); st = stack.pop() || st; skipChars = 0; i++; continue; }
+    if (ch === '\\') {
+      const n = s[i + 1];
+      if (n === "'") {
+        const b = parseInt(s.substr(i + 2, 2), 16); i += 4;
+        if (st.skip) continue;
+        if (skipChars > 0) { skipChars--; continue; }
+        if (!Number.isNaN(b)) bytes.push(b);
+        continue;
+      }
+      if (n === '*') { st.skip = true; i += 2; continue; }
+      if (/[a-z]/i.test(n || '')) {
+        const m = /^\\([a-z]+)(-?\d+)? ?/i.exec(s.slice(i, i + 48));
+        i += m[0].length;
+        const w = m[1], arg = m[2] === undefined ? null : Number(m[2]);
+        if (RTF_SKIP.has(w)) { st.skip = true; continue; }
+        if (st.skip) continue;
+        if (w === 'uc') { st.uc = arg ?? 1; continue; }
+        if (w === 'f') { flush(); st.font = String(arg ?? ''); continue; }
+        if (w === 'u' && arg !== null) { flush(); out += String.fromCharCode(arg < 0 ? arg + 65536 : arg); skipChars = st.uc; continue; }
+        if (RTF_WORD[w]) { flush(); out += RTF_WORD[w]; }
+        continue;
+      }
+      i += 2;
+      if (st.skip) continue;
+      if (skipChars > 0) { skipChars--; continue; }
+      flush();
+      if (n === '\\' || n === '{' || n === '}') out += n;
+      else if (n === '~') out += ' ';
+      else if (n === '_') out += '-';
+      else if (n === '\n' || n === '\r') out += '\n';
+      continue;
+    }
+    i++;
+    if (ch === '\r' || ch === '\n' || st.skip) continue;
+    if (skipChars > 0) { skipChars--; continue; }
+    bytes.push(ch.charCodeAt(0));
+  }
+  flush();
+  return tidy(out.replace(/\n \| /g, ' | ').replace(/ \| \n/g, '\n'));
+}
+
+/** Старый Word (.doc) → текст внешней программой. */
+async function legacyDocText(file, name) {
+  const bin = docReader();
+  if (!bin) throw new Error(docProblem(name));
+  const base = path.basename(bin);
+  if (base === 'textutil') return tidy(await execBin(bin, ['-convert', 'txt', '-stdout', file]));
+  if (base === 'antiword' || base === 'catdoc') {
+    const anti = findBin('antiword'), cat = findBin('catdoc');
+    let err;
+    for (const [b, args] of [[anti, ['-w', '0', '-m', 'UTF-8.txt', file]], [cat, ['-d', 'utf-8', '-w', file]]]) {
+      if (!b) continue;
+      try { const t = tidy(await execBin(b, args)); if (t) return t; } catch (e) { err = e; }
+    }
+    if (!(findBin('soffice') || findBin('libreoffice'))) throw err || new Error('В файле не нашлось текста.');
+  }
+  // LibreOffice: перевести в текст во временную папку
+  const office = findBin('soffice') || findBin('libreoffice');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-doc-'));
+  try {
+    await execBin(office, ['--headless', '--norestore', '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', dir, file], { timeout: 180000 });
+    const out = fs.readdirSync(dir).find((f) => f.endsWith('.txt'));
+    if (!out) throw new Error('LibreOffice не смог открыть файл.');
+    return tidy(decodeText(fs.readFileSync(path.join(dir, out))));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 /** Страница .html → текст. */
 export function htmlText(s) {
   return tidy(xmlText(String(s)
@@ -159,8 +283,6 @@ export async function pdfText(buf) {
   return { pages: totalPages, text: tidy(pages.map((t, i) => (totalPages > 1 ? `--- страница ${i + 1} ---\n${t}` : t)).join('\n\n')) };
 }
 
-const execFileP = (cmd, args, o = {}) => new Promise((res, rej) => execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: 60000, ...o }, (e, out) => (e ? rej(e) : res(out))));
-
 /**
  * Прочитать файл. → { text, images: [{path, mime}], pages, mode: 'text'|'pdf'|'image', truncated }
  * images — то, что ИИ посмотрит сам (фото, PDF целиком для Claude).
@@ -169,13 +291,19 @@ export async function readDocument(file, name) {
   const e = ext(name);
   const buf = fs.readFileSync(file);
   let text = '', pages = 0, images = [], mode = 'text';
-  if (IMAGE_MIME[e]) {
+  if (IMAGE_MIME[e] || e === 'heic' || e === 'heif') {
     let p = file;
-    if (buf.length > MAX_IMAGE) {
-      if (process.platform !== 'darwin') throw new Error('Фото больше 4,5 МБ. Уменьшите его или пришлите через Telegram обычной фотографией (он сжимает сам).');
-      p = path.join(paths.aiWork, `doc-${Date.now()}.jpg`);
+    // большое фото и HEIC (iPhone) — в JPEG поменьше: ffmpeg, на Mac ещё sips, на Linux — libheif
+    if (buf.length > MAX_IMAGE || !IMAGE_MIME[e]) {
+      p = path.join(paths.aiWork, `doc-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.jpg`);
       fs.mkdirSync(paths.aiWork, { recursive: true });
-      await execFileP('sips', ['-Z', '2400', '-s', 'format', 'jpeg', file, '--out', p]);
+      try { await toJpeg(file, p, 2400); } catch {
+        fs.rmSync(p, { force: true });
+        throw new Error(IMAGE_MIME[e]
+          ? 'Фото больше 4,5 МБ, и уменьшить его не получилось. Уменьшите его или пришлите через Telegram обычной фотографией (он сжимает сам).'
+          : 'Фото в формате HEIC не открылось. Пришлите его как JPG или PNG (или обычной фотографией в Telegram).');
+      }
+      if (fs.statSync(p).size > MAX_IMAGE) { fs.rmSync(p, { force: true }); throw new Error('Фото слишком большое даже после уменьшения. Пришлите его обычной фотографией в Telegram.'); }
     }
     return { text: '', images: [{ path: p, mime: p === file ? IMAGE_MIME[e] : 'image/jpeg' }], pages: 1, mode: 'image', truncated: false };
   }
@@ -194,9 +322,12 @@ export async function readDocument(file, name) {
   } else if (e === 'docx') text = docxText(buf);
   else if (e === 'xlsx' || e === 'xlsm') text = xlsxText(buf);
   else if (e === 'html' || e === 'htm') text = htmlText(decodeText(buf));
-  else if (MAC_CONVERT.has(e)) {
+  else if (e === 'odt') text = odtText(buf);
+  else if (e === 'rtf') text = rtfText(buf);
+  else if (e === 'doc') text = await legacyDocText(file, name);
+  else if (MAC_ONLY.has(e)) {
     if (process.platform !== 'darwin') throw new Error(docProblem(name));
-    text = tidy(await execFileP('textutil', ['-convert', 'txt', '-stdout', file]));
+    text = tidy(await execBin('/usr/bin/textutil', ['-convert', 'txt', '-stdout', file]));
   } else text = tidy(decodeText(buf));
   if (!text.replace(/\s+/g, '')) throw new Error('В файле не нашлось текста.');
   const truncated = text.length > MAX_CHARS;

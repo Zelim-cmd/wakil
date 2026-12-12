@@ -217,6 +217,42 @@ test('панель: запросы без особого заголовка и �
   assert.equal(s.config.channels.waCloud.token, '••••t', 'секреты в панель не отдаются');
 });
 
+test('панель на сервере за HTTPS (Caddy): из интернета только с паролем, подбор пароля ограничен', async () => {
+  const port = servers.panel.address().port;
+  const http = await import('node:http');
+  const req = (path, { method = 'GET', headers = {}, body } = {}) => new Promise((r, j) => {
+    const q = http.request({ host: '127.0.0.1', port, path, method, headers: { host: 'bot.example.com', 'x-forwarded-for': '203.0.113.7', 'x-forwarded-proto': 'https', ...headers } }, (res) => {
+      let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => r({ status: res.statusCode, headers: res.headers, body: t }));
+    });
+    q.on('error', j); q.end(body);
+  });
+  const prevUrl = process.env.WAKIL_PUBLIC_HOST;
+  process.env.WAKIL_PUBLIC_HOST = 'bot.example.com';
+  try {
+    patchConfig({ panel: { password: '' } });
+    assert.equal((await req('/api/overview')).status, 401, 'без пароля панели из интернета не пускаем, хотя Caddy подключается с этого же компьютера');
+    assert.equal((await req('/api/overview', { headers: { host: 'other.example.com' } })).status, 403, 'чужой адрес');
+    assert.match((await req('/')).body, /data-login="1"/, 'показываем вход');
+    patchConfig({ panel: { password: 'верный-пароль-123' } });
+    const json = { 'content-type': 'application/json' };
+    assert.equal((await req('/api/login', { method: 'POST', headers: json, body: JSON.stringify({ password: 'нет' }) })).status, 401);
+    const ok = await req('/api/login', { method: 'POST', headers: json, body: JSON.stringify({ password: 'верный-пароль-123' }) });
+    assert.equal(ok.status, 200);
+    const cookie = String(ok.headers['set-cookie']);
+    assert.match(cookie, /HttpOnly/); assert.match(cookie, /Secure/, 'по HTTPS — только защищённая cookie');
+    assert.equal((await req('/api/overview', { headers: { cookie: cookie.split(';')[0] } })).status, 200, 'после входа — пускаем');
+    assert.equal((await req('/api/test/reset', { method: 'POST', headers: { cookie: cookie.split(';')[0] }, body: '{}' })).status, 403, 'без заголовка X-Wakil — нет');
+    // подбор пароля: после 10 ошибок — пауза (считаем по настоящему адресу клиента из X-Forwarded-For)
+    const bad = { method: 'POST', headers: { ...json, 'x-forwarded-for': '198.51.100.9' }, body: JSON.stringify({ password: 'x' }) };
+    for (let i = 0; i < 10; i++) assert.equal((await req('/api/login', bad)).status, 401);
+    assert.equal((await req('/api/login', { ...bad, body: JSON.stringify({ password: 'верный-пароль-123' }) })).status, 429);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/overview`)).status, 200, 'на самом сервере (без Caddy) — как раньше, без пароля');
+  } finally {
+    patchConfig({ panel: { password: '' } });
+    if (prevUrl === undefined) delete process.env.WAKIL_PUBLIC_HOST; else process.env.WAKIL_PUBLIC_HOST = prevUrl;
+  }
+});
+
 test('аналитика и выгрузка', async () => {
   const c = db.get("SELECT * FROM contacts WHERE chat_id = '79281112233@s.whatsapp.net'");
   const port = servers.panel.address().port;
