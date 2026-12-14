@@ -350,8 +350,13 @@ const DOC_SCHEMA = {
     hotels: { type: 'array', items: HOTEL_ITEM_SCHEMA },
     questions: { type: 'array', items: { type: 'string' }, description: 'Что владельцу уточнить, чтобы бот не ошибся (не больше 3)' },
     replaces: { type: 'array', items: { type: 'integer' }, description: 'Номера старых документов из списка, которые этот целиком заменяет (новая версия того же прайса или тех же условий, включая их копии), иначе пустой список' },
+    send_to_clients: { type: 'boolean', description: 'true — только если владелец прямо сказал, что этот файл нужно отправлять клиентам' },
+    period_from: { type: ['string', 'null'], description: 'Если это прайс на период — первый день периода, ГГГГ-ММ-ДД, иначе null' },
+    period_to: { type: ['string', 'null'], description: 'Если это прайс на период — последний день периода, ГГГГ-ММ-ДД, иначе null' },
+    city: { type: ['string', 'null'], description: 'makkah | madinah | both — к какому городу документ, иначе null' },
+    send_hint: { type: 'string', description: 'Когда боту отправлять этот файл клиенту, одной строкой по-русски («клиентский прайс Мекки на Рамадан»); пустая строка, если не для клиентов' },
   },
-  required: ['title', 'summary', 'knowledge', 'hotels', 'questions', 'replaces'],
+  required: ['title', 'summary', 'knowledge', 'hotels', 'questions', 'replaces', 'send_to_clients', 'period_from', 'period_to', 'city', 'send_hint'],
 };
 
 function docSystem(d) {
@@ -366,7 +371,8 @@ function docSystem(d) {
 2. knowledge — справка для бота обо всём остальном полезном для клиентов: условия бронирования, оплаты и отмены, трансферы, визы, питание, правила, ответы на частые вопросы, указания менеджера, как отвечать. По-русски, коротко, по пунктам, до 5000 знаков. Не повторяй цены отелей из hotels. Реквизиты, номера карт и счетов, пароли и личные данные людей (паспорта, телефоны клиентов) НЕ переписывай — вместо реквизитов напиши «реквизиты присылает менеджер». Если ничего такого нет — пустая строка.
 3. questions — что владельцу уточнить, чтобы бот не ошибся (например: до какой даты цены верны, в какой валюте, за ночь или за весь срок). Не больше 3, только важное.
 4. title и summary — как описано в полях.
-5. replaces — если этот документ — новая версия старых документов ниже (тот же прайс или те же условия, но обновлённые), перечисли номера ВСЕХ таких старых документов, включая их копии в других форматах: их справки уберутся, чтобы у бота не было двух разных версий. Если документ о другом или только дополняет старые — пустой список.
+5. period_from, period_to, city, send_hint — если это прайс на определённый период (или другой файл, который можно переслать клиенту как есть) — его период, город и когда его отправлять. send_to_clients = true, только если владелец сам написал, что файл нужно отправлять клиентам.
+6. replaces — если этот документ — новая версия старых документов ниже (тот же прайс или те же условия, но обновлённые), перечисли номера ВСЕХ таких старых документов, включая их копии в других форматах: их справки уберутся, чтобы у бота не было двух разных версий. Если документ о другом или только дополняет старые — пустой список.
 
 Бери только то, что написано в документе (и что сказал владелец), — ничего не додумывай. Документ на другом языке — knowledge всё равно по-русски, названия отелей как в документе. Если срок цен уже прошёл (сегодня ${today}) — всё равно запиши цены с prices_until: бот сам не назовёт устаревшие.${note ? `\n\nВладелец написал к документу: «${note}» — это важнее текста документа.` : ''}
 
@@ -435,7 +441,16 @@ export function processDocument(id) {
         knowledgeChars: k.length,
         replaced,
       };
-      update('documents', id, { status: 'done', title: String(a.title || '').slice(0, 120), summary: String(a.summary || '').slice(0, 1000), knowledge_file: kfile, result: JSON.stringify(result), done_at: Date.now() });
+      const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+      const fresh = row(id);
+      const sendPatch = {
+        client_send: fresh.client_send || (a.send_to_clients ? 1 : 0),
+        period_from: fresh.period_from || (isDate(a.period_from) ? a.period_from : ''),
+        period_to: fresh.period_to || (isDate(a.period_to) ? a.period_to : ''),
+        city: fresh.city || (['makkah', 'madinah', 'both'].includes(a.city) ? a.city : ''),
+        send_hint: fresh.send_hint || String(a.send_hint || '').slice(0, 300),
+      };
+      update('documents', id, { ...sendPatch, status: 'done', title: String(a.title || '').slice(0, 120), summary: String(a.summary || '').slice(0, 1000), knowledge_file: kfile, result: JSON.stringify(result), done_at: Date.now() });
       addEvent('document', null, { name: d.name, hotels: hotels.length, knowledge: k.length });
       log(`Документ «${d.name}» изучен: отелей ${hotels.length}, справка ${k.length} знаков`);
       // в историю чата-учителя — чтобы ответ владельца на вопросы («цены до 31 марта») бот понял
@@ -476,8 +491,45 @@ export function addDocument({ name, buf, via = 'panel', note = '' }) {
 }
 
 export function listDocuments() {
-  return all('SELECT id, name, size, via, status, title, summary, knowledge_file, result, error, created_at, done_at FROM documents ORDER BY id DESC')
+  return all('SELECT id, name, size, via, status, title, summary, knowledge_file, result, error, created_at, done_at, client_send, period_from, period_to, city, send_hint FROM documents ORDER BY id DESC')
     .map((d) => ({ ...d, result: JSON.parse(d.result || '{}'), running: running.has(d.id) }));
+}
+
+// ======================= документы для клиентов =======================
+const CITY_RU = { makkah: 'Мекка', madinah: 'Медина', both: 'Мекка и Медина' };
+const localDay = () => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: config().business.timezone || 'Asia/Riyadh' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); } };
+
+/** Владелец отметил документ: отправлять клиентам или нет, период, город, когда отправлять. */
+export function setDocumentSend(id, { client_send, period_from, period_to, city, send_hint } = {}) {
+  const d = get('SELECT id FROM documents WHERE id = ?', id);
+  if (!d) throw new Error('Нет такого документа');
+  const isDate = (v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(String(v));
+  const patch = {};
+  if (client_send !== undefined) patch.client_send = client_send ? 1 : 0;
+  if (period_from !== undefined) { if (!isDate(period_from)) throw new Error('Дата начала — в виде ГГГГ-ММ-ДД'); patch.period_from = String(period_from); }
+  if (period_to !== undefined) { if (!isDate(period_to)) throw new Error('Дата конца — в виде ГГГГ-ММ-ДД'); patch.period_to = String(period_to); }
+  if (city !== undefined) patch.city = ['makkah', 'madinah', 'both'].includes(city) ? city : '';
+  if (send_hint !== undefined) patch.send_hint = String(send_hint || '').slice(0, 300);
+  update('documents', id, patch);
+  return get('SELECT * FROM documents WHERE id = ?', id);
+}
+
+/** Документы, которые бот может отправить клиенту сейчас: отмечены владельцем, файл на месте, период не прошёл. */
+export function clientDocuments() {
+  const today = localDay();
+  return all("SELECT id, name, title, file, period_from, period_to, city, send_hint FROM documents WHERE client_send = 1 AND status = 'done' ORDER BY id DESC")
+    .filter((d) => d.file && fs.existsSync(d.file) && !(d.period_to && d.period_to < today));
+}
+
+/** Список для инструкции бота. */
+export function clientDocumentsText() {
+  return clientDocuments().map((d) => {
+    const parts = [`№${d.id} «${d.title || d.name}»`];
+    if (d.city) parts.push(CITY_RU[d.city] || d.city);
+    if (d.period_from || d.period_to) parts.push(`период ${d.period_from || '…'} — ${d.period_to || '…'}`);
+    if (d.send_hint) parts.push(`когда отправлять: ${d.send_hint}`);
+    return parts.join('; ');
+  }).join('\n');
 }
 
 /** Удалить документ и его справку в знаниях. Отели, добавленные из него, остаются. */

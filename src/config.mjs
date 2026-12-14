@@ -22,6 +22,16 @@ export const paths = {
 
 const rand = () => crypto.randomBytes(12).toString('hex');
 
+// Правила подбора — владелец меняет их в панели «Поставщики» (бот учится и по урокам).
+export const BROKER_CLIENT_RULES = `• Для Мекки сразу отправляй актуальный клиентский прайс на нужный период, если он есть среди документов для клиентов.
+• Уточняй только недостающее: город и название отеля (если клиент уже выбрал), даты заезда и выезда, сколько гостей и номеров, тип номера, питание (с завтраком или без; если нужны ифтар или сухур — отметь это), гражданство гостей.
+• На Рамадан 2027 принимаем заявки только по Мекке.
+• По Медине готового прайса нет — принимай индивидуальную заявку. Если клиент не выбрал отель, уточни: нужна пешая доступность до Пророческой мечети или подойдёт отель дальше от центра с автобусом. Если хочет пешком — спроси, какое расстояние ему подходит.`;
+export const BROKER_SUPPLIER_RULES = `• Работаем только с компаниями, которые принимают оплату в саудовских риялах на счёт компании. Предложения частников и оплату на личный счёт исключай.
+• По каждому отелю уточняй: примерное расстояние до Заповедной мечети (Мекка) или Пророческой мечети (Медина) в метрах или километрах и есть ли бесплатный автобус до мечети и обратно.
+• Уточняй наличие и полную закупочную цену за весь период в SAR.
+• Если есть более выгодное сопоставимое предложение (те же даты, тип номера и питание), можно попросить скидку и сослаться на реальную цену.`;
+
 export function defaults() {
   return {
     business: {
@@ -63,6 +73,17 @@ export function defaults() {
       waCloud: { enabled: false, phoneNumberId: '', token: '', appSecret: '', verifyToken: rand(), apiVersion: 'v23.0' },
       instagram: { enabled: false, igUserId: '', token: '', appSecret: '', verifyToken: rand(), apiVersion: 'v23.0', tokenRefreshedAt: 0 },
     },
+    // Посредник между клиентом и поставщиками номеров (src/broker.mjs): бот собирает заявку, спрашивает поставщиков
+    // на арабском и передаёт предложения владельцу. Наценку и итоговую цену называет только владелец.
+    broker: {
+      enabled: true,
+      summaryMinutes: 60,       // через столько минут после запроса поставщикам — сводка предложений владельцу
+      supplierDebounceSec: 20,  // ждать, пока поставщик допишет
+      maxDmPerHour: 30,         // не больше стольких сообщений поставщикам в личку за час (чтобы не приняли за рассылку)
+      clientRules: BROKER_CLIENT_RULES,
+      supplierRules: BROKER_SUPPLIER_RULES,
+    },
+    telegramUser: { apiId: '', apiHash: '', phone: '' },   // личный аккаунт Telegram владельца — читать группы поставщиков
     notify: { whatsappOwner: false },   // дублировать уведомления на личный WhatsApp (с номера бота)
     telegram: { token: '', ownerChatId: '', ownerName: '', botUsername: '', bindCode: crypto.randomBytes(5).toString('hex') },
     voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '',
@@ -111,7 +132,7 @@ export function patchConfig(patch) { saveConfig(merge(config(), patch)); return 
 export function onConfigChange(fn) { listeners.add(fn); }
 
 // Секреты в панель не отдаём: только «задан / не задан» и последние 4 знака.
-const SECRET = /^(token|apiKey|appSecret|password)$/;
+const SECRET = /^(token|apiKey|appSecret|password|apiHash)$/;
 export function publicConfig(c = config()) {
   const walk = (o) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return o;

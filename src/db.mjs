@@ -99,6 +99,43 @@ CREATE TABLE IF NOT EXISTS documents (            -- документы для �
   title TEXT DEFAULT '', summary TEXT DEFAULT '', knowledge_file TEXT DEFAULT '', result TEXT DEFAULT '{}', error TEXT DEFAULT '',
   created_at INTEGER NOT NULL, done_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS suppliers (            -- поставщики номеров: чаты и группы WhatsApp и Telegram, которые отметил владелец
+  id INTEGER PRIMARY KEY,
+  channel TEXT NOT NULL,                          -- waqr | tguser | test
+  chat_id TEXT NOT NULL,
+  name TEXT DEFAULT '', is_group INTEGER DEFAULT 0,
+  send_requests INTEGER DEFAULT 1,                -- слать сюда запросы по заявкам клиентов
+  via_group INTEGER,                              -- личка с участником группы-поставщика (бот написал ему сам)
+  active INTEGER DEFAULT 1, note TEXT DEFAULT '', created_at INTEGER NOT NULL, last_at INTEGER,
+  UNIQUE(channel, chat_id)
+);
+CREATE TABLE IF NOT EXISTS supplier_messages (
+  id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL,
+  dir TEXT NOT NULL,                              -- in | out
+  author TEXT DEFAULT 'supplier',                 -- supplier | bot | owner
+  sender_id TEXT DEFAULT '', sender_name TEXT DEFAULT '',
+  text TEXT DEFAULT '', link TEXT DEFAULT '', at INTEGER NOT NULL, ext_id TEXT, handled INTEGER DEFAULT 0,
+  UNIQUE(supplier_id, ext_id)
+);
+CREATE INDEX IF NOT EXISTS supplier_messages_s ON supplier_messages(supplier_id, at);
+CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
+  id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
+  status TEXT DEFAULT 'open',                     -- open (собираем предложения) | summarized (сводка у владельца) | closed
+  city TEXT DEFAULT '', params TEXT DEFAULT '{}', text_ar TEXT DEFAULT '', sent_to TEXT DEFAULT '[]',
+  created_at INTEGER NOT NULL, summary_at INTEGER, closed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS offers (               -- предложения поставщиков: по заявке (offer) или акция для статуса (deal)
+  id INTEGER PRIMARY KEY, kind TEXT DEFAULT 'offer', sourcing_id INTEGER, supplier_id INTEGER,
+  company TEXT DEFAULT '', sender_id TEXT DEFAULT '', sender_name TEXT DEFAULT '',
+  city TEXT DEFAULT '', hotel TEXT DEFAULT '', check_in TEXT DEFAULT '', check_out TEXT DEFAULT '',
+  room TEXT DEFAULT '', rooms INTEGER, meals TEXT DEFAULT '', available TEXT DEFAULT 'unknown',
+  price_sar REAL, price_basis TEXT DEFAULT 'unknown', total_sar REAL,
+  distance TEXT DEFAULT '', free_bus TEXT DEFAULT 'unknown', company_account TEXT DEFAULT 'unknown', private INTEGER DEFAULT 0,
+  link TEXT DEFAULT '', raw TEXT DEFAULT '', note TEXT DEFAULT '',
+  status TEXT DEFAULT 'new',                      -- new | asking (уточняем у поставщика) | ready | sent (у владельца) | approved | rejected
+  final_price TEXT DEFAULT '', status_text TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS studio_projects (      -- Студия: ролики для Instagram
   id INTEGER PRIMARY KEY,
   status TEXT DEFAULT 'draft',                    -- draft (собираем материалы) | working | ready | queued | publishing | published | error
@@ -118,6 +155,12 @@ export function openDb(file) {
   db.exec(SCHEMA);
   // базы, созданные прошлыми версиями: добавляем новые столбцы
   ensureColumn('contacts', 'imported', 'INTEGER DEFAULT 0');
+  // документы, которые бот отправляет клиентам (прайс на период и др.)
+  ensureColumn('documents', 'client_send', 'INTEGER DEFAULT 0');
+  ensureColumn('documents', 'period_from', "TEXT DEFAULT ''");
+  ensureColumn('documents', 'period_to', "TEXT DEFAULT ''");
+  ensureColumn('documents', 'city', "TEXT DEFAULT ''");
+  ensureColumn('documents', 'send_hint', "TEXT DEFAULT ''");
   return db;
 }
 function ensureColumn(table, col, def) {

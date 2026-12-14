@@ -66,8 +66,16 @@ const TEACH_SCHEMA = {
     answers: { type: 'array', items: { type: 'object', properties: { question_id: { type: 'integer' }, answer: { type: 'string' } }, required: ['question_id', 'answer'] } },
     retire_lessons: { type: 'array', items: { type: 'integer' }, description: 'Номера уроков, которые владелец просит отменить' },
     bot_enabled: { type: ['boolean', 'null'], description: 'true — владелец просит включить бота, false — выключить, null — не трогать' },
+    documents: {
+      type: 'array', description: 'Владелец сказал, какие документы отправлять клиентам (или не отправлять). Иначе пустой список.',
+      items: { type: 'object', properties: {
+        id: { type: 'integer' }, send_to_clients: { type: ['boolean', 'null'] },
+        period_from: { type: ['string', 'null'], description: 'ГГГГ-ММ-ДД' }, period_to: { type: ['string', 'null'], description: 'ГГГГ-ММ-ДД' },
+        send_hint: { type: ['string', 'null'], description: 'Когда отправлять' },
+      }, required: ['id', 'send_to_clients', 'period_from', 'period_to', 'send_hint'] },
+    },
   },
-  required: ['reply', 'lessons', 'hotels', 'answers', 'retire_lessons', 'bot_enabled'],
+  required: ['reply', 'lessons', 'hotels', 'answers', 'retire_lessons', 'bot_enabled', 'documents'],
 };
 
 export async function ownerChat(text, { via = 'panel', images = [] } = {}) {
@@ -82,6 +90,7 @@ export async function ownerChat(text, { via = 'panel', images = [] } = {}) {
 - Ответить на вопросы клиентов, которые ты не знал → answers (question_id из списка ниже).
 - Отменить урок → retire_lessons.
 - Ответить на вопрос о делах по сводке ниже.
+- Отметить документ «отправлять клиентам» или снять отметку, указать период прайса → documents (номер из списка документов ниже).
 - Выключить или включить ответы клиентам → bot_enabled (сейчас бот ${config().behavior.botEnabled ? 'включён' : 'выключен'}).
 - Если владелец прислал фото — посмотри на него: прайс разнеси по отелям (hotels), чек или что-то другое — опиши, что видишь.
 В lessons, hotels и answers записывай ТОЛЬКО то, что владелец сказал прямо, — без своих выводов и догадок (даты праздников, курсы, условия). Закрывай вопрос клиента (answers), только если владелец действительно на него ответил. Если чего-то не хватает — спроси в reply. Если владелец просит что-то, чего ты не умеешь (например, написать клиенту), скажи, где это сделать в панели. Ответ — по-русски, коротко.${via === 'whatsapp' || via === 'telegram' ? ' Это переписка в мессенджере: без форматирования и звёздочек, коротко.' : ''}
@@ -97,6 +106,9 @@ ${questions.map((q) => `${q.id}: ${q.text}`).join('\n') || '(нет)'}
 
 ФАЙЛЫ ЗНАНИЙ: ${listKnowledge().map((f) => f.name).join(', ')}
 
+ДОКУМЕНТЫ (номер: название — отправляется ли клиентам, период):
+${all("SELECT id, name, title, client_send, period_from, period_to FROM documents WHERE status = 'done' ORDER BY id DESC LIMIT 40").map((x) => `${x.id}: «${x.title || x.name}» (${x.name}) — ${x.client_send ? 'отправляется клиентам' : 'не отправляется'}${x.period_from || x.period_to ? `, период ${x.period_from || '…'} — ${x.period_to || '…'}` : ''}`).join('\n') || '(нет)'}
+
 СВОДКА ЗА 30 ДНЕЙ:
 ${summaryText(30)}`;
   const prompt = [...history.slice(-8).map((h) => `${h.who === 'owner' ? 'Владелец' : 'Ты'}: ${h.text}`), `Владелец: ${text}`].join('\n\n');
@@ -110,6 +122,17 @@ ${summaryText(30)}`;
     try { answerQuestion(a.question_id, a.answer); done.push(`ответ на вопрос №${a.question_id}`); } catch {}
   }
   for (const id of d.retire_lessons || []) { run("UPDATE lessons SET status = 'rejected' WHERE id = ?", id); done.push(`отменил урок №${id}`); }
+  for (const x of Array.isArray(d.documents) ? d.documents : []) {
+    const patch = {};
+    if (typeof x.send_to_clients === 'boolean') patch.client_send = x.send_to_clients;
+    for (const k of ['period_from', 'period_to']) if (/^\d{4}-\d{2}-\d{2}$/.test(String(x[k] || ''))) patch[k] = x[k];
+    if (x.send_hint) patch.send_hint = x.send_hint;
+    try {
+      const { setDocumentSend } = await import('./documents.mjs');
+      const doc = setDocumentSend(Number(x.id), patch);
+      done.push(`документ «${doc.title || doc.name}»: ${doc.client_send ? 'отправляю клиентам' : 'не отправляю клиентам'}`);
+    } catch {}
+  }
   if (typeof d.bot_enabled === 'boolean' && d.bot_enabled !== config().behavior.botEnabled) {
     patchConfig({ behavior: { botEnabled: d.bot_enabled } });
     done.push(d.bot_enabled ? 'включил бота' : 'выключил бота');

@@ -110,6 +110,8 @@ export function contactLabel(c) {
 
 export function deleteContact(id) {
   for (const t of ['messages', 'requests', 'interests', 'stage_log', 'questions', 'events']) run(`DELETE FROM ${t} WHERE contact_id = ?`, id);
+  run('DELETE FROM offers WHERE sourcing_id IN (SELECT id FROM sourcings WHERE contact_id = ?)', id);
+  run('DELETE FROM sourcings WHERE contact_id = ?', id);
   // неподтверждённые «оплатил» удаляем, а настоящие брони и оплаты остаются в учёте (без привязки к клиенту)
   run("DELETE FROM payments WHERE contact_id = ? AND status = 'claimed'", id);
   run('UPDATE payments SET contact_id = NULL WHERE contact_id = ?', id);
