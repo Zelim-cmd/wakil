@@ -165,7 +165,17 @@ async function onMessage(s, m, type) {
   const key = m.key || {};
   const jid = key.remoteJid;
   if (!jid || !m.message) return;
-  if (isJidGroup(jid) || isJidBroadcast(jid) || isJidNewsletter(jid) || isJidStatusBroadcast(jid)) return;
+  if (isJidBroadcast(jid) || isJidNewsletter(jid) || isJidStatusBroadcast(jid)) return;
+  // группы: бот читает только те, что владелец отметил как поставщиков (решает agent.mjs), и только текст
+  if (isJidGroup(jid)) {
+    const at = Number(m.messageTimestamp?.toString?.() ?? m.messageTimestamp ?? 0) * 1000 || Date.now();
+    if (type !== 'notify' && Date.now() - at > 6 * 3600000) return;
+    const ex = extract(m.message);
+    if (!ex || !ex.text || /^\[(фото|голосовое|видео|файл|стикер)\]$/.test(ex.text)) return;
+    const sender = isPnUser(key.participantAlt || '') ? key.participantAlt : key.participant || '';
+    hub.inbound({ channel: 'waqr', chatId: jid, group: true, senderId: toUserJid(sender), senderName: key.fromMe ? '' : m.pushName || '', text: ex.text, extId: key.id, at, fromMe: !!key.fromMe });
+    return;
+  }
   const at = Number(m.messageTimestamp?.toString?.() ?? m.messageTimestamp ?? 0) * 1000 || Date.now();
   // «append» — это досинхронизация; берём из неё только свежее (что пришло, пока компьютер спал)
   if (type !== 'notify' && Date.now() - at > (config().behavior.answerOldHours || 12) * 3600000) return;
@@ -219,6 +229,22 @@ export const adapter = {
     if (!sock || state !== 'connected') return { ok: false, error: 'WhatsApp не подключён' };
     const r = await sock.sendMessage(chatId, { text });
     return { ok: true, extId: r?.key?.id };
+  },
+  async sendFile(chatId, file) {
+    if (!sock || state !== 'connected') return { ok: false, error: 'WhatsApp не подключён' };
+    const buf = fs.readFileSync(file.path);
+    const mimetype = file.mime || hub.mimeOf(file.name || file.path);
+    const content = /^image\/(jpeg|png|webp)$/.test(mimetype)
+      ? { image: buf, caption: file.caption || undefined, mimetype }
+      : { document: buf, fileName: file.name || path.basename(file.path), mimetype, caption: file.caption || undefined };
+    const r = await sock.sendMessage(chatId, content);
+    return { ok: true, extId: r?.key?.id };
+  },
+  /** Группы, в которых состоит номер, — чтобы владелец отметил группы поставщиков. */
+  async listGroups() {
+    if (!sock || state !== 'connected') return [];
+    const all = await sock.groupFetchAllParticipating();
+    return Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject || g.id, size: g.participants?.length || 0 }));
   },
   async typing(chatId) {
     if (sock && state === 'connected') await sock.sendPresenceUpdate('composing', chatId);

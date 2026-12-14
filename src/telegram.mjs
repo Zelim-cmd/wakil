@@ -11,7 +11,7 @@ import { get, all, run, update, kvGet, kvSet, addEvent } from './db.mjs';
 import { getContact, recentMessages, openRequest, setStage, contactLabel, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
 
 // поздние импорты (чтобы не было круговых зависимостей при запуске)
-const lazy = { documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
+const lazy = { broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
 
 let api = null;                 // для проверок можно подменить
 let running = false, stopFlag = false, abort = null, offset = 0;
@@ -92,6 +92,12 @@ export async function notify(type, text, contactId = null, extra = {}) {
       const buttons = [[{ text: '✅ Деньги пришли', callback_data: `p:${extra.paymentId}:ok` }, { text: '❌ Не пришли', callback_data: `p:${extra.paymentId}:no` }], [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]];
       if (extra.photo && fs.existsSync(extra.photo)) await sendPhoto(extra.photo, text, { buttons, contactId });
       else await send(text + REPLY_HINT, { buttons, contactId });
+    } else if (type === 'sourcing' && contactId) {
+      // сводка предложений по заявке: ответ на неё уходит клиенту (итоговую цену называет владелец)
+      await send(text, { buttons: contactButtons(contactId), contactId });
+    } else if (type === 'deal' && extra.offerId) {
+      const m = await send(`${text}\n\n↩️ Подходит? Ответьте на это сообщение итоговой ценой для клиента — подготовлю текст для статуса.`, { buttons: [[{ text: '❌ Не подходит', callback_data: `d:${extra.offerId}:no` }]] });
+      if (m) link(m.message_id, { d: extra.offerId });
     } else if (contactId && (type === 'handoff' || type === 'ai_error')) {
       await send(text + REPLY_HINT, { buttons: contactButtons(contactId), contactId });
     } else if (type === 'review' || type === 'study') {
@@ -253,6 +259,13 @@ export async function handleUpdate(u) {
     }
     // ответ на уведомление о клиенте → клиенту
     if (replyLink?.c && text && !m.photo && !m.document) return sendToClient(replyLink.c, text, m.message_id);
+    // ответ на акцию → итоговая цена → текст для статуса
+    if (replyLink?.d && text) {
+      const { dealStatusText } = await lazy.broker();
+      await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+      const r = await dealStatusText(replyLink.d, text);
+      return send(r.ok ? `Текст для статуса WhatsApp:\n\n${r.text}` : r.text, { replyTo: m.message_id });
+    }
     // ответ на вопрос без ответа → бот запоминает
     if (replyLink?.q && text) {
       const { answerQuestion } = await lazy.learning();
@@ -359,13 +372,15 @@ async function onCallback(q) {
       if (!pnd) note = 'Уже неактуально';
       else if (action === 'ok') await sendToClient(pnd.contactId, pnd.text, q.message?.message_id);
       else note = 'Не отправляю';
+    } else if (kind === 'd') {
+      (await lazy.broker()).rejectOffer(Number(id)); note = 'Хорошо, пропускаю это предложение';
     } else if (kind === 'b') {
       patchConfig({ behavior: { botEnabled: id === 'on' } }); note = id === 'on' ? 'Бот включён' : 'Бот выключен';
     } else if (kind === 'chats') await cmdChats();
   } catch (e) { note = 'Ошибка: ' + e.message; }
   await call('answerCallbackQuery', { callback_query_id: q.id, text: note.slice(0, 190) }).catch(() => {});
   // у сообщений с решением (оплата, урок, отправка) убираем кнопки и дописываем итог; остальное — короткой подсказкой
-  const final = ['p', 's', 'q'].includes(kind) || (kind === 'l' && id !== 'list');
+  const final = ['p', 's', 'q', 'd'].includes(kind) || (kind === 'l' && id !== 'list');
   if (final && q.message) {
     await call('editMessageReplyMarkup', { chat_id: owner(), message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     if (note) await send(`✔️ ${note}`, { replyTo: q.message.message_id }).catch(() => {});

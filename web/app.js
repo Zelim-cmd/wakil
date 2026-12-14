@@ -610,7 +610,15 @@ function docItemHtml(d) {
   if (r.hotelsAdded?.length) did.push(`добавлены отели: ${esc(r.hotelsAdded.join(', '))}`);
   if (r.hotelsUpdated?.length) did.push(`обновлены отели: ${esc(r.hotelsUpdated.join(', '))}`);
   if (d.knowledge_file) did.push(`справка в <a href="#knowledge" data-kfile="${esc(d.knowledge_file)}">«${esc(d.knowledge_file.replace(/\.md$/, ''))}»</a>`);
-  return `<div class="lesson doc"><div class="txt">✅ <b>${esc(d.title || d.name)}</b><br>${meta}
+  const send = `<details class="small" style="margin-top:4px"><summary>${d.client_send ? '📤 <b>Бот отправляет клиентам</b>' : '📤 Отправлять клиентам?'}${d.period_from || d.period_to ? ` · период ${fDate(d.period_from) || '…'} — ${fDate(d.period_to) || '…'}` : ''}${d.city ? ` · ${esc(CITY[d.city] || d.city)}` : ''}</summary>
+    <div data-docsend="${d.id}" style="padding:6px 0">
+      <label class="check"><input type="checkbox" data-f="client_send" ${d.client_send ? 'checked' : ''}> Бот может отправить этот файл клиенту, когда он нужен</label>
+      <div class="row"><label class="f">Период с <input type="date" data-f="period_from" value="${esc(d.period_from || '')}"></label><label class="f">по <input type="date" data-f="period_to" value="${esc(d.period_to || '')}"></label>
+      <label class="f">Город <select data-f="city">${[['', '—'], ['makkah', 'Мекка'], ['madinah', 'Медина'], ['both', 'Мекка и Медина']].map(([v, l]) => `<option value="${v}" ${d.city === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <label class="f">Когда отправлять <input data-f="send_hint" value="${esc(d.send_hint || '')}" placeholder="например: клиентский прайс Мекки на Рамадан"></label>
+      <small class="muted">После последнего дня периода бот перестаёт отправлять файл сам.</small><br>
+      <button class="btn sm primary" data-docsendsave="${d.id}">Сохранить</button></div></details>`;
+  return `<div class="lesson doc"><div class="txt">✅ <b>${esc(d.title || d.name)}</b><br>${meta}${send}
     ${d.summary ? `<div class="small">${esc(d.summary)}</div>` : ''}
     ${r.replaced?.length ? `<div class="small">Это новая версия: ${r.replaced.map((x) => `«${esc(x.title || x.name)}» (${esc(x.name)})`).join(', ')} — старая справка убрана.</div>` : ''}
     <div class="small">${did.length ? 'Бот запомнил: ' + did.join('; ') + '.' : '<span class="muted">Полезного для клиентов в нём не нашлось.</span>'}${r.truncated ? ' <span class="muted">Документ очень большой — прочитано только начало.</span>' : ''}</div>
@@ -620,7 +628,7 @@ function docItemHtml(d) {
 function docsCardHtml(d) {
   return `<div class="card" id="docCard" style="margin-bottom:14px">
     <div class="row"><h2 class="grow" style="margin:0">📄 Документы для обучения</h2><label class="btn primary">📎 Загрузить документ<input type="file" id="docFiles" multiple accept="${esc(d.accept)}" hidden></label></div>
-    <p class="muted small">Прайсы, условия бронирования и оплаты, описания отелей, инструкции — <b>PDF, Word, Excel, текст или фото</b>. Бот прочитает: цены разнесёт по карточкам отелей, остальное запишет в «Отели и знания» (там можно поправить). Можно и из Telegram — просто пришлите файл своему помощнику.</p>
+    <p class="muted small">Прайсы, условия бронирования и оплаты, описания отелей, инструкции — <b>PDF, Word, Excel, текст или фото</b>. Бот прочитает: цены разнесёт по карточкам отелей, остальное запишет в «Отели и знания» (там можно поправить). Можно и из Telegram — просто пришлите файл своему помощнику. Документ хранится, пока вы его не удалите. Файлы, отмеченные «📤 отправлять клиентам» (например, клиентский прайс на период), бот пришлёт клиенту сам, когда они нужны. В Telegram можно сразу подписать файл: «отправляй клиентам, прайс Мекки на Рамадан».</p>
     <div id="docList">${d.docs.map(docItemHtml).join('') || '<p class="muted small">Пока ни одного документа.</p>'}</div>
   </div>`;
 }
@@ -641,6 +649,12 @@ function bindDocs(d) {
     await api(`/api/docs/${b.dataset.docdel}/delete`, {}); route();
   }));
   $$('[data-docretry]').forEach((b) => (b.onclick = async () => { await api(`/api/docs/${b.dataset.docretry}/retry`, {}); toast('Читаю заново'); route(); }));
+  $$('[data-docsendsave]').forEach((b) => (b.onclick = () => busy(b, async () => {
+    const box = $(`[data-docsend="${b.dataset.docsendsave}"]`);
+    const body = {};
+    for (const i of $$('[data-f]', box)) body[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value;
+    await api(`/api/docs/${b.dataset.docsendsave}/send`, body); toast('Сохранено'); route();
+  })));
   $$('[data-kfile]').forEach((a) => (a.onclick = () => { kbFile = a.dataset.kfile; }));
   if (d.docs.some((x) => x.status === 'reading')) {
     every(3000, async () => {

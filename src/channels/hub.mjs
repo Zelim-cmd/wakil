@@ -4,12 +4,13 @@
 const adapters = {};
 let inboundHandler = null;
 
-/** adapter: { send(chatId, text) → {ok, extId?, error?}, typing?(chatId), status() → object, sendToPhone?(phone, text) } */
+/** adapter: { send(chatId, text) → {ok, extId?, error?}, sendFile?(chatId, file), typing?(chatId), status() → object, sendToPhone?(phone, text), listGroups?() } */
 export function register(name, adapter) { adapters[name] = adapter; }
 export function unregister(name) { delete adapters[name]; }
 export function adapter(name) { return adapters[name] || null; }
 
-/** Каналы передают сюда входящие: { channel, chatId, name?, phone?, username?, text, media?, extId, at, fromMe? } */
+/** Каналы передают сюда входящие: { channel, chatId, name?, phone?, username?, text, media?, extId, at, fromMe?,
+ *  group? (сообщение в группе: chatId — группа), senderId?, senderName?, link? } */
 export function onInbound(fn) { inboundHandler = fn; }
 export function inbound(msg) {
   if (!inboundHandler) return;
@@ -47,6 +48,20 @@ export async function send(channel, chatId, text) {
   }
   return { ok: true, extIds: ids, extId: ids[0] };
 }
+
+/** Отправить файл (прайс и др.). file: { path, name, mime?, caption? }. Не каждый канал умеет. */
+export async function sendFile(channel, chatId, file) {
+  const a = adapters[channel];
+  if (!a) return { ok: false, error: `Канал «${channel}» не подключён` };
+  if (!a.sendFile) return { ok: false, error: 'Этот канал не умеет отправлять файлы' };
+  try { return await a.sendFile(chatId, file); } catch (e) { return { ok: false, error: e.message }; }
+}
+
+export const MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12', doc: 'application/msword', txt: 'text/plain', csv: 'text/csv', rtf: 'application/rtf', odt: 'application/vnd.oasis.opendocument.text',
+  heic: 'image/heic', heif: 'image/heif', html: 'text/html', htm: 'text/html', md: 'text/markdown', tsv: 'text/tab-separated-values' };
+export const mimeOf = (name) => MIME[String(name || '').split('.').pop().toLowerCase()] || 'application/octet-stream';
 
 export async function typing(channel, chatId) {
   try { await adapters[channel]?.typing?.(chatId); } catch {}

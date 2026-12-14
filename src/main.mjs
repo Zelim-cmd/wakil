@@ -24,6 +24,7 @@ const tunnel = await import('./tunnel.mjs');
 const telegram = await import('./telegram.mjs');
 const { preloadVoice } = await import('./voice.mjs');
 const { resumeDocuments } = await import('./documents.mjs');
+const { brokerTick } = await import('./broker.mjs');
 // Студия (ролики для Instagram): если что-то в ней сломается, Вакиль всё равно отвечает клиентам
 let studio = null, studioBot = null;
 try { studio = await import('./studio/index.mjs'); studioBot = await import('./studio/bot.mjs'); } catch (e) { console.error('Студия не загрузилась:', e); }
@@ -34,7 +35,8 @@ ensureKnowledge();
 
 // ---------- каналы ----------
 hub.onInbound(handleInbound);
-hub.register('test', { send: async () => ({ ok: true, extId: 'bot' + Date.now() + Math.random().toString(36).slice(2, 6) }), status: () => ({ state: 'connected' }) });
+const testId = () => 'bot' + Date.now() + Math.random().toString(36).slice(2, 6);
+hub.register('test', { send: async () => ({ ok: true, extId: testId() }), sendFile: async () => ({ ok: true, extId: testId() }), status: () => ({ state: 'connected' }) });
 hub.register('wacloud', waCloudAdapter);
 hub.register('instagram', instagramAdapter);
 
@@ -55,7 +57,21 @@ async function syncWaQr() {
   }
 }
 await syncWaQr();
-onConfigChange(() => { syncWaQr(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); studioBot?.syncStudioBot().catch((e) => log('Студия:', e)); });
+
+// личный Telegram владельца — читать группы и чаты поставщиков (только если владелец его подключил)
+let tgUser = null;
+async function syncTgUser() {
+  const c = config().telegramUser || {};
+  if (!c.apiId || !c.apiHash) { if (tgUser) await tgUser.stop(); return; }
+  try {
+    tgUser = tgUser || await import('./channels/tg-user.mjs');
+    hub.register('tguser', tgUser.adapter);
+    const st = tgUser.status().state;
+    if (st === 'off' || st === 'need_login' || st === 'error') await tgUser.start();
+  } catch (e) { log('Telegram (аккаунт):', e.message); }
+}
+await syncTgUser();
+onConfigChange(() => { syncWaQr(); syncTgUser(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); studioBot?.syncStudioBot().catch((e) => log('Студия:', e)); });
 if (!config().channels.waQr.enabled) {
   // чтобы панель показывала «выключен», даже пока модуль не загружен
   hub.register('waqr', { send: async () => ({ ok: false, error: 'WhatsApp (QR) выключен' }), status: () => ({ state: 'off' }) });
@@ -103,6 +119,8 @@ async function tick() {
       await notifyOwner('report', `📊 Неделя в цифрах\n${summaryText(7)}`);
     }
     await refreshInstagramToken();
+    // заявки поставщикам: сводка владельцу, когда вышло время
+    await brokerTick();
     // Студия: публикация по расписанию, статистика роликов, уборка
     if (studio && config().studio?.enabled !== false) await studio.studioTick();
     // временные файлы ИИ старше суток
@@ -121,6 +139,7 @@ setTimeout(tick, 15000);
 async function shutdown() {
   log('Вакиль останавливается…');
   try { await waqr?.stop(); } catch {}
+  try { await tgUser?.stop(); } catch {}
   try { tunnel.stop(); } catch {}
   try { telegram.stopTelegram(); } catch {}
   try { studioBot?.stopStudioBot(); } catch {}

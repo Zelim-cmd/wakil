@@ -26,6 +26,9 @@ import { stats, analyst, exportCsv, EXPORT_NAMES } from './analytics.mjs';
 import { stageUpload, finishUpload, runStudy, studyStatus, saveProfile, deleteExample, fetchInstagramHistory } from './study.mjs';
 import { addDocument, listDocuments, deleteDocument, processDocument, DOC_ACCEPT, MAX_DOC_BYTES } from './documents.mjs';
 import { studioRoutes } from './studio/web.mjs';
+import { setDocumentSend } from './documents.mjs';
+import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer } from './broker.mjs';
+import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
 
 const WEB = path.join(ROOT, 'web');
@@ -257,6 +260,37 @@ route('POST', '/api/docs/upload', (q, p, raw) => {
   } catch (e) { throw httpError(400, `${name}: ${e.message}`); }
 }, { raw: true, limit: MAX_DOC_BYTES + 1024 * 1024 });
 route('POST', '/api/docs/:id/retry', (q, p) => { processDocument(Number(p.id)).catch(() => {}); return { ok: true }; });
+route('POST', '/api/docs/:id/send', (q, p, b) => { setDocumentSend(Number(p.id), b || {}); return { ok: true }; });
+
+// ---------- поставщики, заявки поставщикам, акции ----------
+route('GET', '/api/suppliers', () => ({
+  suppliers: listSuppliers(), sourcings: listSourcings(30), deals: listDeals(40),
+  tg: tgUser.status(), wa: hub.statuses().waqr?.state || 'off',
+  broker: config().broker, telegramUser: publicConfig().telegramUser,
+}));
+route('GET', '/api/suppliers/chats', async (q) => {
+  const channel = q.get('channel');
+  if (channel === 'tguser') {
+    if (tgUser.status().state !== 'connected') throw httpError(400, 'Сначала войдите в личный Telegram');
+    return { chats: (await tgUser.listDialogs()).map((d) => ({ chatId: d.id, name: d.name, isGroup: d.isGroup })) };
+  }
+  const a = hub.adapter('waqr');
+  if (!a || a.status().state !== 'connected') throw httpError(400, 'WhatsApp не подключён');
+  const groups = a.listGroups ? await a.listGroups() : [];
+  const people = all("SELECT chat_id, name, phone FROM contacts WHERE channel = 'waqr' AND chat_id NOT LIKE '%@g.us' ORDER BY last_at DESC LIMIT 150");
+  return { chats: [...groups.map((g) => ({ chatId: g.id, name: g.name, isGroup: true })), ...people.map((c) => ({ chatId: c.chat_id, name: c.name ? `${c.name}${c.phone ? ' +' + c.phone : ''}` : c.phone ? '+' + c.phone : c.chat_id, isGroup: false }))] };
+});
+route('POST', '/api/suppliers', (q, p, b) => ({ ok: true, id: addSupplier({ channel: b.channel, chatId: b.chatId, name: b.name, isGroup: !!b.isGroup, sendRequests: b.sendRequests !== false }) }));
+route('POST', '/api/suppliers/:id', (q, p, b) => { updateSupplier(Number(p.id), b || {}); return { ok: true }; });
+route('POST', '/api/suppliers/:id/delete', (q, p) => { removeSupplier(Number(p.id)); return { ok: true }; });
+route('POST', '/api/sourcings/:id/summary', async (q, p) => ({ ok: await sendSummary(Number(p.id)) }));
+route('POST', '/api/sourcings/:id/close', (q, p) => { run("UPDATE sourcings SET status = 'closed', closed_at = ? WHERE id = ?", Date.now(), Number(p.id)); return { ok: true }; });
+route('POST', '/api/offers/:id/reject', (q, p) => { rejectOffer(Number(p.id)); return { ok: true }; });
+const as400 = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw httpError(400, e.message); } };
+route('POST', '/api/tguser/login', as400(async (q, p, b) => ({ ok: true, status: await tgUser.beginLogin(b.phone) })));
+route('POST', '/api/tguser/code', as400(async (q, p, b) => ({ ok: true, status: await tgUser.submitCode(b.code) })));
+route('POST', '/api/tguser/password', as400(async (q, p, b) => ({ ok: true, status: await tgUser.submitPassword(b.password) })));
+route('POST', '/api/tguser/logout', async () => { await tgUser.logout(); return { ok: true }; });
 route('POST', '/api/docs/:id/delete', (q, p) => { deleteDocument(Number(p.id)); return { ok: true }; });
 route('POST', '/api/study/instagram', async () => {
   const r = await fetchInstagramHistory();
