@@ -11,11 +11,11 @@ import { get, all, run, insert, update, addEvent, kvGet } from './db.mjs';
 import * as hub from './channels/hub.mjs';
 import * as waqr from './channels/wa-qr.mjs';
 import { signatureOk, verifyChallenge, onWhatsAppWebhook, onInstagramWebhook } from './channels/meta.mjs';
-import { PRESETS, testAi } from './ai/providers.mjs';
+import { PRESETS, testAi, aiList, aiStatus, aiUsage, saveAiList, resetCooldown } from './ai/providers.mjs';
 import { tunnelStatus } from './tunnel.mjs';
 import { telegramStatus, unbindTelegram, syncTelegram } from './telegram.mjs';
 import { voiceStatus, VOICE_ENGINES, LOCAL_MODELS, preloadVoice } from './voice.mjs';
-import { sendAsOwner, think } from './agent.mjs';
+import { sendAsOwner, think, setCounterpart } from './agent.mjs';
 import { getContact, recentMessages, openRequest, setStage, deleteContact, STAGES, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
 import { listHotels, saveHotel, listKnowledge, saveKnowledge, deleteKnowledge } from './knowledge.mjs';
 import {
@@ -102,7 +102,8 @@ route('GET', '/api/overview', () => {
   const cfg = config();
   return {
     business: cfg.business.name, agentName: cfg.business.agentName, botEnabled: cfg.behavior.botEnabled,
-    ai: { provider: cfg.ai.provider, name: PRESETS[cfg.ai.provider]?.name || cfg.ai.provider, model: cfg.ai.model },
+    ai: (() => { const l = aiList().filter((e) => e.enabled); const f = l[0] || {}; return { provider: f.type, name: l.map((e) => e.name).join(' → ') || 'не подключён', model: f.model || '', count: l.length }; })(),
+    aiPaused: aiStatus().filter((x) => x.pausedUntil),
     channels: hub.statuses(),
     tunnel: tunnelStatus(),
     telegram: telegramStatus(),
@@ -184,6 +185,7 @@ route('POST', '/api/contacts/:id/rethink', (q, p) => {
   think(id).catch((e) => log(e));
   return { ok: true };
 });
+route('POST', '/api/contacts/:id/kind', (q, p, b) => as400(() => setCounterpart(Number(p.id), b?.kind === 'supplier' ? 'supplier' : 'client'))());
 route('POST', '/api/contacts/:id/delete', (q, p) => { deleteContact(Number(p.id)); return { ok: true }; });
 
 route('POST', '/api/messages/:id/correct', async (q, p, b) => {
@@ -368,11 +370,15 @@ route('GET', '/api/settings', () => ({
 }));
 route('POST', '/api/settings', (q, p, b) => {
   const patch = stripMasked(b || {});
+  if (patch.ai) delete patch.ai.list; // список ИИ — только через /api/ai/list (там ключи восстанавливаются правильно)
   if (patch.panel?.password) patch.panel.password = String(patch.panel.password);
   patchConfig(patch);
   return { ok: true, config: publicConfig() };
 });
-route('POST', '/api/ai/test', async () => testAi());
+route('POST', '/api/ai/test', async (q, p, b) => testAi(b?.id));
+route('GET', '/api/ai', () => ({ list: publicConfig({ list: aiList() }).list, status: aiStatus(), usage: aiUsage(24), week: aiUsage(24 * 7) }));
+route('POST', '/api/ai/list', (q, p, b) => { saveAiList(b?.list); return { ok: true, list: publicConfig({ list: aiList() }).list, status: aiStatus() }; });
+route('POST', '/api/ai/resume', (q, p, b) => { resetCooldown(b?.id); return { ok: true, status: aiStatus() }; });
 route('POST', '/api/telegram/unbind', () => { unbindTelegram(); return { ok: true }; });
 route('POST', '/api/telegram/retry', async () => { await syncTelegram(); return telegramStatus(); });
 route('POST', '/api/voice/preload', () => { preloadVoice(); return voiceStatus(); });

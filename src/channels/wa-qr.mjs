@@ -200,9 +200,12 @@ async function onMessage(s, m, type) {
   if (!text && !media) return;
   // номер телефона: в новых версиях WhatsApp вместо номера бывает скрытый id (@lid) — тогда номер во втором поле
   const pnJid = isPnUser(jid) ? jid : isPnUser(key.remoteJidAlt || '') ? key.remoteJidAlt : null;
+  // второй id того же человека (скрытый @lid или номер) — чтобы узнать поставщика, отмеченного по другому id
+  const altJid = pnJid && pnJid !== jid ? jid : key.remoteJidAlt && key.remoteJidAlt !== jid ? key.remoteJidAlt : '';
   hub.inbound({
     channel: 'waqr',
     chatId: pnJid || jid,
+    altId: altJid ? toUserJid(altJid) : '',
     phone: pnJid ? num(pnJid) : '',
     name: key.fromMe ? undefined : m.pushName || '',
     text, media, extId: key.id, at, fromMe: !!key.fromMe,

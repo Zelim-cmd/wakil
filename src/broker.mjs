@@ -14,7 +14,7 @@ import * as hub from './channels/hub.mjs';
 import { notifyOwner } from './notify.mjs';
 import { getContact, contactLabel, addMessage, openRequest } from './store.mjs';
 
-const bcfg = () => ({ enabled: true, summaryMinutes: 60, supplierDebounceSec: 20, maxDmPerHour: 30, clientRules: '', supplierRules: '', ...(config().broker || {}) });
+const bcfg = () => ({ enabled: true, summaryMinutes: 60, supplierDebounceSec: 20, groupDebounceSec: 120, groupMaxWaitMin: 10, maxDmPerHour: 30, clientRules: '', supplierRules: '', ...(config().broker || {}) });
 export const brokerOn = () => bcfg().enabled !== false;
 const CHANNEL_RU = { waqr: 'WhatsApp', tguser: 'Telegram', test: 'Проверка' };
 const CITY_RU = { makkah: 'Мекка', madinah: 'Медина', both: 'Мекка и Медина' };
@@ -77,13 +77,30 @@ export function onSupplierMessage(sup, msg) {
   update('suppliers', sup.id, { last_at: at, ...(!sup.name && !sup.is_group && msg.name ? { name: String(msg.name).slice(0, 120) } : {}) });
   if (msg.fromMe) return; // владелец сам написал поставщику — просто запоминаем
   if (Date.now() - at > 6 * 3600000) return; // старое (досинхронизация) — не разбираем
-  scheduleSupplier(sup.id);
+  // в группе много болтовни: «ок», приветствия, стикеры словами — ИИ на них не тратим
+  // (handled = 2 — пропущено: не уходит ни в разбор, ни в историю для ИИ)
+  if (sup.is_group && !looksLikeOffer(text)) { run('UPDATE supplier_messages SET handled = 2 WHERE id = ?', r.lastInsertRowid); return; }
+  scheduleSupplier(sup.id, undefined, sup.is_group);
 }
 
-export function scheduleSupplier(supplierId, delayMs) {
-  const d = delayMs ?? Math.max(0, Number(bcfg().supplierDebounceSec ?? 20)) * 1000;
+/** Похоже ли сообщение в группе на предложение номеров: есть цифры (цена, даты) или слова про отель и цену. */
+export function looksLikeOffer(text) {
+  const t = String(text || '');
+  if (/\d|[٠-٩]/.test(t)) return true;
+  return /فندق|فنادق|غرف|غرفة|سعر|أسعار|ريال|ليلة|ليالي|متاح|عرض|حجز|hotel|room|price|sar|riyal|night|offer|отел|гостиниц|номер|цен|риал|ноч|акци/i.test(t);
+}
+
+const firstWait = new Map();   // supplierId → когда пришло первое неразобранное (для групп: не ждать бесконечно)
+export function scheduleSupplier(supplierId, delayMs, isGroup = false) {
+  const cfg = bcfg();
+  let d = delayMs ?? Math.max(0, Number(isGroup ? cfg.groupDebounceSec ?? 120 : cfg.supplierDebounceSec ?? 20)) * 1000;
+  // группа пишет без перерыва — всё равно разберём пачку не позже groupMaxWaitMin после первого сообщения
+  if (isGroup && delayMs === undefined) {
+    if (!firstWait.has(supplierId)) firstWait.set(supplierId, Date.now());
+    d = Math.max(0, Math.min(d, firstWait.get(supplierId) + Number(cfg.groupMaxWaitMin ?? 10) * 60000 - Date.now()));
+  }
   clearTimeout(timers.get(supplierId));
-  timers.set(supplierId, setTimeout(() => { timers.delete(supplierId); processSupplier(supplierId).catch((e) => log('Поставщик:', e)); }, d));
+  timers.set(supplierId, setTimeout(() => { timers.delete(supplierId); firstWait.delete(supplierId); processSupplier(supplierId).catch((e) => log('Поставщик:', e)); }, d));
 }
 
 // ---------- ИИ разбирает сообщения поставщика ----------
@@ -192,7 +209,8 @@ async function processSupplier(supplierId) {
       ...fresh.map((m) => `[${m.id}] ${m.sender_name || 'Поставщик'}: ${m.text}`),
     ].join('\n');
     const r = await ask({ purpose: 'supplier', system: supplierSystem(sup), prompt, schema: SUPPLIER_SCHEMA });
-    if (!r.ok) { log('Поставщик: ИИ не ответил —', r.message); if (r.code !== 'limit') scheduleSupplier(supplierId, 5 * 60000); return; }
+    // ИИ не ответил — попробуем позже (при лимите — когда ИИ вернётся с паузы), сообщения не теряем
+    if (!r.ok) { log('Поставщик: ИИ не ответил —', r.message); scheduleSupplier(supplierId, (r.code === 'limit' ? 30 : 5) * 60000); return; }
     run(`UPDATE supplier_messages SET handled = 1 WHERE id IN (${fresh.map((m) => Number(m.id)).join(',')})`);
     const byId = new Map(fresh.map((m) => [Number(m.id), m]));
     for (const it of Array.isArray(r.data?.items) ? r.data.items.slice(0, 20) : []) await saveOffer(sup, it, byId.get(Number(it.message_id)) || fresh[fresh.length - 1]);

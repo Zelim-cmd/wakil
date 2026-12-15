@@ -36,7 +36,7 @@ const ITEM = (o = {}) => ({ message_id: null, offer_id: null, kind: 'offer', sou
 
 before(async () => {
   loadConfig();
-  patchConfig({ behavior: { botEnabled: true, debounceSec: 0, humanDelay: false }, business: { ownerPhone: '79990001122', name: 'Haramain IRS' }, broker: { supplierDebounceSec: 0, summaryMinutes: 60 } });
+  patchConfig({ behavior: { botEnabled: true, debounceSec: 0, humanDelay: false }, business: { ownerPhone: '79990001122', name: 'Haramain IRS' }, broker: { supplierDebounceSec: 0, groupDebounceSec: 0, summaryMinutes: 60 } });
   db.openDb(paths.db);
   ensureKnowledge();
   hub.onInbound(agent.handleInbound);

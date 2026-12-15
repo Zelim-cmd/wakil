@@ -49,6 +49,9 @@ export async function send(channel, chatId, text) {
   return { ok: true, extIds: ids, extId: ids[0] };
 }
 
+/** Умеет ли канал отправлять файлы (WhatsApp по QR — да; Instagram и официальный WhatsApp — пока нет). */
+export const canSendFiles = (channel) => !!adapters[channel]?.sendFile;
+
 /** Отправить файл (прайс и др.). file: { path, name, mime?, caption? }. Не каждый канал умеет. */
 export async function sendFile(channel, chatId, file) {
   const a = adapters[channel];

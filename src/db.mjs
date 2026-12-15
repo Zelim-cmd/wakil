@@ -161,6 +161,11 @@ export function openDb(file) {
   ensureColumn('documents', 'period_to', "TEXT DEFAULT ''");
   ensureColumn('documents', 'city', "TEXT DEFAULT ''");
   ensureColumn('documents', 'send_hint', "TEXT DEFAULT ''");
+  // кто пишет: '' — не проверяли, client — владелец подтвердил клиента, supplier? — ИИ думает, что поставщик (ждём владельца), supplier — поставщик
+  ensureColumn('contacts', 'kind', "TEXT DEFAULT ''");
+  // до какого сообщения переписка уже разобрана ИИ (чтобы не разбирать одно и то же повторно и не тратить лимит)
+  ensureColumn('contacts', 'analyzed_id', 'INTEGER DEFAULT 0');
+  ensureColumn('contacts', 'analyzed_at', 'INTEGER DEFAULT 0');
   return db;
 }
 function ensureColumn(table, col, def) {

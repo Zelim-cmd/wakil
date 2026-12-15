@@ -25,6 +25,7 @@ const telegram = await import('./telegram.mjs');
 const { preloadVoice } = await import('./voice.mjs');
 const { resumeDocuments } = await import('./documents.mjs');
 const { brokerTick } = await import('./broker.mjs');
+const { aiList } = await import('./ai/providers.mjs');
 // Студия (ролики для Instagram): если что-то в ней сломается, Вакиль всё равно отвечает клиентам
 let studio = null, studioBot = null;
 try { studio = await import('./studio/index.mjs'); studioBot = await import('./studio/bot.mjs'); } catch (e) { console.error('Студия не загрузилась:', e); }
@@ -151,4 +152,4 @@ process.on('SIGTERM', shutdown);
 process.on('unhandledRejection', (e) => log('Необработанная ошибка:', e));
 
 const c = config();
-log(`Вакиль запущен. ИИ: ${c.ai.provider}. Панель: http://localhost:${c.panel.port}`);
+log(`Вакиль запущен. ИИ: ${aiList().filter((e) => e.enabled).map((e) => e.name).join(' → ') || 'не подключён'}. Панель: http://localhost:${c.panel.port}`);
