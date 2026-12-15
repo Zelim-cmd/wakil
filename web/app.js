@@ -249,7 +249,9 @@ async function openChat(id) {
         <div class="row"><h2 style="margin:0" class="grow">${esc(nameOf(c))} <small class="muted">${CH[c.channel] || ''}</small></h2>
           <select id="cStage" style="width:auto">${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${c.stage === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div class="muted small" style="margin-top:2px">${contactLine}</div>
-        ${c.attention ? `<div class="note" style="margin-top:8px"><div class="row"><span class="grow">🔔 ${esc(c.attention_reason)}</span><button class="btn sm" id="cDone">Решено</button></div></div>` : ''}
+        ${c.kind === 'supplier?' ? `<div class="note" style="margin-top:8px">🤝 Похоже, это поставщик, а не клиент. Бот в этом чате молчит, пока вы не решите.<div class="row" style="margin-top:6px"><button class="btn sm primary" data-kind="supplier">Поставщик</button><button class="btn sm" data-kind="client">Клиент</button></div></div>`
+          : c.attention ? `<div class="note" style="margin-top:8px"><div class="row"><span class="grow">🔔 ${esc(c.attention_reason)}</span><button class="btn sm" id="cDone">Решено</button></div></div>` : ''}
+        ${c.kind === 'supplier' ? '<div class="note info" style="margin-top:8px">🤝 Это поставщик: его сообщения разбирает помощник по бронированию (страница «Поставщики»), клиентом бот его не считает.</div>' : ''}
         <div class="row" style="margin-top:8px">
           <label class="check" style="margin:0"><input type="checkbox" id="cBot" ${c.mode !== 'owner' ? 'checked' : ''}> Бот отвечает в этом чате</label>
           ${paused && c.mode !== 'owner' ? `<span class="tag gold">молчит до ${fTime(c.paused_until)}, потому что вы ответили сами</span><button class="btn sm" id="cResume">Вернуть бота сейчас</button>` : ''}
@@ -296,6 +298,7 @@ async function openChat(id) {
   };
   $('#cBot').onchange = async (e) => { await api(`/api/contacts/${id}`, { mode: e.target.checked ? 'bot' : 'owner', resume: e.target.checked }); toast(e.target.checked ? 'Бот снова отвечает этому клиенту' : 'В этом чате бот молчит — отвечаете вы'); openChat(id); };
   $('#cResume') && ($('#cResume').onclick = async () => { await api(`/api/contacts/${id}`, { resume: true }); openChat(id); });
+  $$('[data-kind]').forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/contacts/${id}/kind`, { kind: b.dataset.kind }); toast(r.note); refreshOverview(); openChat(id); loadChatList(id); })));
   $('#cDone') && ($('#cDone').onclick = async () => { await api(`/api/contacts/${id}`, { attention: 0 }); refreshOverview(); openChat(id); loadChatList(id); });
   $('#cNotes').onchange = async (e) => { await api(`/api/contacts/${id}`, { notes: e.target.value }); toast('Заметка сохранена'); };
   $('#cNewBooking').onclick = () => bookingModal({ contact_id: id, hotel: hotels[0] || '', city: r.city === 'both' ? '' : r.city, check_in: r.check_in, check_out: r.check_out, guests: r.guests, rooms: r.rooms, room_type: r.room_type, currency: r.currency }, () => openChat(id));
@@ -898,36 +901,107 @@ function tgBlock(t, c) {
     <p class="small">Команды в боте: /status, /chats, /learn, /report, /pause, /resume, /study, /help — или просто пишите и говорите голосом.</p>
     <div class="row"><button class="btn" id="tgUnbind">Отвязать мой Telegram</button><button class="btn danger" id="tgOff">Отключить помощника</button></div>`;
 }
+// ---------- ИИ: несколько по порядку ----------
+const AI_WHY = { limit: 'кончился лимит', auth: 'нет входа или неверный ключ', missing: 'программа не найдена' };
+const hhmm = (ms) => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+function aiHelp(type, platform) {
+  if (type === 'claude-code') return `<details class="small"><summary class="muted">Как подключить Claude по подписке</summary><ol style="margin:6px 0 0">
+    ${platform === 'linux' ? `<li>Подключитесь к серверу (SSH) и выполните: <code>curl -fsSL https://claude.ai/install.sh | bash</code></li>
+    <li>Потом напишите <code>claude</code>: программа покажет ссылку. Откройте её, войдите в аккаунт Claude и вставьте код обратно. Подробно — docs/linux-server.md.</li>`
+    : `<li>Откройте ${platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>${platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'}</code></li>
+    <li>Потом напишите <code>claude</code>, нажмите Enter и войдите в свой аккаунт Claude.</li>`}<li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></details>`;
+  if (type === 'codex') return `<details class="small"><summary class="muted">Как подключить ChatGPT по подписке</summary><ol style="margin:6px 0 0">
+    <li>Откройте ${platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>npm install -g @openai/codex</code></li>
+    <li>Потом: <code>${platform === 'linux' ? 'codex login --device-auth' : 'codex login'}</code> — войдите через ChatGPT.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></details>`;
+  if (type === 'gemini') return `<p class="small muted">Бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a> → Create API key. Лимит считается на проект Google, а не на ключ: второй ключ даст больше запросов, только если он из <b>другого аккаунта Google</b> (или другого проекта).</p>`;
+  return '';
+}
+function aiRowHtml(e, i, n, s, st) {
+  const p = s.presets[e.type] || {};
+  const paused = st && st.pausedUntil > Date.now();
+  return `<div class="ai-row" data-i="${i}" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px;${e.enabled ? '' : 'opacity:.6'}">
+    <div class="row" style="margin-bottom:6px">
+      <b style="font-size:18px;min-width:22px">${i + 1}</b>
+      <input data-f="name" value="${esc(e.name)}" placeholder="${esc(p.name || e.type)}" style="flex:1;min-width:160px">
+      <button class="btn sm" data-aiup="${i}" ${i === 0 ? 'disabled' : ''} title="Выше">↑</button>
+      <button class="btn sm" data-aidown="${i}" ${i === n - 1 ? 'disabled' : ''} title="Ниже">↓</button>
+      <button class="btn sm danger" data-aidel="${i}" title="Убрать из списка">✕</button>
+    </div>
+    <p class="small muted" style="margin:0 0 8px">${esc(p.name || e.type)}${paused ? ` · <span class="tag red">⏸ ${esc(AI_WHY[st.reason] || st.reason)} — пропускаю до ${hhmm(st.pausedUntil)}</span>` : ''}</p>
+    <div class="form-grid">
+      <label class="f"><span>Модель для ответов</span><input data-f="model" value="${esc(e.model)}" placeholder="${esc(p.model || 'по умолчанию подписки')}"></label>
+      <label class="f"><span>Модель для «умных» задач (разбор дня, аналитика)</span><input data-f="smartModel" value="${esc(e.smartModel)}" placeholder="${esc(p.smartModel || 'по умолчанию подписки')}"></label>
+      ${p.subscription ? '' : `<label class="f"><span>Ключ API</span><input data-f="apiKey" type="password" autocomplete="new-password" value="${esc(e.apiKey)}" placeholder="вставьте ключ">${p.keyUrl ? `<small class="muted">Взять ключ: <a href="${p.keyUrl}" target="_blank">${esc(p.keyUrl.replace(/^https:\/\//, ''))}</a></small>` : ''}</label>`}
+      ${p.subscription || (p.baseUrl && e.type !== 'custom' && !e.baseUrl) ? '' : `<label class="f"><span>Адрес сервиса</span><input data-f="baseUrl" value="${esc(e.baseUrl)}" placeholder="${esc(p.baseUrl || 'https://…/v1')}"></label>`}
+      ${e.type === 'codex' ? `<label class="f"><span>Сколько «думать»</span><select data-f="effort">${[['', 'средне для ответов клиентам, мало для фона (советую)'], ['low', 'всегда мало — экономнее всего'], ['medium', 'всегда средне'], ['high', 'всегда много — лимит кончается быстро']].map(([v, l]) => `<option value="${v}" ${e.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+    </div>
+    <label class="check"><input type="checkbox" data-f="clients" ${e.clients ? 'checked' : ''}> Можно давать переписку клиентов</label>
+    <label class="check"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> Включён</label>
+    <div class="row">${paused ? `<button class="btn sm" data-airesume="${i}">Не ждать, попробовать сейчас</button>` : ''}<button class="btn sm" data-aitest="${i}">Проверить связь</button><span data-aires="${i}"></span></div>
+    ${aiHelp(e.type, s.platform)}
+  </div>`;
+}
+function usageHtml(u) {
+  if (!u.total) return '<p class="muted small">Запросов к ИИ ещё не было.</p>';
+  const row = (x) => `<tr><td>${esc(x.label)}</td><td class="num">${x.calls}</td><td class="num">${x.limit ? `<span class="err">${x.limit}</span>` : '—'}</td><td class="num">${x.auth + x.other ? `<span class="err">${x.auth + x.other}</span>` : '—'}</td></tr>`;
+  const head = (t) => `<tr><th>${t}</th><th class="num">запросов</th><th class="num">упёрлись в лимит</th><th class="num">другие ошибки</th></tr>`;
+  return `<div class="table-wrap"><table>${head('Задача')}${u.byPurpose.map(row).join('')}</table></div>
+    <div class="table-wrap" style="margin-top:8px"><table>${head('ИИ')}${u.byProvider.map(row).join('')}</table></div>`;
+}
+async function aiCard(s) {
+  const box = $('#aiCard');
+  const d = await api('/api/ai');
+  let L = d.list.map((e) => ({ ...e }));
+  const st = () => new Map(d.status.map((x) => [x.id, x]));
+  const read = () => { for (const r of $$('.ai-row', box)) { const e = L[+r.dataset.i]; for (const i of $$('[data-f]', r)) e[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value; } };
+  let dirty = false;
+  const draw = () => {
+    const sm = st();
+    box.innerHTML = `<h2>🧠 ИИ</h2>
+      <p class="muted">Можно подключить несколько ИИ. Бот идёт по списку сверху вниз: если у ИИ кончился лимит или нет входа, берёт следующего, а к первому сам возвращается через 30 минут. Порядок меняйте стрелками ↑ ↓.</p>
+      <div class="note info small"><b>Переписка клиентов</b> (ответы, разбор чатов, разбор дня, изучение стиля) уходит только к ИИ с галочкой «Можно давать переписку клиентов». Без галочки — только поставщики, документы и Студия, и такие задачи идут к ним <b>в первую очередь</b> (обычно это бесплатный ключ). Исключение, как вы решили: если у всех ИИ с галочкой кончился лимит, ответ клиенту напишет ИИ без галочки, чтобы клиент не ждал.</div>
+      <div id="aiRows" style="margin-top:10px">${L.map((e, i) => aiRowHtml(e, i, L.length, s, sm.get(e.id))).join('')}</div>
+      <div class="row"><select id="aiAddType" style="width:auto;flex:1;min-width:200px">${Object.entries(s.presets).map(([k, v]) => `<option value="${k}" ${k === 'gemini' ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select><button class="btn" id="aiAdd">+ Добавить ИИ</button></div>
+      <div class="row" style="margin-top:12px"><button class="btn primary" id="aiSave">${dirty ? 'Сохранить изменения' : 'Сохранить'}</button>${dirty ? '<span class="err small">Есть несохранённые изменения</span>' : ''}</div>
+      <details style="margin-top:14px"><summary class="muted">Расход ИИ: за сутки ${d.usage.total} запросов, за неделю ${d.week.total}</summary><div style="margin-top:8px">
+        <p class="small muted">За последние 24 часа:</p>${usageHtml(d.usage)}
+        <p class="small muted" style="margin-top:12px">За 7 дней:</p>${usageHtml(d.week)}</div></details>
+      <details style="margin-top:10px"><summary class="muted">Дополнительно</summary><div class="form-grid" style="margin-top:8px" id="aiMore">
+        ${fieldHtml({ k: 'ai.claudePath', label: 'Путь к программе claude (если не находится сама)' }, s.config)}${fieldHtml({ k: 'ai.codexPath', label: 'Путь к программе codex' }, s.config)}
+        ${fieldHtml({ k: 'ai.concurrency', label: 'Сколько клиентов обрабатывать одновременно', type: 'number' }, s.config)}
+      </div><button class="btn" id="aiMoreSave">Сохранить</button></details>`;
+    const redraw = (fn) => () => { read(); fn(); dirty = true; draw(); };
+    $$('[data-aiup]', box).forEach((b) => (b.onclick = redraw(() => { const i = +b.dataset.aiup; [L[i - 1], L[i]] = [L[i], L[i - 1]]; })));
+    $$('[data-aidown]', box).forEach((b) => (b.onclick = redraw(() => { const i = +b.dataset.aidown; [L[i + 1], L[i]] = [L[i], L[i + 1]]; })));
+    $$('[data-aidel]', box).forEach((b) => (b.onclick = () => { if (L.length < 2) return toast('Нужен хотя бы один ИИ', true); if (confirm(`Убрать «${L[+b.dataset.aidel].name}» из списка?`)) redraw(() => L.splice(+b.dataset.aidel, 1))(); }));
+    $('#aiAdd').onclick = redraw(() => { const t = $('#aiAddType').value; const p = s.presets[t]; L.push({ id: '', type: t, name: p.name, model: '', smartModel: '', apiKey: '', baseUrl: '', effort: '', clients: t !== 'gemini', enabled: true }); });
+    $$('[data-f="enabled"], [data-f="clients"]', box).forEach((i) => (i.onchange = () => { dirty = true; }));
+    $$('input[data-f], select[data-f]', box).forEach((i) => i.addEventListener('input', () => { dirty = true; }));
+    $('#aiSave').onclick = () => busy($('#aiSave'), async () => {
+      read();
+      const r = await api('/api/ai/list', { list: L });
+      L = r.list.map((e) => ({ ...e })); d.status = r.status; dirty = false; toast('Сохранено'); draw(); refreshOverview();
+    });
+    $$('[data-aitest]', box).forEach((b) => (b.onclick = () => busy(b, async () => {
+      const i = +b.dataset.aitest, out = $(`[data-aires="${i}"]`, box);
+      if (dirty || !L[i].id) { out.innerHTML = '<span class="err">Сначала нажмите «Сохранить»</span>'; return; }
+      out.innerHTML = '<span class="muted">Жду ответ… (до минуты)</span>';
+      const r = await api('/api/ai/test', { id: L[i].id });
+      out.innerHTML = r.ok ? `<span class="ok">✅ Работает: «${esc(r.text)}»</span>` : `<span class="err">❌ ${esc({ missing: 'Программа не установлена. ', auth: 'Не выполнен вход или неверный ключ. ', limit: 'Кончился лимит. ' }[r.code] || '')}${esc(r.message)}</span>`;
+    })));
+    $$('[data-airesume]', box).forEach((b) => (b.onclick = async () => { const r = await api('/api/ai/resume', { id: L[+b.dataset.airesume].id }); d.status = r.status; read(); draw(); }));
+    $('#aiMoreSave').onclick = async () => { await api('/api/settings', collect($('#aiMore'))); toast('Сохранено'); };
+  };
+  draw();
+}
 PAGES.connect = async () => {
   const s = await api('/api/settings');
   await refreshOverview();
   const c = s.config, ch = OV.channels;
-  const p = s.presets[c.ai.provider] || {};
-  const sub = p.subscription;
   const pub = (c.panel.publicUrl || '').replace(/\/+$/, '');
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>Подключения</h1></div></div>
-    <div class="card" id="aiCard"><h2>🧠 ИИ</h2>
-      <div class="form-grid">
-        ${fieldHtml({ k: 'ai.provider', label: 'Чей ИИ', type: 'select', options: Object.entries(s.presets).map(([k, v]) => [k, v.name]) }, c)}
-        ${fieldHtml({ k: 'ai.model', label: 'Модель для ответов клиентам', ph: p.model || 'по умолчанию', hint: c.ai.provider === 'claude-code' ? 'sonnet — быстро и умно; opus — умнее, но медленнее и тратит больше лимита; haiku — самая быстрая' : c.ai.provider === 'codex' ? 'Пусто — модель по умолчанию вашей подписки' : '' }, c)}
-        ${fieldHtml({ k: 'ai.smartModel', label: 'Модель для разбора дня и аналитики', ph: p.smartModel || 'по умолчанию' }, c)}
-      </div>
-      ${sub ? '' : `<div class="form-grid">${fieldHtml({ k: 'ai.apiKey', label: 'Ключ API', type: 'password', hint: p.keyUrl ? `Взять ключ: <a href="${p.keyUrl}" target="_blank">${p.keyUrl}</a>` : '' }, c)}${fieldHtml({ k: 'ai.baseUrl', label: 'Адрес сервиса', ph: p.baseUrl || 'https://…/v1' }, c)}</div>`}
-      ${c.ai.provider === 'claude-code' ? `<div class="note info"><b>Claude по подписке (Pro или Max).</b> Нужна программа Claude Code на этом компьютере и вход в ваш аккаунт Claude:
-        ${s.platform === 'linux' ? `<ol style="margin:6px 0 0"><li>Подключитесь к серверу (SSH) и выполните: <code>curl -fsSL https://claude.ai/install.sh | bash</code></li>
-        <li>Потом напишите <code>claude</code>: программа покажет ссылку. Откройте её на своём компьютере или телефоне, войдите в аккаунт Claude и вставьте код обратно в окно сервера. Подробно — docs/linux-server.md.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol>`
-        : `<ol style="margin:6px 0 0"><li>Откройте ${s.platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>${s.platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'}</code></li>
-        <li>Потом напишите <code>claude</code>, нажмите Enter и войдите в свой аккаунт Claude (откроется браузер).</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol>`}</div>` : ''}
-      ${c.ai.provider === 'codex' ? `<div class="note info"><b>ChatGPT по подписке (Plus или Pro).</b> Нужна программа Codex и вход в ваш аккаунт ChatGPT:
-        <ol style="margin:6px 0 0"><li>Откройте ${s.platform === 'win32' ? 'PowerShell' : 'Терминал'} и вставьте: <code>npm install -g @openai/codex</code></li>
-        <li>Потом: <code>${s.platform === 'linux' ? 'codex login --device-auth' : 'codex login'}</code> — войдите через ChatGPT.</li><li>Вернитесь сюда и нажмите «Проверить связь».</li></ol></div>` : ''}
-      <details style="margin-top:10px"><summary class="muted">Дополнительно</summary><div class="form-grid" style="margin-top:8px">
-        ${fieldHtml({ k: 'ai.claudePath', label: 'Путь к программе claude (если не находится сама)' }, c)}${fieldHtml({ k: 'ai.codexPath', label: 'Путь к программе codex' }, c)}
-        ${fieldHtml({ k: 'ai.concurrency', label: 'Сколько клиентов обрабатывать одновременно', type: 'number' }, c)}
-      </div></details>
-      <div class="row" style="margin-top:10px"><button class="btn primary" id="aiSave">Сохранить</button><button class="btn" id="aiTest">Проверить связь</button><span id="aiRes"></span></div>
-    </div>
+    <div class="card" id="aiCard"><h2>🧠 ИИ</h2><p class="muted"><span class="spin"></span></p></div>
 
     <div class="card" id="tgCard"><h2>✈️ Telegram — ваш личный помощник</h2>
       <p class="muted">Сюда бот присылает важное: клиент готов бронировать, сообщил об оплате, бот не знает ответа, отчёты. Под каждым — кнопки. Ответьте (reply) на сообщение о клиенте — и ваш ответ уйдёт клиенту в WhatsApp/Instagram. Там же учите и настраиваете бота: текстом, <b>голосом</b>, фото прайса, файлами экспорта чатов.</p>
@@ -1004,19 +1078,7 @@ PAGES.connect = async () => {
       <button class="btn primary" data-save="ntCard">Сохранить</button>
     </div>`;
   const saveCard = (id) => async () => { await api('/api/settings', collect($('#' + id))); toast('Сохранено'); route(); };
-  $('#aiSave').onclick = async () => {
-    const patch = collect($('#aiCard'));
-    const prevProvider = c.ai.provider;
-    if (patch.ai.provider !== prevProvider) { const np = s.presets[patch.ai.provider]; patch.ai.model = np.model || ''; patch.ai.smartModel = np.smartModel || ''; patch.ai.baseUrl = ''; }
-    await api('/api/settings', patch); toast('Сохранено'); route();
-  };
-  $('[data-k="ai.provider"]').onchange = $('#aiSave').onclick;
-  $('#aiTest').onclick = () => busy($('#aiTest'), async () => {
-    $('#aiRes').innerHTML = '<span class="muted">Жду ответ ИИ… (до минуты)</span>';
-    const r = await api('/api/ai/test', {});
-    $('#aiRes').innerHTML = r.ok ? `<span class="ok">✅ Работает: «${esc(r.text)}»</span>` : `<span class="err">❌ ${esc({ missing: 'Программа не установлена. ', auth: 'Не выполнен вход. ', limit: 'Кончился лимит подписки. ' }[r.code] || '')}${esc(r.message)}</span>`;
-    refreshOverview();
-  });
+  aiCard(s).catch((e) => { $('#aiCard').innerHTML = `<h2>🧠 ИИ</h2><p class="err">Ошибка: ${esc(e.message)}</p>`; });
   $('#pubSave').onclick = saveCard('pubCard');
   $('#tgSave') && ($('#tgSave').onclick = () => busy($('#tgSave'), async () => { await api('/api/settings', { telegram: { token: $('#tgToken').value.trim() } }); await new Promise((r) => setTimeout(r, 1500)); route(); }));
   $('#tgUnbind') && ($('#tgUnbind').onclick = async () => { if (confirm('Отвязать ваш Telegram? Уведомления перестанут приходить туда, пока не привяжете снова.')) { await api('/api/telegram/unbind', {}); route(); } });

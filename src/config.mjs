@@ -50,6 +50,9 @@ export function defaults() {
       pricing: 'list',          // list — называть цены из прайса, если он свежий; owner — цены называет только человек
       debounceSec: 10,          // ждать столько секунд после последнего сообщения клиента (клиенты пишут несколькими сообщениями)
       ownerPauseHours: 12,      // если владелец ответил сам — бот молчит в этом чате столько часов
+      analyzeMinutes: 30,       // чат ведёт владелец — разобрать переписку для аналитики, когда разговор утихнет на столько минут
+      analyzeGapHours: 3,       // и не чаще раза в столько часов на один чат (экономия лимита ИИ)
+      detectSuppliers: true,    // ИИ замечает, что пишет поставщик, а не клиент: бот замолкает и спрашивает владельца
       answerOldHours: 12,       // отвечать на сообщения, пришедшие пока компьютер был выключен, не старше стольких часов
       maxReplyChars: 1200,
       humanDelay: true,         // «печатает…» и небольшая пауза перед ответом
@@ -67,6 +70,9 @@ export function defaults() {
       claudePath: '',           // путь к claude, если его не видно (обычно не нужен)
       codexPath: '',
       concurrency: 2,
+      // Несколько ИИ по порядку (панель «Подключения → ИИ»). Пусто — один ИИ из полей выше.
+      // { id, type: ключ из PRESETS, name, model, smartModel, apiKey, baseUrl, effort, clients: можно ли переписку клиентов, enabled }
+      list: [],
     },
     channels: {
       waQr: { enabled: false },
@@ -79,6 +85,8 @@ export function defaults() {
       enabled: true,
       summaryMinutes: 60,       // через столько минут после запроса поставщикам — сводка предложений владельцу
       supplierDebounceSec: 20,  // ждать, пока поставщик допишет
+      groupDebounceSec: 120,    // в группах поставщиков — копить сообщения столько секунд (одна проверка ИИ на пачку)
+      groupMaxWaitMin: 10,      // но не дольше стольких минут, даже если в группе пишут без перерыва
       maxDmPerHour: 30,         // не больше стольких сообщений поставщикам в личку за час (чтобы не приняли за рассылку)
       clientRules: BROKER_CLIENT_RULES,
       supplierRules: BROKER_SUPPLIER_RULES,
@@ -135,7 +143,8 @@ export function onConfigChange(fn) { listeners.add(fn); }
 const SECRET = /^(token|apiKey|appSecret|password|apiHash)$/;
 export function publicConfig(c = config()) {
   const walk = (o) => {
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return o;
+    if (Array.isArray(o)) return o.map(walk);
+    if (!o || typeof o !== 'object') return o;
     const out = {};
     for (const [k, v] of Object.entries(o)) {
       if (SECRET.test(k)) out[k] = v ? '••••' + String(v).slice(-4) : '';
