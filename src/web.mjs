@@ -11,7 +11,7 @@ import { get, all, run, insert, update, addEvent, kvGet } from './db.mjs';
 import * as hub from './channels/hub.mjs';
 import * as waqr from './channels/wa-qr.mjs';
 import { signatureOk, verifyChallenge, onWhatsAppWebhook, onInstagramWebhook } from './channels/meta.mjs';
-import { PRESETS, testAi, aiList, aiStatus, aiUsage, saveAiList, resetCooldown } from './ai/providers.mjs';
+import { PRESETS, testAi, aiList, aiStatus, aiUsage, saveAiList, resetCooldown, listModels } from './ai/providers.mjs';
 import { tunnelStatus } from './tunnel.mjs';
 import { telegramStatus, unbindTelegram, syncTelegram } from './telegram.mjs';
 import { voiceStatus, VOICE_ENGINES, LOCAL_MODELS, preloadVoice } from './voice.mjs';
@@ -378,6 +378,7 @@ route('POST', '/api/settings', (q, p, b) => {
 route('POST', '/api/ai/test', async (q, p, b) => testAi(b?.id));
 route('GET', '/api/ai', () => ({ list: publicConfig({ list: aiList() }).list, status: aiStatus(), usage: aiUsage(24), week: aiUsage(24 * 7) }));
 route('POST', '/api/ai/list', (q, p, b) => { saveAiList(b?.list); return { ok: true, list: publicConfig({ list: aiList() }).list, status: aiStatus() }; });
+route('POST', '/api/ai/models', async (q, p, b) => listModels(b || {}));
 route('POST', '/api/ai/resume', (q, p, b) => { resetCooldown(b?.id); return { ok: true, status: aiStatus() }; });
 route('POST', '/api/telegram/unbind', () => { unbindTelegram(); return { ok: true }; });
 route('POST', '/api/telegram/retry', async () => { await syncTelegram(); return telegramStatus(); });
