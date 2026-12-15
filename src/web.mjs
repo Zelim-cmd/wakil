@@ -27,7 +27,7 @@ import { stageUpload, finishUpload, runStudy, studyStatus, saveProfile, deleteEx
 import { addDocument, listDocuments, deleteDocument, processDocument, DOC_ACCEPT, MAX_DOC_BYTES } from './documents.mjs';
 import { studioRoutes } from './studio/web.mjs';
 import { setDocumentSend } from './documents.mjs';
-import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer, listDrafts, sendDraft, skipDraft, sendSourcing, dropSourcing, holdSupplier, releaseSupplier, supplierState, supplierStateText, setSuppliersPaused } from './broker.mjs';
+import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer, listDrafts, sendDraft, skipDraft, sendSourcing, dropSourcing, holdSupplier, releaseSupplier, supplierState, supplierStateText, setSuppliersPaused, ownerReachable } from './broker.mjs';
 import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
 
@@ -268,6 +268,7 @@ route('POST', '/api/docs/:id/send', (q, p, b) => { setDocumentSend(Number(p.id),
 route('GET', '/api/suppliers', () => ({
   suppliers: listSuppliers(), sourcings: listSourcings(30), deals: listDeals(40),
   drafts: listDrafts(30), state: supplierState(), stateText: supplierStateText(),
+  helperOn: telegramStatus().state === 'connected' && telegramStatus().bound, ownerReachable: ownerReachable(),
   // что бот отправил поставщикам за двое суток — видно, что ушло и кому
   outbox: all("SELECT m.text, m.at, s.name, s.chat_id, s.channel FROM supplier_messages m JOIN suppliers s ON s.id = m.supplier_id WHERE m.dir = 'out' AND m.author = 'bot' AND m.at > ? ORDER BY m.at DESC LIMIT 40", Date.now() - 2 * 86400000),
   tg: tgUser.status(), wa: hub.statuses().waqr?.state || 'off',

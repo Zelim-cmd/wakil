@@ -344,6 +344,27 @@ test('сводка акций приходит в часы из настроек
   assert.equal(toOwner().length, n + 1, 'в тот же час второй раз не шлёт');
 });
 
+test('до владельца не достучаться — сводка акций ждёт и приходит, как только он снова на связи', async () => {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
+  handlers.supplier = () => ({ items: [ITEM({ kind: 'deal', hotel: 'Anjum Hotel', price_sar: 350, price_basis: 'night', company_account: 'yes' })], replies: [] });
+  hub.inbound({ channel: 'tguser', chatId: '-1001', group: true, senderId: '890', senderName: 'Anj', text: 'انجم 350', extId: 'tga1', at: Date.now() });
+  await until(() => db.get("SELECT id FROM offers WHERE hotel = 'Anjum Hotel'"));
+  patchConfig({ business: { ownerPhone: '' }, broker: { dealDigestHours: [hour] } });
+  db.kvSet('deal_digest_slot', '');
+  assert.equal(broker.ownerReachable(), false, 'ни Telegram-помощника, ни номера владельца');
+  const n = sent.length;
+  await broker.brokerTick();
+  assert.equal(sent.length, n, 'никуда не отправлял');
+  assert.equal(db.get("SELECT digest_at FROM offers WHERE hotel = 'Anjum Hotel'").digest_at, 0, 'акции не потрачены впустую');
+  // час сводки прошёл, владелец снова на связи — сводка приходит сразу
+  patchConfig({ business: { ownerPhone: '79990001122' }, broker: { dealDigestHours: [(hour + 5) % 24] } });
+  await broker.brokerTick();
+  assert.match(toOwner().at(-1).text, /Anjum Hotel/);
+  const m = toOwner().length;
+  await broker.brokerTick();
+  assert.equal(toOwner().length, m, 'второй раз не шлёт');
+});
+
 test('тот же отель: осторожное сравнение названий', () => {
   assert.ok(broker.sameHotel('فندق سويس أوتيل مكة', 'سويس اوتيل'));
   assert.ok(broker.sameHotel('Hilton Suites Makkah', 'هيلتون سويتس') === false, 'разные алфавиты — не угадываем');

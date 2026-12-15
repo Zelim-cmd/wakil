@@ -30,6 +30,7 @@ function controlCardHtml(d) {
     ${x.status === 'pending' ? `<div class="row"><button class="btn sm primary" data-drsend="${x.id}">📤 Отправить</button><button class="btn sm" data-dredit="${x.id}">✏️ Свой текст</button><button class="btn sm" data-drskip="${x.id}">✖️ Не надо</button></div>` : ''}</div>`;
   return `<div class="card"><div class="row"><h2 class="grow" style="margin:0">🎛 Что ждёт вас</h2>
       ${st.paused ? '<button class="btn primary" data-suppause="0" title="Бот снова будет предлагать черновики поставщикам">▶️ Снять стоп</button>' : '<button class="btn" data-suppause="1" title="Бот только читает чаты поставщиков и не предлагает черновиков">⏸ Стоп</button>'}</div>
+    ${d.helperOn ? '' : `<p class="err small">⚠️ Telegram-помощник не подключён: черновики видны только здесь${d.ownerReachable ? ', уведомления идут на ваш WhatsApp' : ', а уведомления не доходят до вас совсем. Сводка акций подождёт, пока вы снова на связи'}. Подключить — <a href="#connect">«Подключения» → Telegram</a>.</p>`}
     <p class="small" style="white-space:pre-wrap">${esc(d.stateText || '')}</p>
     <p class="muted small">Бот сам поставщикам не пишет. Что он хотел бы написать — приходит вам черновиком (здесь и в Telegram-помощнике). Отправляется от вашего имени, только по вашей кнопке. Стоп для поставщиков не касается клиентов: пауза ответов клиентам — отдельно, в «Настройках» или /pause.</p>
     ${pend.map(draftRow).join('') || '<p class="muted small">Черновиков нет.</p>'}

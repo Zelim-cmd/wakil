@@ -781,13 +781,25 @@ function localParts() {
     .formatToParts(new Date()).map((x) => [x.type, x.value]));
   return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) % 24 };
 }
+/** Есть ли сейчас, как достучаться до владельца: Telegram-помощник или личный WhatsApp (номер указан, WhatsApp подключён). */
+export function ownerReachable() {
+  if (telegramReady()) return true;
+  if (!String(config().business?.ownerPhone || '').replace(/\D/g, '')) return false;
+  const st = hub.statuses();
+  return ['waqr', 'wacloud'].some((k) => st[k]?.state === 'connected');
+}
+
 async function dealDigestTick() {
   const hours = (Array.isArray(bcfg().dealDigestHours) ? bcfg().dealDigestHours : []).map(Number);
   const t = localParts();
-  if (!hours.includes(t.hour)) return;
   const slot = `${t.day}-${t.hour}`;
-  if (kvGet('deal_digest_slot') === slot) return;
-  kvSet('deal_digest_slot', slot);
+  const due = hours.includes(t.hour) && kvGet('deal_digest_slot') !== slot;
+  const missed = kvGet('deal_digest_missed', '');
+  if (!due && !missed) return;
+  if (due) kvSet('deal_digest_slot', slot);
+  // до владельца сейчас не достучаться (помощник отключён) — сводку не тратим: придёт, как только он снова на связи
+  if (!ownerReachable()) { if (due) kvSet('deal_digest_missed', slot); return; }
+  kvSet('deal_digest_missed', '');
   await sendDealDigest();
 }
 
