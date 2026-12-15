@@ -11,7 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { config, paths, log, patchConfig } from '../config.mjs';
-import { insert, all } from '../db.mjs';
+import { insert, all, run } from '../db.mjs';
 
 export const PRESETS = {
   'claude-code': { name: 'Claude — по подписке (Claude Code)', model: 'sonnet', smartModel: 'opus', subscription: true },
@@ -91,6 +91,8 @@ export function saveAiList(input) {
       effort, clients: raw.clients !== false, enabled: raw.enabled !== false,
       // запасные модели этого ИИ: не задано — по умолчанию (PRESETS), [] — без запасных
       ...(Array.isArray(raw.backupModels) ? { backupModels: raw.backupModels.map((m) => String(m).trim()).filter(Boolean).slice(0, 4) } : {}),
+      // лимит запросов в сутки по моделям, если владелец вписал его из AI Studio
+      ...(raw.limits && typeof raw.limits === 'object' ? { limits: Object.fromEntries(Object.entries(raw.limits).map(([m, n]) => [String(m).trim(), Math.max(0, Math.round(Number(n) || 0))]).filter(([m, n]) => m && n > 0).slice(0, 20)) } : {}),
     });
   }
   if (!list.length) throw Object.assign(new Error('Нужен хотя бы один ИИ'), { status: 400 });
@@ -137,6 +139,146 @@ export function chainFor(purpose) {
   return [...ok, ...reserve];
 }
 
+// ---------- остаток лимитов ----------
+// Бесплатный Gemini: лимит на каждую модель в сутки, сутки кончаются в полночь по Калифорнии. Сколько осталось, Google
+// не сообщает — считаем свои запросы сами; сам лимит берём из ошибки Google (если он его назвал) или из панели (владелец
+// списывает его из AI Studio). ChatGPT по подписке: остаток спрашиваем у самого Codex (account/rateLimits/read).
+const QUOTA_TZ = 'America/Los_Angeles';
+const quotaDay = (t = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: QUOTA_TZ }).format(t);
+/** Когда у Google начнутся новые сутки (полночь по Калифорнии), в миллисекундах. */
+export function quotaResetAt(now = Date.now()) {
+  const [y, m, d] = quotaDay(now).split('-').map(Number);
+  const offset = (t) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: QUOTA_TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(t).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(t / 1000) * 1000;
+  };
+  const guess = Date.UTC(y, m - 1, d + 1);
+  return guess - offset(guess);
+}
+
+/** Из ошибки 429 Google: лимит в сутки (если назван) и через сколько секунд повторить. */
+function quotaInfo(body) {
+  try {
+    const j = JSON.parse(body); const err = (Array.isArray(j) ? j[0] : j)?.error || {};
+    const out = { perDay: 0, perMinute: 0, retrySec: 0 };
+    for (const d of err.details || []) {
+      for (const v of d.violations || []) {
+        const n = Number(v.quotaValue) || 0;
+        if (/PerDay/i.test(v.quotaId || '')) out.perDay = n;
+        else if (/PerMinute/i.test(v.quotaId || '')) out.perMinute = n;
+      }
+      if (d.retryDelay) out.retrySec = parseInt(d.retryDelay, 10) || 0;
+    }
+    return out;
+  } catch { return null; }
+}
+
+function countQuota(e, model, r) {
+  if (!model) return;
+  const day = quotaDay();
+  try {
+    run('INSERT OR IGNORE INTO ai_quota (ai_id, model, day) VALUES (?, ?, ?)', e.id, model, day);
+    // запрос дошёл до модели (ответ есть, пусть и не в том формате) — он съел лимит
+    if (r.ok || r.code === 'format') run('UPDATE ai_quota SET requests = requests + 1, tokens = tokens + ? WHERE ai_id = ? AND model = ? AND day = ?', Number(r.tokens) || 0, e.id, model, day);
+    // лимит в минуту — дело минуты; «исчерпан» отмечаем, только если это не он
+    if (r.code === 'limit' && !(r.quota?.perMinute && !r.quota?.perDay)) {
+      run('UPDATE ai_quota SET limit_hit_at = ?, limit_rpd = CASE WHEN ? > 0 THEN ? ELSE limit_rpd END WHERE ai_id = ? AND model = ? AND day = ?',
+        Date.now(), r.quota?.perDay || 0, r.quota?.perDay || 0, e.id, model, day);
+    }
+  } catch {}
+}
+
+/** Сколько осталось у ИИ по ключу: по каждой его модели за сегодняшние сутки сервиса. */
+function keyQuota(e) {
+  const day = quotaDay();
+  const rows = new Map(all('SELECT * FROM ai_quota WHERE ai_id = ? AND day = ?', e.id, day).map((r) => [r.model, r]));
+  // лимит, который Google назвал раньше (он не меняется день ото дня)
+  const learned = new Map(all('SELECT model, MAX(limit_rpd) rpd FROM ai_quota WHERE ai_id = ? AND limit_rpd > 0 GROUP BY model', e.id).map((r) => [r.model, r.rpd]));
+  const models = [...new Set([...modelsFor(e), ...modelsFor(e, true), ...rows.keys()].filter(Boolean))];
+  const resetAt = quotaResetAt();
+  return models.map((m) => {
+    const r = rows.get(m) || {};
+    const limit = Number(e.limits?.[m]) || learned.get(m) || 0;
+    const used = r.requests || 0;
+    return { model: m, used, tokens: r.tokens || 0, limit, left: limit ? Math.max(0, limit - used) : null, exhausted: !!r.limit_hit_at, limitHitAt: r.limit_hit_at || 0, resetAt, limitFrom: e.limits?.[m] ? 'owner' : learned.get(m) ? 'google' : '' };
+  });
+}
+
+const codexCache = { at: 0, data: null };
+/** Остаток лимитов подписки ChatGPT — спрашиваем у Codex (без запроса к модели, лимит не тратит). */
+export async function codexRateLimits({ fresh = false } = {}) {
+  if (!fresh && codexCache.data && Date.now() - codexCache.at < 60000) return codexCache.data;
+  const bin = findBin('codex', config().ai.codexPath);
+  if (!bin) return { ok: false, code: 'missing', message: 'Codex не найден' };
+  const data = await new Promise((resolve) => {
+    let child;
+    const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+    try { child = spawn(shell ? `"${bin}"` : bin, ['app-server'], { cwd: workDir(), env: process.env, windowsHide: true, shell }); } catch (err) { return resolve({ ok: false, code: 'missing', message: err.message }); }
+    let buf = '', done = false;
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); try { child.kill(); } catch {} resolve(r); };
+    const timer = setTimeout(() => finish({ ok: false, code: 'timeout', message: 'Codex не ответил' }), 20000);
+    const msg = (m) => { try { child.stdin.write(JSON.stringify(m) + '\n'); } catch {} };
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0;) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        let j; try { j = JSON.parse(line); } catch { continue; }
+        if (j.id === 1) { msg({ method: 'initialized' }); msg({ id: 2, method: 'account/rateLimits/read' }); }
+        else if (j.id === 2) finish(j.error ? { ok: false, code: /auth|login|sign/i.test(j.error.message) ? 'auth' : 'error', message: j.error.message } : { ok: true, ...parseCodexLimits(j.result || {}) });
+      }
+    });
+    child.stderr.on('data', () => {});
+    child.stdin.on('error', () => {});
+    child.on('error', (err) => finish({ ok: false, code: 'missing', message: err.message }));
+    child.on('close', (c) => finish({ ok: false, code: 'error', message: `Codex завершился (${c})` }));
+    msg({ id: 1, method: 'initialize', params: { clientInfo: { name: 'wakil', title: 'Wakil', version: '1.0.0' }, capabilities: { experimentalApi: true } } });
+  });
+  if (data.ok) { codexCache.at = Date.now(); codexCache.data = data; }
+  return data;
+}
+
+const WINDOW_LABEL = { 300: '5 часов', 10080: 'неделя', 43200: 'месяц' };
+/** Ответ Codex → окна лимита: «5 часов — использовано 34 %, сброс в …». */
+export function parseCodexLimits(res) {
+  const window = (w) => (w && Number.isFinite(Number(w.usedPercent)) ? {
+    label: WINDOW_LABEL[w.windowDurationMins] || (w.windowDurationMins ? `${w.windowDurationMins} мин` : 'период'),
+    usedPercent: Math.min(100, Math.max(0, Number(w.usedPercent))), leftPercent: Math.max(0, 100 - Number(w.usedPercent)),
+    resetsAt: w.resetsAt ? Number(w.resetsAt) * 1000 : 0,
+  } : null);
+  const bucket = (b, id) => ({ id: b.limitId || id || '', name: b.limitName || b.normalModelSlug || '', windows: [window(b.primary), window(b.secondary)].filter(Boolean), reached: b.rateLimitReachedType || '' });
+  const by = res.rateLimitsByLimitId && typeof res.rateLimitsByLimitId === 'object' ? Object.entries(res.rateLimitsByLimitId) : [];
+  const buckets = by.length ? by.map(([id, b]) => bucket(b || {}, id)) : [bucket(res.rateLimits || {}, 'codex')];
+  return { plan: res.rateLimits?.planType || '', buckets: buckets.filter((b) => b.windows.length || b.reached), ordinary: res.ordinaryUsageAllowed ?? null };
+}
+
+/** Коротко для Telegram /status: «ChatGPT: 5 часов — осталось 66%, неделя — 88%; Gemini: gemini-3.8-flash 37 из 250». */
+export async function aiLimitsShort(timeoutMs = 8000) {
+  const lines = await Promise.all(aiList().filter((e) => e.enabled && e.type !== 'claude-code').map(async (e) => {
+    const l = await Promise.race([aiLimits(e.id), new Promise((r) => setTimeout(() => r({ ok: false }), timeoutMs))]);
+    if (!l.ok) return '';
+    if (l.kind === 'windows') {
+      const w = l.buckets.flatMap((b) => b.windows);
+      return w.length ? `${e.name}: ${w.map((x) => `${x.label} — осталось ${x.leftPercent}%`).join(', ')}` : '';
+    }
+    const m = (l.models || []).filter((x) => x.used || x.exhausted || x.model === modelsFor(e)[0]).slice(0, 3);
+    return m.length ? `${e.name}: ${m.map((x) => `${x.model} ${x.exhausted ? 'лимит исчерпан' : x.limit ? `осталось ${x.left} из ${x.limit}` : `сегодня ${x.used} запр.`}`).join(', ')}` : '';
+  }));
+  return lines.filter(Boolean);
+}
+
+/** Остаток лимитов одного ИИ — для панели и Telegram. */
+export async function aiLimits(id) {
+  const e = aiList().find((x) => x.id === String(id));
+  if (!e) return { ok: false, message: 'Нет такого ИИ' };
+  if (e.type === 'codex') {
+    const r = await codexRateLimits();
+    return r.ok ? { ok: true, kind: 'windows', ...r } : { ok: false, kind: 'windows', code: r.code, message: r.message };
+  }
+  if (e.type === 'claude-code') return { ok: true, kind: 'none', note: 'Claude по подписке не сообщает остаток лимита.' };
+  return { ok: true, kind: 'models', models: keyQuota(e), note: e.type === 'gemini' ? 'Google не сообщает остаток сам: бот считает свои запросы. Лимит в сутки видно в AI Studio.' : '' };
+}
+
 /** Модели этого ИИ по порядку: выбранная, потом запасные (только у ИИ по ключу). */
 export function modelsFor(e, smart = false) {
   const preset = PRESETS[e.type] || {};
@@ -155,6 +297,7 @@ async function runModel(e, o, model) {
   else if (e.type === 'codex') r = await runCodex({ ...o, model, effort: e.effort || (o.smart || o.purpose === 'reply' || o.purpose === 'teach' ? 'medium' : 'low') });
   else if (e.type === 'anthropic') r = await runAnthropic({ ...o, model, cfg, preset });
   else r = await runOpenAI({ ...o, model, cfg, preset });
+  if (!preset.subscription && e.type !== 'anthropic') countQuota(e, model, r);
   if (r.ok && o.schema && r.data === undefined) {
     const data = parseJson(r.text);
     if (data === undefined) return { ok: false, code: 'format', message: 'ИИ ответил не в том формате: ' + String(r.text).slice(0, 200), model };
@@ -511,9 +654,9 @@ async function runOpenAI({ system, prompt, schema, images: allImages = [], model
       if (!(schema && e.status === 400 && /response_format|json/i.test(e.body || ''))) throw e;
       j = await post(body);
     }
-    return { ok: true, text: j.choices?.[0]?.message?.content || '' };
+    return { ok: true, text: j.choices?.[0]?.message?.content || '', tokens: Number(j.usage?.total_tokens) || 0 };
   } catch (e) {
-    return { ok: false, code: e.name === 'TimeoutError' ? 'timeout' : e.code || 'error', message: e.message };
+    return { ok: false, code: e.name === 'TimeoutError' ? 'timeout' : e.code || 'error', message: e.message, quota: e.code === 'limit' ? quotaInfo(e.body) : null };
   }
 }
 

@@ -266,3 +266,103 @@ test('выбор запасных моделей сохраняется; пус�
   ai.saveAiList([{ id: 'g', type: 'gemini', apiKey: 'k', clients: false }]);
   assert.deepEqual(ai.modelsFor(ai.aiList()[0]), ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
 });
+
+// ---------- остаток лимитов ----------
+test('Gemini: свои запросы считаем по моделям; лимит в сутки узнаём из ошибки Google; вписанный владельцем — главнее', async () => {
+  let n = 0;
+  const QUOTA = { error: { code: 429, message: 'You exceeded your current quota', status: 'RESOURCE_EXHAUSTED', details: [
+    { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests', quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', quotaDimensions: { model: 'gemini-3.8-flash' }, quotaValue: '250' }] },
+    { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '34s' },
+  ] } };
+  const g = await fakeGemini((req, j) => (j.model === 'gemini-3.8-flash' && ++n > 2 ? [429, QUOTA] : [200, { ...OK, usage: { total_tokens: 120 } }]));
+  ai.setRunner(null); ai.setBusyRetryMs(0);
+  try {
+    db.run('DELETE FROM ai_quota');
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'AIzaKEY', baseUrl: g.base, clients: false, backupModels: ['gemini-3.6-flash'] }] } });
+    for (let i = 0; i < 3; i++) assert.ok((await ai.ask({ purpose: 'supplier', system: 's', prompt: 'p' })).ok);
+    const l = await ai.aiLimits('g');
+    assert.equal(l.kind, 'models');
+    const main = l.models.find((x) => x.model === 'gemini-3.8-flash');
+    const backup = l.models.find((x) => x.model === 'gemini-3.6-flash');
+    assert.equal(main.used, 2);
+    assert.equal(main.tokens, 240);
+    assert.equal(main.limit, 250, 'лимит взят из ошибки Google');
+    assert.equal(main.limitFrom, 'google');
+    assert.ok(main.exhausted, 'третий запрос упёрся в лимит');
+    assert.equal(backup.used, 1, 'третий ответ дала запасная модель');
+    assert.equal(backup.limit, 0);
+    assert.equal(backup.left, null);
+    assert.equal(main.resetAt, ai.quotaResetAt());
+    // владелец вписал лимит из AI Studio
+    ai.saveAiList([{ ...ai.aiList()[0], limits: { 'gemini-3.6-flash': 500, 'gemini-3.8-flash': 0 } }]);
+    const l2 = await ai.aiLimits('g');
+    const b2 = l2.models.find((x) => x.model === 'gemini-3.6-flash');
+    assert.equal(b2.limit, 500);
+    assert.equal(b2.left, 499);
+    assert.equal(b2.limitFrom, 'owner');
+    assert.equal(l2.models.find((x) => x.model === 'gemini-3.8-flash').limitFrom, 'google', 'ноль = не задан');
+    const short = await ai.aiLimitsShort();
+    assert.match(short.join('; '), /gemini-3.8-flash лимит исчерпан/);
+    assert.match(short.join('; '), /gemini-3.6-flash осталось 499 из 500/);
+  } finally { g.close(); ai.setRunner(globalThis.__runner); }
+});
+
+test('лимит Google «в минуту» не считается исчерпанием на сутки', async () => {
+  const MIN = { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', quotaValue: '10' }] }] } };
+  const g = await fakeGemini(() => [429, MIN]);
+  ai.setRunner(null);
+  try {
+    db.run('DELETE FROM ai_quota');
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'AIzaKEY', baseUrl: g.base, clients: false, backupModels: [] }] } });
+    const r = await ai.ask({ purpose: 'supplier', system: 's', prompt: 'p' });
+    assert.equal(r.code, 'limit');
+    const m = (await ai.aiLimits('g')).models[0];
+    assert.equal(m.exhausted, false);
+    assert.equal(m.limit, 0);
+  } finally { g.close(); ai.setRunner(globalThis.__runner); }
+});
+
+test('сутки Google кончаются в полночь по Калифорнии', () => {
+  assert.equal(new Date(ai.quotaResetAt(Date.parse('2026-12-15T22:30:00Z'))).toISOString(), '2026-12-16T08:00:00.000Z');
+  assert.equal(new Date(ai.quotaResetAt(Date.parse('2026-12-16T07:59:00Z'))).toISOString(), '2026-12-16T08:00:00.000Z');
+  assert.equal(new Date(ai.quotaResetAt(Date.parse('2026-07-01T12:00:00Z'))).toISOString(), '2026-07-02T07:00:00.000Z', 'летом — 07:00 UTC');
+});
+
+test('ChatGPT по подписке: остаток спрашиваем у самого Codex (5 часов и неделя)', async () => {
+  // поддельный codex: отвечает по протоколу app-server так же, как настоящий
+  const bin = path.join(DIR, 'codex');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const rl = require('readline').createInterface({ input: process.stdin });
+const out = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+rl.on('line', (l) => {
+  const j = JSON.parse(l);
+  if (process.argv[2] !== 'app-server') return;
+  if (j.method === 'initialize') out({ id: j.id, result: { userAgent: 'fake' } });
+  if (j.method === 'account/rateLimits/read') out({ id: j.id, result: {
+    rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: 1797400000 }, secondary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1797900000 } },
+    rateLimitsByLimitId: null } });
+});
+`);
+  fs.chmodSync(bin, 0o755);
+  patchConfig({ ai: { codexPath: bin, list: [{ id: 'gpt', type: 'codex', name: 'ChatGPT', clients: true }] } });
+  const l = await ai.aiLimits('gpt');
+  assert.ok(l.ok, l.message);
+  assert.equal(l.kind, 'windows');
+  assert.equal(l.plan, 'plus');
+  assert.deepEqual(l.buckets[0].windows.map((w) => [w.label, w.leftPercent, w.resetsAt]), [['5 часов', 66, 1797400000000], ['неделя', 88, 1797900000000]]);
+  const short = await ai.aiLimitsShort();
+  assert.deepEqual(short, ['ChatGPT: 5 часов — осталось 66%, неделя — осталось 88%']);
+  patchConfig({ ai: { codexPath: '' } });
+});
+
+test('ответ Codex с несколькими лимитами и исчерпанием разбирается', () => {
+  const r = ai.parseCodexLimits({ rateLimits: {}, rateLimitsByLimitId: {
+    codex: { limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300 }, rateLimitReachedType: 'rate_limit_reached' },
+    codex_other: { limitName: 'GPT-5.5 Spark', primary: { usedPercent: 5, windowDurationMins: 10080 } },
+  } });
+  assert.equal(r.buckets.length, 2);
+  assert.equal(r.buckets[0].reached, 'rate_limit_reached');
+  assert.equal(r.buckets[0].windows[0].leftPercent, 0);
+  assert.equal(r.buckets[1].name, 'GPT-5.5 Spark');
+  assert.equal(r.buckets[1].windows[0].label, 'неделя');
+});

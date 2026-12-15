@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { config, patchConfig, paths, log } from './config.mjs';
 import { get, all, run, update, kvGet, kvSet, addEvent } from './db.mjs';
 import { getContact, recentMessages, openRequest, setStage, contactLabel, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
-import { aiStatus } from './ai/providers.mjs';
+import { aiStatus, aiLimitsShort } from './ai/providers.mjs';
 
 // поздние импорты (чтобы не было круговых зависимостей при запуске)
 const lazy = { broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
@@ -170,9 +170,10 @@ async function cmdStatus() {
   const s = studyStatus();
   const att = get("SELECT COUNT(*) n FROM contacts WHERE attention = 1 AND channel != 'test' AND imported = 0").n;
   const claimed = get("SELECT COUNT(*) n FROM payments WHERE status = 'claimed'").n;
+  const limits = await aiLimitsShort().catch(() => []);
   return send(`${cfg.behavior.botEnabled ? '🟢 Бот отвечает клиентам' : '⏸ Бот выключен'}
 WhatsApp: ${ch(wa)} · Instagram: ${ch(st.instagram)}
-ИИ: ${aiLine()}
+ИИ: ${aiLine()}${limits.length ? '\nЛимиты: ' + limits.join('; ') : ''}
 Голосовые: ${v.engine === 'off' ? 'выключены' : v.ready ? 'понимаю ✅' : v.loading ? 'загружаю модель…' : v.error ? '⚠️ ' + v.error : '—'}
 Стиль: ${s.running ? `изучаю переписку… ${s.done}/${s.total}` : s.last && !s.last.empty ? `изучено ${new Date(s.last.at).toLocaleDateString('ru-RU')}` : 'ещё не изучал вашу переписку'}
 Ждут вас: ${att} · оплат на проверку: ${claimed}`, { buttons: [[cfg.behavior.botEnabled ? { text: '⏸ Выключить бота', callback_data: 'b:off' } : { text: '▶️ Включить бота', callback_data: 'b:on' }], att ? [{ text: `🔔 Ждут вас (${att})`, callback_data: 'chats' }] : []] });
