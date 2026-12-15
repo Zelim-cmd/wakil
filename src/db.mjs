@@ -91,6 +91,14 @@ CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE TABLE IF NOT EXISTS ai_calls (
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, purpose TEXT, provider TEXT, model TEXT, ms INTEGER, ok INTEGER, error TEXT DEFAULT ''
 );
+-- расход бесплатных лимитов ИИ по ключу (Gemini и др.): запросы за сутки по каждой модели; сутки — как считает сервис
+CREATE TABLE IF NOT EXISTS ai_quota (
+  ai_id TEXT NOT NULL, model TEXT NOT NULL, day TEXT NOT NULL,
+  requests INTEGER DEFAULT 0, tokens INTEGER DEFAULT 0,
+  limit_hit_at INTEGER DEFAULT 0,     -- сервис ответил «лимит исчерпан»
+  limit_rpd INTEGER DEFAULT 0,        -- лимит в сутки, если сервис его назвал в ошибке
+  PRIMARY KEY (ai_id, model, day)
+);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS documents (            -- документы для обучения: прайсы, условия, инструкции
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, file TEXT DEFAULT '', size INTEGER DEFAULT 0, sha TEXT DEFAULT '',

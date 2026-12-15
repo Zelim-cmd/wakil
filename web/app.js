@@ -937,6 +937,32 @@ function aiHelp(type, platform) {
   if (type === 'gemini') return `<p class="small muted">Бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a> → Create API key. Лимит считается на проект Google, а не на ключ: второй ключ даст больше запросов, только если он из <b>другого аккаунта Google</b> (или другого проекта).</p>`;
   return '';
 }
+/** «в 03:12» сегодня, иначе «18.12 в 03:12». */
+function whenTxt(ms) {
+  const d = new Date(ms), now = new Date();
+  const t = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? `в ${t}` : `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} в ${t}`;
+}
+const bar = (leftPct) => `<span style="display:inline-block;width:90px;height:8px;border-radius:4px;background:#e6ecea;vertical-align:middle;overflow:hidden"><span style="display:block;height:100%;width:${Math.max(0, Math.min(100, leftPct))}%;background:${leftPct < 15 ? 'var(--red)' : leftPct < 40 ? '#f59e0b' : '#22c55e'}"></span></span>`;
+/** Остаток лимитов одного ИИ: окна подписки ChatGPT или запросы Gemini по моделям. */
+function limitsHtml(e) {
+  const l = e._lim;
+  if (!e.id) return '';
+  if (!l) return '<p class="small muted" style="margin:0"><span class="spin"></span> узнаю остаток лимитов…</p>';
+  const head = `<div class="row" style="margin-bottom:4px"><b class="small">Остаток лимитов</b><button class="btn sm ghost" data-ailimr="1" title="Обновить">🔄</button></div>`;
+  if (!l.ok) return head + `<p class="small err" style="margin:0">Не удалось узнать: ${esc(AI_ERR[l.code] || '')}${esc(l.message || '')}</p>`;
+  if (l.kind === 'none') return head + `<p class="small muted" style="margin:0">${esc(l.note)}</p>`;
+  if (l.kind === 'windows') {
+    if (!l.buckets.length) return head + '<p class="small muted" style="margin:0">Подписка не сообщила остаток.</p>';
+    return head + l.buckets.map((b) => `${l.buckets.length > 1 ? `<div class="small" style="margin-top:4px">${esc(b.name || b.id)}</div>` : ''}${b.windows.map((w) => `<div class="small" style="margin:2px 0">${bar(w.leftPercent)} <b>${esc(w.label)}:</b> осталось ${w.leftPercent}%${w.resetsAt ? ` · обновится ${whenTxt(w.resetsAt)}` : ''}</div>`).join('')}${b.reached ? '<div class="small err">⛔ лимит исчерпан</div>' : ''}`).join('')
+      + (l.plan ? `<p class="small muted" style="margin:2px 0 0">Тариф: ${esc(l.plan)}</p>` : '');
+  }
+  const rows = l.models.map((m) => `<tr><td>${esc(m.model)}</td><td class="num">${m.used}</td>
+    <td class="num"><input type="number" min="0" data-flim="${esc(m.model)}" value="${m.limitFrom === 'owner' ? m.limit : ''}" placeholder="${m.limitFrom === 'google' ? m.limit : '?'}" style="width:80px;padding:3px 6px"></td>
+    <td class="num">${m.exhausted ? '<span class="err">⛔ исчерпан</span>' : m.limit ? `${bar(100 * m.left / m.limit)} ${m.left}` : '<span class="muted">—</span>'}</td></tr>`).join('');
+  return head + `<div class="table-wrap"><table class="small"><tr><th>Модель</th><th class="num">сегодня</th><th class="num">лимит в сутки</th><th class="num">осталось</th></tr>${rows}</table></div>
+    <p class="small muted" style="margin:4px 0 0">${esc(l.note || '')} Новые сутки у Google — ${l.models[0] ? whenTxt(l.models[0].resetAt) : 'в полночь по Калифорнии'}. ${e.type === 'gemini' ? 'Лимиты вашего ключа: <a href="https://aistudio.google.com/rate-limit" target="_blank">aistudio.google.com/rate-limit</a> (столбец RPD) — впишите в «лимит в сутки» и нажмите «Сохранить».' : ''}</p>`;
+}
 function aiRowHtml(e, i, n, s, st) {
   const p = s.presets[e.type] || {};
   const paused = st && st.pausedUntil > Date.now();
@@ -961,6 +987,7 @@ function aiRowHtml(e, i, n, s, st) {
     <label class="check"><input type="checkbox" data-f="clients" ${e.clients ? 'checked' : ''}> Можно давать переписку клиентов</label>
     <label class="check"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> Включён</label>
     <div class="row">${paused ? `<button class="btn sm" data-airesume="${i}">Не ждать, попробовать сейчас</button>` : ''}<button class="btn sm" data-aitest="${i}">Проверить связь</button><span data-aires="${i}"></span></div>
+    <div data-ailim="${i}" style="margin-top:8px">${limitsHtml(e)}</div>
     ${aiHelp(e.type, s.platform)}
   </div>`;
 }
@@ -982,6 +1009,8 @@ async function aiCard(s) {
       for (const i of $$('[data-f]', r)) e[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value;
       const fb = $$('[data-fb]', r);
       if (fb.length) e.backupModels = fb.filter((i) => i.checked).map((i) => i.dataset.fb);
+      const fl = $$('[data-flim]', r);
+      if (fl.length) e.limits = Object.fromEntries(fl.filter((i) => Number(i.value) > 0).map((i) => [i.dataset.flim, Number(i.value)]));
     }
   };
   let dirty = false;
@@ -1006,12 +1035,13 @@ async function aiCard(s) {
     $$('[data-aidel]', box).forEach((b) => (b.onclick = () => { if (L.length < 2) return toast('Нужен хотя бы один ИИ', true); if (confirm(`Убрать «${L[+b.dataset.aidel].name}» из списка?`)) redraw(() => L.splice(+b.dataset.aidel, 1))(); }));
     $('#aiAdd').onclick = redraw(() => { const t = $('#aiAddType').value; const p = s.presets[t]; L.push({ id: '', type: t, name: p.name, model: '', smartModel: '', apiKey: '', baseUrl: '', effort: '', clients: t !== 'gemini', enabled: true }); });
     $$('[data-f="enabled"], [data-f="clients"], [data-fb]', box).forEach((i) => (i.onchange = () => { dirty = true; }));
-    $$('input[data-f], select[data-f]', box).forEach((i) => i.addEventListener('input', () => { dirty = true; }));
+    $$('input[data-f], select[data-f], input[data-flim]', box).forEach((i) => i.addEventListener('input', () => { dirty = true; }));
+    $$('[data-ailimr]', box).forEach((b) => (b.onclick = () => { const e = L[+b.closest('.ai-row').dataset.i]; read(); e._lim = null; draw(); loadLimits(true); }));
     $('#aiSave').onclick = () => busy($('#aiSave'), async () => {
       read();
-      const r = await api('/api/ai/list', { list: L.map(({ _models, _modelsNote, ...e }) => e) });
+      const r = await api('/api/ai/list', { list: L.map(({ _models, _modelsNote, _lim, ...e }) => e) });
       // сервер возвращает список в том же порядке — загруженные списки моделей оставляем
-      L = r.list.map((e, i) => ({ ...e, _models: L[i]?._models, _modelsNote: L[i]?._modelsNote })); d.status = r.status; dirty = false; toast('Сохранено'); draw(); refreshOverview();
+      L = r.list.map((e, i) => ({ ...e, _models: L[i]?._models, _modelsNote: L[i]?._modelsNote })); d.status = r.status; dirty = false; toast('Сохранено'); draw(); loadLimits(); refreshOverview();
     });
     $$('[data-aimodels]', box).forEach((b) => (b.onclick = () => busy(b, async () => {
       read();
@@ -1031,7 +1061,20 @@ async function aiCard(s) {
     $$('[data-airesume]', box).forEach((b) => (b.onclick = async () => { const r = await api('/api/ai/resume', { id: L[+b.dataset.airesume].id }); d.status = r.status; read(); draw(); }));
     $('#aiMoreSave').onclick = async () => { await api('/api/settings', collect($('#aiMore'))); toast('Сохранено'); };
   };
+  // остаток лимитов: по каждому сохранённому ИИ отдельно (ChatGPT отвечает несколько секунд)
+  const loadLimits = (onlyMissing = false) => L.forEach((e) => {
+    if (!e.id || (onlyMissing && e._lim)) return;
+    api('/api/ai/limits', { id: e.id }).catch((err) => ({ ok: false, message: err.message })).then((r) => {
+      e._lim = r;
+      const el = $(`[data-ailim="${L.indexOf(e)}"]`, box);
+      if (!el) return;
+      read(); el.innerHTML = limitsHtml(e);
+      $$('[data-ailimr]', el).forEach((b) => (b.onclick = () => { read(); e._lim = null; el.innerHTML = limitsHtml(e); loadLimits(true); }));
+      $$('input[data-flim]', el).forEach((i) => i.addEventListener('input', () => { dirty = true; }));
+    });
+  });
   draw();
+  loadLimits();
 }
 PAGES.connect = async () => {
   const s = await api('/api/settings');
