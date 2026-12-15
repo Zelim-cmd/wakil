@@ -68,13 +68,19 @@ test('ИИ решил, что пишет поставщик: клиентски�
   assert.equal(calls.filter((o) => o.purpose === 'reply').length, calls.slice(0, n).filter((o) => o.purpose === 'reply').length);
 });
 
-test('владелец нажал «Поставщик»: чат становится поставщиком, его сообщения разбирает посредник', async () => {
+test('владелец нажал «Поставщик»: чат становится поставщиком, бот только читает и помнит ответы владельца', async () => {
   const c = store.findContact('waqr', '966500000001@s.whatsapp.net');
-  handlers.supplier = { items: [], replies: [] };
+  // пока бот ждал решения, владелец сам ответил с телефона
+  hub.inbound({ channel: 'waqr', chatId: '966500000001@s.whatsapp.net', phone: '966500000001', text: 'وعليكم السلام، كم يبعد عن الحرم؟', extId: 'own-1', at: Date.now(), fromMe: true });
+  await until(() => db.get("SELECT id FROM messages WHERE ext_id = 'own-1'"));
+  handlers.supplier = { items: [], replies: [{ message_id: null, text: 'كم السعر؟', ru: 'цена' }] };
   const r = await agent.setCounterpart(c.id, 'supplier');
   assert.ok(r.ok && r.supplierId);
+  assert.match(r.note, /только читает/);
   const sup = broker.findSupplier('waqr', c.chat_id);
   assert.ok(sup && sup.active);
+  assert.equal(sup.owner_hold, 1, 'бот не вмешивается, пока владелец не вернёт его');
+  assert.ok(db.get("SELECT id FROM supplier_messages WHERE supplier_id = ? AND author = 'owner' AND text LIKE '%كم يبعد%'", sup.id), 'ответ владельца — в истории поставщика');
   const fresh = store.getContact(c.id);
   assert.equal(fresh.kind, 'supplier');
   assert.equal(fresh.imported, 1, 'ушёл из клиентов в архив');
@@ -84,7 +90,11 @@ test('владелец нажал «Поставщик»: чат станови�
   const before = calls.filter((o) => o.purpose === 'supplier').length;
   inbound('966500000001', 'السعر 850 ريال للغرفة الثنائية');
   await until(() => calls.filter((o) => o.purpose === 'supplier').length > before);
+  assert.match(calls.filter((o) => o.purpose === 'supplier').at(-1).prompt, /Мы \(владелец\): وعليكم السلام، كم يبعد عن الحرم؟/, 'ИИ видит, что владелец уже спросил');
+  await sleep(100);
   assert.equal(toChat('966500000001').length, 0);
+  assert.equal(db.get("SELECT COUNT(*) n FROM supplier_drafts").n, 0, 'черновиков нет — владелец ведёт сам');
+  handlers.supplier = { items: [], replies: [] };
 });
 
 test('владелец нажал «Клиент»: бот отвечает на то, что человек написал, и больше не спрашивает', async () => {

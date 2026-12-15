@@ -13,12 +13,13 @@ export function panelLink(contactId) {
   return contactId ? `http://localhost:${p}/#chat/${contactId}` : `http://localhost:${p}/`;
 }
 
-/** type: handoff | payment | ai_error | review | study | report | info. extra: { paymentId, photo } */
+/** type: handoff | payment | ai_error | review | study | report | info | … extra: { paymentId, photo, tgOnly } (tgOnly — только в Telegram: мелочь, ради которой не стоит писать в WhatsApp) */
 export async function notifyOwner(type, text, contactId = null, extra = {}) {
   addEvent('notify', contactId, { kind: type, text });
   const cfg = config();
   const viaTg = telegramReady() ? await tgNotify(type, text, contactId, extra) : false;
   // в WhatsApp — если владелец так выбрал, или если Telegram не подключён / не сработал
+  if (extra.tgOnly) return;
   if ((cfg.notify.whatsappOwner || !viaTg) && digits(cfg.business.ownerPhone)) {
     const r = await sendToOwnerPhone(digits(cfg.business.ownerPhone), text);
     if (!r.ok && !viaTg) log('Уведомление владельцу не доставлено: ни Telegram, ни WhatsApp не подключены');

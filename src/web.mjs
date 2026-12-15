@@ -27,7 +27,7 @@ import { stageUpload, finishUpload, runStudy, studyStatus, saveProfile, deleteEx
 import { addDocument, listDocuments, deleteDocument, processDocument, DOC_ACCEPT, MAX_DOC_BYTES } from './documents.mjs';
 import { studioRoutes } from './studio/web.mjs';
 import { setDocumentSend } from './documents.mjs';
-import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer } from './broker.mjs';
+import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer, listDrafts, sendDraft, skipDraft, sendSourcing, dropSourcing, holdSupplier, releaseSupplier, supplierState, supplierStateText, setSuppliersPaused } from './broker.mjs';
 import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
 
@@ -267,9 +267,13 @@ route('POST', '/api/docs/:id/send', (q, p, b) => { setDocumentSend(Number(p.id),
 // ---------- поставщики, заявки поставщикам, акции ----------
 route('GET', '/api/suppliers', () => ({
   suppliers: listSuppliers(), sourcings: listSourcings(30), deals: listDeals(40),
+  drafts: listDrafts(30), state: supplierState(), stateText: supplierStateText(),
+  // что бот отправил поставщикам за двое суток — видно, что ушло и кому
+  outbox: all("SELECT m.text, m.at, s.name, s.chat_id, s.channel FROM supplier_messages m JOIN suppliers s ON s.id = m.supplier_id WHERE m.dir = 'out' AND m.author = 'bot' AND m.at > ? ORDER BY m.at DESC LIMIT 40", Date.now() - 2 * 86400000),
   tg: tgUser.status(), wa: hub.statuses().waqr?.state || 'off',
   broker: config().broker, telegramUser: publicConfig().telegramUser,
 }));
+route('POST', '/api/suppliers/pause', (q, p, b) => { setSuppliersPaused(!!b?.on); return { ok: true }; });
 route('GET', '/api/suppliers/chats', async (q) => {
   const channel = q.get('channel');
   if (channel === 'tguser') {
@@ -285,8 +289,21 @@ route('GET', '/api/suppliers/chats', async (q) => {
 route('POST', '/api/suppliers', (q, p, b) => ({ ok: true, id: addSupplier({ channel: b.channel, chatId: b.chatId, name: b.name, isGroup: !!b.isGroup, sendRequests: b.sendRequests !== false }) }));
 route('POST', '/api/suppliers/:id', (q, p, b) => { updateSupplier(Number(p.id), b || {}); return { ok: true }; });
 route('POST', '/api/suppliers/:id/delete', (q, p) => { removeSupplier(Number(p.id)); return { ok: true }; });
+route('POST', '/api/suppliers/:id/release', (q, p) => { releaseSupplier(Number(p.id)); return { ok: true }; });
+route('POST', '/api/suppliers/:id/hold', (q, p) => { holdSupplier(Number(p.id)); return { ok: true }; });
+route('POST', '/api/drafts/:id/send', async (q, p, b) => {
+  const r = await sendDraft(Number(p.id), b?.text ? String(b.text) : null);
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
+});
+route('POST', '/api/drafts/:id/skip', (q, p) => { const r = skipDraft(Number(p.id)); if (!r.ok) throw httpError(400, r.error); return r; });
+route('POST', '/api/sourcings/:id/send', async (q, p) => {
+  const r = await sendSourcing(Number(p.id));
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
+});
 route('POST', '/api/sourcings/:id/summary', async (q, p) => ({ ok: await sendSummary(Number(p.id)) }));
-route('POST', '/api/sourcings/:id/close', (q, p) => { run("UPDATE sourcings SET status = 'closed', closed_at = ? WHERE id = ?", Date.now(), Number(p.id)); return { ok: true }; });
+route('POST', '/api/sourcings/:id/close', (q, p) => { dropSourcing(Number(p.id)); return { ok: true }; });
 route('POST', '/api/offers/:id/reject', (q, p) => { rejectOffer(Number(p.id)); return { ok: true }; });
 const as400 = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw httpError(400, e.message); } };
 route('POST', '/api/tguser/login', as400(async (q, p, b) => ({ ok: true, status: await tgUser.beginLogin(b.phone) })));

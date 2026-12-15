@@ -9,7 +9,7 @@ import { lessonsForPrompt, ownerChat } from './learning.mjs';
 import { styleForPrompt, isStudying } from './study.mjs';
 import { notifyOwner, digits } from './notify.mjs';
 import { clientDocuments, clientDocumentsText } from './documents.mjs';
-import { brokerOn, findSupplier, getSupplier, addSupplier, onSupplierMessage, startSourcing, contactSourcing } from './broker.mjs';
+import { brokerOn, findSupplier, getSupplier, addSupplier, onSupplierMessage, startSourcing, contactSourcing, rememberSupplierHistory } from './broker.mjs';
 import {
   upsertContact, getContact, addMessage, recentMessages, setStage, applyFacts, contactLabel,
   STAGES, STAGE_LABEL, CHANNEL_LABEL,
@@ -203,7 +203,8 @@ export function buildPrompt(contact, msgs, { analyzeOnly = false } = {}) {
   const src = brokerOn() ? contactSourcing(contact.id) : null;
   if (src) {
     const sp = JSON.parse(src.params || '{}');
-    lines.push(`ЗАЯВКА ПЕРЕДАНА ПОСТАВЩИКАМ ${fmtTime(src.created_at)} (${sp.city === 'madinah' ? 'Медина' : 'Мекка'}, ${sp.check_in} — ${sp.check_out}${sp.hotel ? ', ' + sp.hotel : ''}): ${src.status === 'open' ? 'ждём предложения' : 'предложения у менеджера, итоговую цену сообщит он'}. Цену сам не называй.`);
+    const st = { draft: 'менеджер проверяет заявку и подбирает варианты', open: 'запрос у поставщиков, ждём предложения', summarized: 'предложения у менеджера, итоговую цену сообщит он' }[src.status] || 'менеджер подбирает варианты';
+    lines.push(`ЗАЯВКА У МЕНЕДЖЕРА с ${fmtTime(src.created_at)} (${sp.city === 'madinah' ? 'Медина' : 'Мекка'}, ${sp.check_in} — ${sp.check_out}${sp.hotel ? ', ' + sp.hotel : ''}): ${st}. Цену сам не называй.`);
   }
   const bookings = get('SELECT COUNT(*) n FROM bookings WHERE contact_id = ? AND status != ?', contact.id, 'cancelled').n;
   if (bookings) lines.push(`Постоянный клиент: броней раньше — ${bookings}.`);
@@ -450,16 +451,20 @@ export async function setCounterpart(contactId, kind) {
   }
   if (kind !== 'supplier') throw new Error('Не понял: поставщик или клиент?');
   if (!['waqr', 'tguser'].includes(c.channel)) throw new Error('Поставщиков бот читает только в WhatsApp и личном Telegram');
-  const id = addSupplier({ channel: c.channel, chatId: c.chat_id, name: c.name || (c.phone ? '+' + c.phone : '') });
+  // бот этот чат только читает: владелец уже ведёт разговор сам — черновиков не предлагаем, пока он не вернёт бота
+  const id = addSupplier({ channel: c.channel, chatId: c.chat_id, name: c.name || (c.phone ? '+' + c.phone : ''), hold: true });
   // чат уходит из клиентов (в архив, чтобы не путать аналитику); переписка сохраняется
   update('contacts', c.id, { kind: 'supplier', attention: 0, attention_reason: '', imported: 1 });
-  // свежие сообщения — посреднику, чтобы разобрать предложения
   const sup = getSupplier(id);
-  for (const m of recentMessages(c.id, 20)) {
-    if (m.dir !== 'in' || !m.text || Date.now() - m.at > 6 * 3600000) continue;
+  const msgs = recentMessages(c.id, 30).filter((m) => m.text && Date.now() - m.at < 3 * 86400000);
+  // наши прошлые сообщения (ваши и бота) — в историю поставщика: ИИ увидит, о чём уже договорились
+  rememberSupplierHistory(sup, msgs.filter((m) => m.dir === 'out' && m.author !== 'system'));
+  // свежие сообщения поставщика — разобрать предложения
+  for (const m of msgs) {
+    if (m.dir !== 'in' || Date.now() - m.at > 6 * 3600000) continue;
     onSupplierMessage(sup, { channel: c.channel, chatId: c.chat_id, text: m.text, at: m.at, extId: m.ext_id || `msg${m.id}`, senderId: c.chat_id, senderName: c.name || '' });
   }
-  return { ok: true, supplierId: id, note: 'Добавил в поставщики. Его предложения теперь разбираю я; запросы по заявкам ему тоже будут уходить (выключить — страница «Поставщики»).' };
+  return { ok: true, supplierId: id, note: 'Добавил в поставщики. Бот этот чат только читает: собирает предложения, сам не пишет и черновиков не предлагает. Чтобы бот снова помогал — /suppliers → «Вернуть бота».' };
 }
 
 async function onAiFailure(c, r) {

@@ -43,7 +43,12 @@ before(async () => {
   });
   setMockAi(async (o) => {
     if (o.purpose === 'document') return { ok: true, data: { title: 'Прайс Медина', summary: 'Прайс на Медину', knowledge: '- Трансфер из аэропорта Медины: 150 SAR.', hotels: [{ name: 'Dar Al Iman InterContinental', city: 'madinah', stars: 5, distance: '50 м', area: null, description: null, prices: 'Двухместный — 900 SAR/ночь', prices_until: '2027-03-31', private_note: null, active: null }], questions: ['Цены с завтраком?'] } };
-    if (o.purpose === 'teach') return { ok: true, data: { reply: 'Запомнил: ' + o.prompt.split('Владелец: ').pop(), lessons: [{ kind: 'rule', text: o.prompt.split('Владелец: ').pop() }], hotels: [], answers: [], retire_lessons: [], bot_enabled: /выключи/i.test(o.prompt) ? false : null } };
+    if (o.purpose === 'teach') {
+      const said = o.prompt.split('Владелец: ').pop();
+      if (/поставщик/i.test(said)) return { ok: true, data: { reply: 'Хорошо', lessons: [], hotels: [], answers: [], retire_lessons: [], bot_enabled: null, suppliers_paused: /не пиши/i.test(said) ? true : null, documents: [] } };
+      return { ok: true, data: { reply: 'Запомнил: ' + said, lessons: [{ kind: 'rule', text: said }], hotels: [], answers: [], retire_lessons: [], bot_enabled: /выключи/i.test(o.prompt) ? false : null } };
+    }
+    if (o.purpose === 'supplier') return { ok: true, data: { text: 'متاح؟ وكم السعر؟', about: 'наличие и цена' } };
     return { ok: true, data: typeof aiReply === 'function' ? aiReply(o) : aiReply || REPLY() };
   });
   voice.setMockVoice(async () => ({ ok: true, text: 'Нужен отель в Медине на три ночи', lang: 'ru' }));
@@ -190,4 +195,111 @@ test('документ в Telegram: прайс → отели и знания; �
     assert.doesNotMatch(lastSent().text, /Читаю/);
     assert.match(lastSent().text, /Принял: чатов 1|несколько авторов/);
   } finally { globalThis.fetch = realFetch; }
+});
+
+const cb = (data, messageId = 1) => tg.handleUpdate({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'cb' + Math.random(), data, from: { id: Number(OWNER) }, message: { message_id: messageId, chat: { id: Number(OWNER) } } } });
+
+test('поставщики: черновик с кнопками, «Отправить», свой текст ответом, «перепиши», «Не надо»', async () => {
+  const broker = await import('../src/broker.mjs');
+  const out = [];
+  hub.register('tguser', { send: async (chatId, text) => { out.push({ chatId, text }); return { ok: true, extId: 'tu' + out.length }; }, status: () => ({ state: 'connected' }) });
+  const sid = broker.addSupplier({ channel: 'tguser', chatId: '4242', name: 'Menna' });
+  const draft = (text) => broker.proposeDraft({ channel: 'tguser', chatId: '4242', name: 'Menna', supplierId: sid, text, about: 'расстояние' });
+  const id = draft('كم يبعد عن الحرم؟');
+  const card = await until(() => tgCalls.find((c) => c.method === 'sendMessage' && /✍️ Черновик для «Menna»/.test(c.params.text)));
+  assert.deepEqual(card.params.reply_markup.inline_keyboard.flat().map((b) => b.text), ['📤 Отправить', '✏️ Изменить', '✖️ Не надо']);
+  assert.match(card.params.text, /Зачем: расстояние/);
+  assert.equal(out.length, 0, 'без кнопки ничего не ушло');
+  // бот захотел дописать — тот же черновик, правка того же сообщения
+  assert.equal(draft('كم يبعد عن الحرم؟ وفيه باص؟'), id);
+  const msgId = await until(() => db.get('SELECT tg_msg FROM supplier_drafts WHERE id = ?', id).tg_msg);
+  await until(() => tgCalls.some((c) => c.method === 'editMessageText' && c.params.message_id === msgId && /وفيه باص/.test(c.params.text)));
+  // «Отправить»
+  await cb(`w:${id}:ok`, msgId);
+  assert.deepEqual(out, [{ chatId: '4242', text: 'كم يبعد عن الحرم؟ وفيه باص؟' }]);
+  const done = await until(() => tgCalls.filter((c) => c.method === 'editMessageText' && c.params.message_id === msgId && /✅ Отправлено/.test(c.params.text)).at(-1));
+  assert.deepEqual(done.params.reply_markup.inline_keyboard, [], 'кнопки убраны');
+  await cb(`w:${id}:ok`, msgId);
+  assert.equal(out.length, 1, 'второе нажатие не шлёт ещё раз');
+
+  // ответ на черновик по-арабски — уходит как есть
+  const id2 = draft('السعر للمدة كاملة؟');
+  const m2 = await until(() => db.get('SELECT tg_msg FROM supplier_drafts WHERE id = ?', id2).tg_msg);
+  await tg.handleUpdate(msg({ text: 'تمام، ابعث لي السعر النهائي', reply_to_message: { message_id: m2 } }));
+  assert.equal(out.at(-1).text, 'تمام، ابعث لي السعر النهائي');
+  assert.match(lastSent().text, /Отправил ваш текст: Menna/);
+  assert.equal(db.get('SELECT status FROM supplier_drafts WHERE id = ?', id2).status, 'sent');
+
+  // по-русски — переписать и показать снова, не отправлять
+  const id3 = draft('سؤال طويل جدا عن كل شيء');
+  const m3 = await until(() => db.get('SELECT tg_msg FROM supplier_drafts WHERE id = ?', id3).tg_msg);
+  const n = out.length;
+  await tg.handleUpdate(msg({ text: 'спроси только наличие и цену', reply_to_message: { message_id: m3 } }));
+  assert.equal(out.length, n);
+  assert.equal(db.get('SELECT text FROM supplier_drafts WHERE id = ?', id3).text, 'متاح؟ وكم السعر؟');
+  assert.match(lastSent().text, /متاح؟ وكم السعر؟/);
+  assert.notEqual(db.get('SELECT tg_msg FROM supplier_drafts WHERE id = ?', id3).tg_msg, m3, 'новая карточка внизу');
+  // «Не надо»
+  await cb(`w:${id3}:no`);
+  assert.equal(db.get('SELECT status FROM supplier_drafts WHERE id = ?', id3).status, 'skipped');
+  assert.equal(out.length, n);
+});
+
+test('владелец написал поставщику сам → бот молчит и предлагает «Вернуть бота»', async () => {
+  const broker = await import('../src/broker.mjs');
+  const sup = broker.findSupplier('tguser', '4242');
+  broker.onSupplierMessage(sup, { channel: 'tguser', chatId: '4242', fromMe: true, text: 'ابشر يا غالية', extId: 'own1', at: Date.now() });
+  const note = await until(() => tgCalls.find((c) => c.method === 'sendMessage' && /✋ Вы сами написали «Menna»/.test(c.params.text)));
+  assert.equal(db.get('SELECT owner_hold FROM suppliers WHERE id = ?', sup.id).owner_hold, 1);
+  const back = note.params.reply_markup.inline_keyboard.flat()[0];
+  assert.equal(back.callback_data, `h:${sup.id}:off`);
+  await tg.handleUpdate(msg({ text: '/suppliers' }));
+  assert.match(lastSent().text, /Вы ведёте сами.*Menna/);
+  await cb(back.callback_data, 77);
+  assert.equal(db.get('SELECT owner_hold FROM suppliers WHERE id = ?', sup.id).owner_hold, 0);
+});
+
+test('стоп для поставщиков — отдельно от паузы клиентов; помощник называет то, что сделал на самом деле', async () => {
+  await tg.handleUpdate(msg({ text: '/suppliers' }));
+  assert.match(lastSent().text, /Бот сам поставщикам не пишет/);
+  assert.ok(lastSent().reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'u:off'));
+  await cb('u:off');
+  assert.equal(config().broker.paused, true);
+  assert.equal(config().behavior.botEnabled, true, 'клиентам бот отвечает как раньше');
+  await cb('u:on');
+  assert.equal(config().broker.paused, false);
+  // словами
+  await tg.handleUpdate(msg({ text: 'не пиши поставщикам пока' }));
+  assert.equal(config().broker.paused, true);
+  assert.match(lastSent().text, /✔️ Сделал: стоп для поставщиков/);
+  await cb('u:on');
+  // /pause — только клиенты
+  await tg.handleUpdate(msg({ text: '/pause' }));
+  assert.equal(config().behavior.botEnabled, false);
+  assert.equal(config().broker.paused, false);
+  assert.match(lastSent().text, /не отвечает клиентам/);
+  assert.match(lastSent().text, /\/suppliers/);
+  await tg.handleUpdate(msg({ text: '/resume' }));
+  await tg.handleUpdate(msg({ text: '/status' }));
+  assert.match(lastSent().text, /Поставщики: только по вашей кнопке/);
+});
+
+test('о том же клиенте чаще раза в 15 минут — правка прошлого уведомления, а не новое', async () => {
+  const { notifyOwner } = await import('../src/notify.mjs');
+  const cid = db.get("SELECT id FROM contacts WHERE chat_id = '79281110000@s.whatsapp.net'").id;
+  db.kvSet('tg_notify_last', {});
+  const count = () => tgCalls.filter((c) => c.method === 'sendMessage').length;
+  await notifyOwner('handoff', '❓ Вопрос 1', cid);
+  const n = count();
+  await notifyOwner('handoff', '❓ Вопрос 2', cid);
+  assert.equal(count(), n, 'нового сообщения нет');
+  const e = tgCalls.filter((c) => c.method === 'editMessageText').at(-1);
+  assert.match(e.params.text, /Вопрос 2/);
+  assert.match(e.params.text, /🔄 обновлено/);
+  // прошло 16 минут — снова новым сообщением
+  const map = db.kvGet('tg_notify_last', {});
+  map[cid].at -= 16 * 60000;
+  db.kvSet('tg_notify_last', map);
+  await notifyOwner('handoff', '❓ Вопрос 3', cid);
+  assert.equal(count(), n + 1);
 });

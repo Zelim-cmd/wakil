@@ -126,9 +126,21 @@ CREATE TABLE IF NOT EXISTS supplier_messages (
   UNIQUE(supplier_id, ext_id)
 );
 CREATE INDEX IF NOT EXISTS supplier_messages_s ON supplier_messages(supplier_id, at);
+CREATE TABLE IF NOT EXISTS supplier_drafts (     -- черновики сообщений поставщикам: уходят только по кнопке владельца
+  id INTEGER PRIMARY KEY,
+  channel TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT DEFAULT '',
+  supplier_id INTEGER,                            -- кому, если он уже в поставщиках
+  via_group INTEGER,                              -- личка с участником этой группы-поставщика
+  text TEXT NOT NULL, about TEXT DEFAULT '',      -- что написать (по-арабски) и коротко по-русски, зачем
+  link TEXT DEFAULT '',                           -- объявление, о котором речь
+  status TEXT DEFAULT 'pending',                  -- pending | sent | skipped | expired | failed
+  note TEXT DEFAULT '', tg_msg INTEGER,
+  created_at INTEGER NOT NULL, updated_at INTEGER, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS supplier_drafts_chat ON supplier_drafts(channel, chat_id, status);
 CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
   id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
-  status TEXT DEFAULT 'open',                     -- open (собираем предложения) | summarized (сводка у владельца) | closed
+  status TEXT DEFAULT 'open',                     -- draft (ждёт «да» владельца) | open (собираем предложения) | summarized (сводка у владельца) | closed
   city TEXT DEFAULT '', params TEXT DEFAULT '{}', text_ar TEXT DEFAULT '', sent_to TEXT DEFAULT '[]',
   created_at INTEGER NOT NULL, summary_at INTEGER, closed_at INTEGER
 );
@@ -174,6 +186,12 @@ export function openDb(file) {
   // до какого сообщения переписка уже разобрана ИИ (чтобы не разбирать одно и то же повторно и не тратить лимит)
   ensureColumn('contacts', 'analyzed_id', 'INTEGER DEFAULT 0');
   ensureColumn('contacts', 'analyzed_at', 'INTEGER DEFAULT 0');
+  // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
+  ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
+  // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку
+  ensureColumn('sourcings', 'sent_at', 'INTEGER');
+  // акция попала в сводку акций владельцу
+  ensureColumn('offers', 'digest_at', 'INTEGER DEFAULT 0');
   return db;
 }
 function ensureColumn(table, col, def) {

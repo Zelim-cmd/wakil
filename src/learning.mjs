@@ -65,7 +65,8 @@ const TEACH_SCHEMA = {
     hotels: { type: 'array', description: 'Отели, которые нужно добавить или изменить. Поля, которые не меняются, — null.', items: HOTEL_ITEM_SCHEMA },
     answers: { type: 'array', items: { type: 'object', properties: { question_id: { type: 'integer' }, answer: { type: 'string' } }, required: ['question_id', 'answer'] } },
     retire_lessons: { type: 'array', items: { type: 'integer' }, description: 'Номера уроков, которые владелец просит отменить' },
-    bot_enabled: { type: ['boolean', 'null'], description: 'true — владелец просит включить бота, false — выключить, null — не трогать' },
+    bot_enabled: { type: ['boolean', 'null'], description: 'Ответы КЛИЕНТАМ: true — владелец просит включить, false — выключить (пауза), null — не трогать' },
+    suppliers_paused: { type: ['boolean', 'null'], description: 'Черновики ПОСТАВЩИКАМ: true — владелец просит остановить («не пиши поставщикам»), false — снова предлагать, null — не трогать' },
     documents: {
       type: 'array', description: 'Владелец сказал, какие документы отправлять клиентам (или не отправлять). Иначе пустой список.',
       items: { type: 'object', properties: {
@@ -75,8 +76,19 @@ const TEACH_SCHEMA = {
       }, required: ['id', 'send_to_clients', 'period_from', 'period_to', 'send_hint'] },
     },
   },
-  required: ['reply', 'lessons', 'hotels', 'answers', 'retire_lessons', 'bot_enabled', 'documents'],
+  required: ['reply', 'lessons', 'hotels', 'answers', 'retire_lessons', 'bot_enabled', 'suppliers_paused', 'documents'],
 };
+
+/** Как сейчас устроена работа с поставщиками — чтобы помощник отвечал по правде, а не по догадке. */
+async function supplierLines() {
+  try {
+    const { supplierStateText } = await import('./broker.mjs');
+    const hub = await import('./channels/hub.mjs');
+    const st = hub.statuses();
+    const on = Object.entries({ waqr: 'WhatsApp', tguser: 'личный Telegram', instagram: 'Instagram' }).filter(([k]) => st[k]?.state === 'connected').map(([, v]) => v);
+    return `${supplierStateText()}\nПодключены каналы: ${on.join(', ') || 'нет'}.`;
+  } catch { return '(неизвестно)'; }
+}
 
 export async function ownerChat(text, { via = 'panel', images = [] } = {}) {
   const history = kvGet('teach_history', []);
@@ -91,7 +103,9 @@ export async function ownerChat(text, { via = 'panel', images = [] } = {}) {
 - Отменить урок → retire_lessons.
 - Ответить на вопрос о делах по сводке ниже.
 - Отметить документ «отправлять клиентам» или снять отметку, указать период прайса → documents (номер из списка документов ниже).
-- Выключить или включить ответы клиентам → bot_enabled (сейчас бот ${config().behavior.botEnabled ? 'включён' : 'выключен'}).
+- Выключить или включить ответы клиентам → bot_enabled (сейчас бот ${config().behavior.botEnabled ? 'отвечает клиентам' : 'НЕ отвечает клиентам'}). Это только клиенты: поставщиков пауза не касается.
+- Остановить или вернуть черновики поставщикам → suppliers_paused. «Пауза», «выключись» без слова «поставщики» — это bot_enabled; «не пиши поставщикам», «стоп поставщикам» — suppliers_paused.
+- Не говори, что сделал то, чего нет в твоём ответе (bot_enabled, suppliers_paused, lessons…): владелец увидит список настоящих действий отдельно. Не обещай остановить то, чего не умеешь, — скажи, где это в панели.
 - Если владелец прислал фото — посмотри на него: прайс разнеси по отелям (hotels), чек или что-то другое — опиши, что видишь.
 В lessons, hotels и answers записывай ТОЛЬКО то, что владелец сказал прямо, — без своих выводов и догадок (даты праздников, курсы, условия). Закрывай вопрос клиента (answers), только если владелец действительно на него ответил. Если чего-то не хватает — спроси в reply. Если владелец просит что-то, чего ты не умеешь (например, написать клиенту), скажи, где это сделать в панели. Ответ — по-русски, коротко.${via === 'whatsapp' || via === 'telegram' ? ' Это переписка в мессенджере: без форматирования и звёздочек, коротко.' : ''}
 
@@ -108,6 +122,9 @@ ${questions.map((q) => `${q.id}: ${q.text}`).join('\n') || '(нет)'}
 
 ДОКУМЕНТЫ (номер: название — отправляется ли клиентам, период):
 ${all("SELECT id, name, title, client_send, period_from, period_to FROM documents WHERE status = 'done' ORDER BY id DESC LIMIT 40").map((x) => `${x.id}: «${x.title || x.name}» (${x.name}) — ${x.client_send ? 'отправляется клиентам' : 'не отправляется'}${x.period_from || x.period_to ? `, период ${x.period_from || '…'} — ${x.period_to || '…'}` : ''}`).join('\n') || '(нет)'}
+
+ПОСТАВЩИКИ (как сейчас на самом деле):
+${await supplierLines()}
 
 СВОДКА ЗА 30 ДНЕЙ:
 ${summaryText(30)}`;
@@ -135,7 +152,14 @@ ${summaryText(30)}`;
   }
   if (typeof d.bot_enabled === 'boolean' && d.bot_enabled !== config().behavior.botEnabled) {
     patchConfig({ behavior: { botEnabled: d.bot_enabled } });
-    done.push(d.bot_enabled ? 'включил бота' : 'выключил бота');
+    done.push(d.bot_enabled ? 'бот снова отвечает клиентам' : 'бот не отвечает клиентам (пауза)');
+  }
+  if (typeof d.suppliers_paused === 'boolean') {
+    const b = await import('./broker.mjs');
+    if (d.suppliers_paused !== b.suppliersPaused()) {
+      b.setSuppliersPaused(d.suppliers_paused);
+      done.push(d.suppliers_paused ? 'стоп для поставщиков: черновиков не предлагаю' : 'снова предлагаю черновики поставщикам');
+    }
   }
   const reply = String(d.reply || 'Готово.').trim();
   kvSet('teach_history', [...history, { who: 'owner', text, at: Date.now() }, { who: 'bot', text: reply, at: Date.now() }].slice(-30));
