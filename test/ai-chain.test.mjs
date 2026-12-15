@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-ai-'));
 process.env.WAKIL_DATA = DIR;
@@ -26,7 +27,7 @@ before(() => {
   loadConfig();
   db.openDb(paths.db);
   ai.setMockAi(null);
-  ai.setRunner(async (e, o) => {
+  ai.setRunner(globalThis.__runner = async (e, o) => {
     calls.push({ id: e.id, purpose: o.purpose });
     const b = behave[e.id] || 'ok';
     if (b === 'ok') return { ok: true, text: `ответ от ${e.id}` };
@@ -161,4 +162,107 @@ test('расход ИИ: считаем запросы и упоры в лими
   const gpt = u.byProvider.find((x) => x.key === 'ChatGPT');
   assert.equal(gpt.limit, 1);
   assert.equal(u.byPurpose.find((x) => x.key === 'reply').label, 'ответы клиентам');
+});
+
+// ---------- настоящий запрос по ключу: подменный сервер Gemini на этом компьютере ----------
+async function fakeGemini(handler) {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const j = body ? JSON.parse(body) : {};
+      seen.push({ url: req.url, model: j.model, key: req.headers['x-goog-api-key'] || req.headers.authorization || '' });
+      const [code, out] = handler(req, j);
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(typeof out === 'string' ? out : JSON.stringify(out));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { base: `http://127.0.0.1:${srv.address().port}/v1beta/openai`, seen, close: () => srv.close() };
+}
+const BUSY = JSON.stringify([{ error: { code: 503, message: 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', status: 'UNAVAILABLE' } }]);
+const OK = { choices: [{ message: { content: '{"ok": true, "hello": "Ассаламу алейкум, брат"}' } }] };
+
+test('Gemini перегружен (503): повтор, потом запасная модель того же ключа — ответ приходит, владельца не дёргаем', async () => {
+  const g = await fakeGemini((req, j) => (j.model === 'gemini-3.8-flash' ? [503, BUSY] : [200, OK]));
+  ai.setRunner(null); ai.setBusyRetryMs(0);
+  try {
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'AIzaKEY', baseUrl: g.base, clients: false }] } });
+    const r = await ai.testAi('g');
+    assert.ok(r.ok, r.message);
+    assert.equal(r.model, 'gemini-3.6-flash');
+    assert.match(r.note, /gemini-3.8-flash сейчас перегружена/);
+    assert.deepEqual(g.seen.map((x) => x.model), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'], 'одна повторная попытка, потом запасная');
+    const a = await ai.ask({ purpose: 'supplier', system: 's', prompt: 'p' });
+    assert.ok(a.ok);
+    await sleep(50);
+    assert.equal(ownerNotes().length, 0);
+  } finally { g.close(); ai.setRunner(globalThis.__runner); }
+});
+
+test('все модели перегружены: понятная ошибка, ИИ на короткой паузе (3 мин), владельцу не пишем', async () => {
+  const g = await fakeGemini(() => [503, BUSY]);
+  ai.setRunner(null); ai.setBusyRetryMs(0);
+  try {
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'AIzaKEY', baseUrl: g.base, clients: false, backupModels: ['gemini-3.5-flash-lite'] }] } });
+    const r = await ai.ask({ purpose: 'supplier', system: 's', prompt: 'p' });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'busy');
+    assert.match(r.message, /^503: This model is currently experiencing high demand/);
+    assert.match(r.message, /запасные модели тоже не ответили: gemini-3.5-flash-lite/);
+    const st = ai.aiStatus()[0];
+    assert.equal(st.reason, 'busy');
+    assert.ok(st.pausedUntil - Date.now() <= 3 * 60000 && st.pausedUntil > Date.now());
+    await sleep(50);
+    assert.equal(ownerNotes().length, 0);
+  } finally { g.close(); ai.setRunner(globalThis.__runner); }
+});
+
+test('неверный ключ: запасные модели не перебираем, ошибка «нет входа»', async () => {
+  const g = await fakeGemini(() => [400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }]);
+  ai.setRunner(null);
+  try {
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'bad', baseUrl: g.base, clients: false }] } });
+    const r = await ai.testAi('g');
+    assert.equal(r.code, 'auth');
+    assert.equal(g.seen.length, 1);
+    assert.match(r.message, /API key not valid/);
+  } finally { g.close(); ai.setRunner(globalThis.__runner); }
+});
+
+test('список моделей Gemini: только те, что пишут текст; советую — сверху; ключ берётся сохранённый', async () => {
+  const m = (name, methods = ['generateContent', 'countTokens']) => ({ name: `models/${name}`, displayName: name, supportedGenerationMethods: methods });
+  const g = await fakeGemini((req) => (req.url.startsWith('/v1beta/models') ? [200, { models: [
+    m('gemini-2.5-flash'), m('gemini-embedding-2', ['embedContent']), m('gemini-3.8-flash-tts'), m('gemma-4-31b-it'),
+    m('gemini-3.5-flash-lite'), m('gemini-3.8-flash'), m('gemini-3.6-flash'), m('gemini-3.8-live'),
+  ] }] : [404, {}]));
+  try {
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', apiKey: 'AIzaSAVED', baseUrl: g.base, clients: false }] } });
+    const r = await ai.listModels({ id: 'g', apiKey: '••••AVED' });
+    assert.ok(r.ok, r.message);
+    assert.deepEqual(r.models.map((x) => x.id), ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']);
+    assert.ok(r.models[0].recommended);
+    assert.equal(g.seen[0].key, 'AIzaSAVED');
+    assert.equal(g.seen[0].url.split('?')[0], '/v1beta/models');
+    // новый ключ, ещё не сохранённый
+    await ai.listModels({ type: 'gemini', apiKey: 'AIzaNEW', baseUrl: g.base });
+    assert.equal(g.seen[1].key, 'AIzaNEW');
+    // без ключа — просим вставить ключ
+    const no = await ai.listModels({ type: 'openai' });
+    assert.equal(no.ok, false);
+    assert.match(no.message, /ключ/);
+  } finally { g.close(); }
+});
+
+test('выбор запасных моделей сохраняется; пустой список — без запасных', () => {
+  ai.saveAiList([{ id: 'g', type: 'gemini', apiKey: 'k', clients: false, backupModels: ['gemini-2.5-flash', ''] }, { id: 'c', type: 'codex', backupModels: ['x'] }]);
+  const [g, c] = ai.aiList();
+  assert.deepEqual(g.backupModels, ['gemini-2.5-flash']);
+  assert.deepEqual(ai.modelsFor(g), ['gemini-3.8-flash', 'gemini-2.5-flash']);
+  assert.deepEqual(ai.modelsFor(c), [''], 'у подписки запасных моделей нет');
+  ai.saveAiList([{ id: 'g', type: 'gemini', apiKey: 'k', clients: false, backupModels: [] }]);
+  assert.deepEqual(ai.modelsFor(ai.aiList()[0]), ['gemini-3.8-flash']);
+  ai.saveAiList([{ id: 'g', type: 'gemini', apiKey: 'k', clients: false }]);
+  assert.deepEqual(ai.modelsFor(ai.aiList()[0]), ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
 });

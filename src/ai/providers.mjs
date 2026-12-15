@@ -19,7 +19,9 @@ export const PRESETS = {
   anthropic: { name: 'Claude — по ключу API', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-5', smartModel: 'claude-opus-5-5', keyUrl: 'https://console.anthropic.com/settings/keys' },
   openai: { name: 'OpenAI — по ключу API', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', smartModel: 'gpt-5', keyUrl: 'https://platform.openai.com/api-keys' },
   // бесплатный ключ: Flash входит в бесплатный уровень (ai.google.dev/pricing, декабрь 2026); Pro бесплатно не всегда — поэтому и для «умных» задач Flash
-  gemini: { name: 'Google Gemini — по ключу', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', smartModel: 'gemini-3.8-flash', keyUrl: 'https://aistudio.google.com/apikey' },
+  // backupModels — если основная модель перегружена (503) или у неё кончился бесплатный лимит (он у Google на каждую модель свой)
+  gemini: { name: 'Google Gemini — по ключу', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', smartModel: 'gemini-3.8-flash', keyUrl: 'https://aistudio.google.com/apikey',
+    backupModels: ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] },
   openrouter: { name: 'OpenRouter — по ключу', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4.5', smartModel: 'anthropic/claude-opus-4.1', keyUrl: 'https://openrouter.ai/keys' },
   deepseek: { name: 'DeepSeek — по ключу', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', smartModel: 'deepseek-chat', keyUrl: 'https://platform.deepseek.com/api_keys' },
   custom: { name: 'Другой сервис, совместимый с OpenAI', baseUrl: '', model: '', smartModel: '' },
@@ -55,7 +57,9 @@ export function aiList() {
 }
 
 const cooldown = new Map();      // id → { until, code } — ИИ временно пропускаем (кончился лимит, не вошли)
-const COOL_MS = { limit: 30 * 60000, auth: 15 * 60000, missing: 15 * 60000 };
+// busy — сервис перегружен (503): ненадолго; limit — кончился лимит; auth — нет входа или неверный ключ
+const COOL_MS = { limit: 30 * 60000, auth: 15 * 60000, missing: 15 * 60000, busy: 3 * 60000 };
+const WHY = { limit: 'кончился лимит', auth: 'не выполнен вход или неверный ключ', missing: 'программа не найдена' };
 const cooled = (e) => (cooldown.get(e.id)?.until || 0) > Date.now();
 export function aiStatus() {
   return aiList().map((e) => { const c = cooldown.get(e.id); return { id: e.id, name: e.name, type: e.type, enabled: e.enabled, clients: e.clients, pausedUntil: c && c.until > Date.now() ? c.until : 0, reason: c && c.until > Date.now() ? c.code : '' }; });
@@ -85,6 +89,8 @@ export function saveAiList(input) {
       model: String(raw.model || '').trim(), smartModel: String(raw.smartModel || '').trim(),
       apiKey: PRESETS[type].subscription ? '' : apiKey, baseUrl: String(raw.baseUrl || '').trim(),
       effort, clients: raw.clients !== false, enabled: raw.enabled !== false,
+      // запасные модели этого ИИ: не задано — по умолчанию (PRESETS), [] — без запасных
+      ...(Array.isArray(raw.backupModels) ? { backupModels: raw.backupModels.map((m) => String(m).trim()).filter(Boolean).slice(0, 4) } : {}),
     });
   }
   if (!list.length) throw Object.assign(new Error('Нужен хотя бы один ИИ'), { status: 400 });
@@ -131,10 +137,17 @@ export function chainFor(purpose) {
   return [...ok, ...reserve];
 }
 
-async function runOne(e, o) {
-  if (runnerOverride) return runnerOverride(e, o);
+/** Модели этого ИИ по порядку: выбранная, потом запасные (только у ИИ по ключу). */
+export function modelsFor(e, smart = false) {
   const preset = PRESETS[e.type] || {};
-  const model = (o.smart ? e.smartModel || e.model : e.model) || (o.smart ? preset.smartModel : preset.model) || '';
+  const main = (smart ? e.smartModel || e.model : e.model) || (smart ? preset.smartModel : preset.model) || '';
+  if (preset.subscription) return [main];
+  const backups = Array.isArray(e.backupModels) ? e.backupModels : preset.backupModels || [];
+  return [main, ...backups.filter((m) => m && m !== main)].slice(0, 5);
+}
+
+async function runModel(e, o, model) {
+  const preset = PRESETS[e.type] || {};
   const cfg = { ...config().ai, apiKey: e.apiKey || '', baseUrl: e.baseUrl || '' };
   let r;
   if (e.type === 'claude-code') r = await runClaude({ ...o, model });
@@ -148,6 +161,23 @@ async function runOne(e, o) {
     r.data = data;
   }
   return { ...r, model };
+}
+
+/**
+ * Один ИИ: выбранная модель; если она перегружена, у неё кончился лимит или её нет — запасные модели этого же ИИ.
+ * Неверный ключ, долгий ответ — сразу ошибка (запасные модели тут не помогут).
+ */
+async function runOne(e, o) {
+  if (runnerOverride) return runnerOverride(e, o);
+  const models = modelsFor(e, o.smart);
+  let first = null;
+  for (const [i, model] of models.entries()) {
+    const r = await runModel(e, o, model);
+    if (r.ok) return i ? { ...r, note: `основная модель ${models[0]} ${{ busy: 'сейчас перегружена', limit: 'исчерпала лимит', notfound: 'недоступна' }[first.code] || 'не ответила'}` } : r;
+    if (!first) first = r;
+    if (i === 0 && !['busy', 'limit', 'notfound'].includes(r.code)) return r;
+  }
+  return models.length > 1 ? { ...first, message: `${first.message} (запасные модели тоже не ответили: ${models.slice(1).join(', ')})` } : first;
 }
 
 /**
@@ -184,9 +214,10 @@ export async function ask(o) {
       const was = cooldown.get(e.id);
       cooldown.set(e.id, { until: Date.now() + COOL_MS[res.code], code: res.code });
       if (res.code === 'limit') limited.add(e.id);
-      if (!was || was.until < Date.now()) {
+      // «перегружен» — дело минут, владельца не беспокоим
+      if (WHY[res.code] && (!was || was.until < Date.now())) {
         const next = chain.find((x) => x.e.id !== e.id && !cooled(x.e));
-        tellOwner(e.id, `⚠️ ИИ «${e.name}»: ${res.code === 'limit' ? 'кончился лимит' : res.code === 'auth' ? 'не выполнен вход или неверный ключ' : 'программа не найдена'}. ${next ? `Пока работаю через «${next.e.name}», к «${e.name}» вернусь сам.` : 'Других ИИ нет — добавьте запасной в «Подключения → ИИ».'}`);
+        tellOwner(e.id, `⚠️ ИИ «${e.name}»: ${WHY[res.code]}. ${next ? `Пока работаю через «${next.e.name}», к «${e.name}» вернусь сам.` : 'Других ИИ нет — добавьте запасной в «Подключения → ИИ».'}`);
       }
     }
   }
@@ -414,10 +445,15 @@ async function fetchJson(url, opts, timeoutMs) {
   const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
   const body = await r.text();
   if (!r.ok) {
-    // Gemini на неверный ключ отвечает 400 API_KEY_INVALID, на лимит — 429 RESOURCE_EXHAUSTED
-    const code = r.status === 401 || r.status === 403 || /API_KEY_INVALID|api key not valid/i.test(body) ? 'auth'
-      : r.status === 429 || /quota|credit|insufficient|RESOURCE_EXHAUSTED/i.test(body) ? 'limit' : 'error';
-    const e = new Error(`${r.status}: ${body.slice(0, 400)}`); e.code = code; e.status = r.status; e.body = body; throw e;
+    // Gemini на неверный ключ отвечает 400 API_KEY_INVALID, на лимит — 429 RESOURCE_EXHAUSTED, на перегрузку — 503 UNAVAILABLE
+    const code = r.status === 401 || r.status === 403 || /API_KEY_INVALID|api key not valid|valid API key/i.test(body) ? 'auth'
+      : r.status === 429 || /quota|credit|insufficient|RESOURCE_EXHAUSTED/i.test(body) ? 'limit'
+      : [500, 502, 503, 504, 529].includes(r.status) || /overloaded|UNAVAILABLE|high demand/i.test(body) ? 'busy'
+      : r.status === 404 || /NOT_FOUND|not found|does not exist/i.test(body) ? 'notfound' : 'error';
+    // понятный текст вместо JSON: «503: This model is currently experiencing high demand…»
+    let msg = '';
+    try { const j = JSON.parse(body); const x = Array.isArray(j) ? j[0] : j; msg = x?.error?.message || x?.message || ''; } catch {}
+    const e = new Error(`${r.status}: ${(msg || body).slice(0, 400)}`); e.code = code; e.status = r.status; e.body = body; throw e;
   }
   return JSON.parse(body);
 }
@@ -442,6 +478,10 @@ async function runAnthropic({ system, prompt, schema, images = [], model, cfg, p
   }
 }
 
+let busyRetryMs = 2000;
+/** Для проверок: без паузы перед повтором. */
+export function setBusyRetryMs(ms) { busyRetryMs = ms; }
+
 async function runOpenAI({ system, prompt, schema, images: allImages = [], model, cfg, preset, timeoutMs = 180000, maxTokens }) {
   const images = allImages.filter((i) => i.mime !== 'application/pdf');
   const base = (cfg.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
@@ -456,16 +496,84 @@ async function runOpenAI({ system, prompt, schema, images: allImages = [], model
   const headers = { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` };
   try {
     let j;
+    const post = async (b) => {
+      try { return await fetchJson(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(b) }, timeoutMs); }
+      catch (e) {
+        // перегрузка обычно на секунды — одна повторная попытка, потом запасная модель
+        if (e.code !== 'busy') throw e;
+        await new Promise((r) => setTimeout(r, busyRetryMs));
+        return fetchJson(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(b) }, timeoutMs);
+      }
+    };
     try {
-      j = await fetchJson(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(schema ? { ...body, response_format: { type: 'json_object' } } : body) }, timeoutMs);
+      j = await post(schema ? { ...body, response_format: { type: 'json_object' } } : body);
     } catch (e) {
       if (!(schema && e.status === 400 && /response_format|json/i.test(e.body || ''))) throw e;
-      j = await fetchJson(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body) }, timeoutMs);
+      j = await post(body);
     }
     return { ok: true, text: j.choices?.[0]?.message?.content || '' };
   } catch (e) {
     return { ok: false, code: e.name === 'TimeoutError' ? 'timeout' : e.code || 'error', message: e.message };
   }
+}
+
+// модели, которые не пишут текст (озвучка, картинки, векторы…) или плохо держат инструкцию — в выбор не показываем
+const SKIP_MODEL = /embed|tts|live|audio|image|imagen|veo|aqa|transcri|robotics|translate|computer-use|gemma|learnlm|banana|lyria|whisper|dall-e|moderation|realtime|search-preview/i;
+
+/**
+ * Какие модели доступны этому ИИ — для выбора в панели. Ключ можно передать новый (ещё не сохранённый)
+ * или скрытый «••••1234» — тогда берём сохранённый ключ этого ИИ по id.
+ */
+export async function listModels({ id, type, apiKey, baseUrl } = {}) {
+  const saved = id ? aiList().find((x) => x.id === String(id)) : null;
+  const t = type || saved?.type;
+  const preset = PRESETS[t];
+  if (!preset) return { ok: false, code: 'error', message: 'Неизвестный вид ИИ' };
+  let key = String(apiKey ?? '').trim();
+  if (!key || key.startsWith('••••')) key = saved?.apiKey || '';
+  const base = String(baseUrl || saved?.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
+  let models = [];
+  try {
+    if (t === 'claude-code') {
+      models = [{ id: 'sonnet', name: 'Sonnet — быстро и умно' }, { id: 'opus', name: 'Opus — умнее, но медленнее и тратит больше лимита' }, { id: 'haiku', name: 'Haiku — самая быстрая' }];
+    } else if (t === 'codex') {
+      return { ok: true, models: [], note: 'Модель выбирает подписка ChatGPT. Нужна другая — впишите её название вручную.' };
+    } else {
+      if (!base) return { ok: false, code: 'error', message: 'Не указан адрес сервиса' };
+      if (!key && !/localhost|127\.0\.0\.1/.test(base)) return { ok: false, code: 'auth', message: 'Сначала вставьте ключ' };
+      if (t === 'gemini') {
+        // родной список Google: в нём видно, какие модели умеют отвечать текстом
+        const root = base.replace(/\/openai$/, '');
+        let token = '', pages = 0;
+        do {
+          const j = await fetchJson(`${root}/models?pageSize=1000${token ? '&pageToken=' + encodeURIComponent(token) : ''}`, { headers: { 'x-goog-api-key': key } }, 30000);
+          for (const m of j.models || []) {
+            if ((m.supportedGenerationMethods || []).includes('generateContent')) models.push({ id: String(m.name || '').replace(/^models\//, ''), name: m.displayName || '' });
+          }
+          token = j.nextPageToken || '';
+        } while (token && ++pages < 5);
+      } else if (t === 'anthropic') {
+        const j = await fetchJson(`${base}/v1/models?limit=100`, { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } }, 30000);
+        models = (j.data || []).map((m) => ({ id: m.id, name: m.display_name || '' }));
+      } else {
+        const j = await fetchJson(`${base}/models`, { headers: { authorization: `Bearer ${key}` } }, 30000);
+        models = (j.data || []).map((m) => ({ id: String(m.id || '').replace(/^models\//, ''), name: m.name || '' }));
+      }
+    }
+  } catch (e) {
+    return { ok: false, code: e.name === 'TimeoutError' ? 'timeout' : e.code || 'error', message: e.message };
+  }
+  // рекомендованная и запасные — сверху, остальные — новые версии выше старых
+  const top = [preset.model, ...(preset.backupModels || [])];
+  const seen = new Set();
+  models = models.filter((m) => m.id && !SKIP_MODEL.test(m.id) && !seen.has(m.id) && seen.add(m.id))
+    .map((m) => ({ ...m, recommended: m.id === preset.model, backup: (preset.backupModels || []).includes(m.id) }))
+    .sort((a, b) => {
+      const ia = top.indexOf(a.id), ib = top.indexOf(b.id);
+      if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      return b.id.localeCompare(a.id, 'en', { numeric: true });
+    });
+  return { ok: true, models };
 }
 
 /** Проверка подключения из панели: один ИИ по id или вся цепочка. */
@@ -476,7 +584,7 @@ export async function testAi(id) {
     if (!e) return { ok: false, code: 'error', message: 'Нет такого ИИ' };
     const r = await slot(() => runOne(e, { purpose: 'test', system: 'Ты проверка связи.', prompt: 'Ответь JSON: {"ok": true, "hello": "<приветствие на русском, 3 слова>"}', schema, timeoutMs: 120000 }).catch((err) => ({ ok: false, code: 'error', message: err.message })));
     if (r.ok) cooldown.delete(e.id);
-    return r.ok ? { ok: true, text: r.data?.hello || r.text } : r;
+    return r.ok ? { ok: true, text: r.data?.hello || r.text, model: r.model || '', note: r.note || '' } : r;
   }
   const r = await ask({
     purpose: 'test', system: 'Ты проверка связи.', prompt: 'Ответь JSON: {"ok": true, "hello": "<приветствие на русском, 3 слова>"}',

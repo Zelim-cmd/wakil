@@ -902,7 +902,28 @@ function tgBlock(t, c) {
     <div class="row"><button class="btn" id="tgUnbind">Отвязать мой Telegram</button><button class="btn danger" id="tgOff">Отключить помощника</button></div>`;
 }
 // ---------- ИИ: несколько по порядку ----------
-const AI_WHY = { limit: 'кончился лимит', auth: 'нет входа или неверный ключ', missing: 'программа не найдена' };
+const AI_WHY = { limit: 'кончился лимит', auth: 'нет входа или неверный ключ', missing: 'программа не найдена', busy: 'сервис перегружен' };
+const AI_ERR = { missing: 'Программа не установлена. ', auth: 'Не выполнен вход или неверный ключ. ', limit: 'Кончился лимит. ', busy: 'Сервис сейчас перегружен (это временно, бот возьмёт запасную модель или следующий ИИ). ', notfound: 'Такой модели нет — выберите из списка. ' };
+/** Поле выбора модели: список, если его загрузили, иначе — ввод вручную. */
+function modelField(e, f, label, ph) {
+  const v = e[f] || '';
+  if (!e._models?.length) return `<label class="f"><span>${label}</span><input data-f="${f}" value="${esc(v)}" placeholder="${esc(ph)}"></label>`;
+  const has = e._models.some((m) => m.id === v);
+  return `<label class="f"><span>${label}</span><select data-f="${f}">
+    <option value="" ${v ? '' : 'selected'}>по умолчанию${ph ? ` (${esc(ph)})` : ''}</option>
+    ${v && !has ? `<option value="${esc(v)}" selected>${esc(v)} — нет в списке</option>` : ''}
+    ${e._models.map((m) => `<option value="${esc(m.id)}" ${m.id === v ? 'selected' : ''}>${esc(m.id)}${m.recommended ? ' ⭐ советую' : ''}</option>`).join('')}
+  </select></label>`;
+}
+/** Запасные модели этого же ИИ: если основная перегружена или у неё кончился лимит. */
+function backupField(e, p) {
+  if (p.subscription) return '';
+  const cur = Array.isArray(e.backupModels) ? e.backupModels : p.backupModels || [];
+  const main = e.model || p.model;
+  if (!e._models?.length) return cur.length ? `<p class="small muted" style="margin:0 0 8px">Запасные модели (если основная перегружена или у неё кончился лимит): ${cur.map(esc).join(', ')}</p>` : '';
+  return `<div class="f"><span>Запасные модели — если основная перегружена или у неё кончился лимит (у Gemini лимит на каждую модель свой)</span>
+    <div style="display:flex;flex-wrap:wrap;gap:2px 14px">${e._models.filter((m) => m.id !== main).map((m) => `<label class="check" style="margin:0"><input type="checkbox" data-fb="${esc(m.id)}" ${cur.includes(m.id) ? 'checked' : ''}> ${esc(m.id)}</label>`).join('')}</div></div>`;
+}
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 function aiHelp(type, platform) {
   if (type === 'claude-code') return `<details class="small"><summary class="muted">Как подключить Claude по подписке</summary><ol style="margin:6px 0 0">
@@ -929,12 +950,14 @@ function aiRowHtml(e, i, n, s, st) {
     </div>
     <p class="small muted" style="margin:0 0 8px">${esc(p.name || e.type)}${paused ? ` · <span class="tag red">⏸ ${esc(AI_WHY[st.reason] || st.reason)} — пропускаю до ${hhmm(st.pausedUntil)}</span>` : ''}</p>
     <div class="form-grid">
-      <label class="f"><span>Модель для ответов</span><input data-f="model" value="${esc(e.model)}" placeholder="${esc(p.model || 'по умолчанию подписки')}"></label>
-      <label class="f"><span>Модель для «умных» задач (разбор дня, аналитика)</span><input data-f="smartModel" value="${esc(e.smartModel)}" placeholder="${esc(p.smartModel || 'по умолчанию подписки')}"></label>
+      ${modelField(e, 'model', 'Модель для ответов', p.model || (p.subscription ? 'по умолчанию подписки' : ''))}
+      ${modelField(e, 'smartModel', 'Модель для «умных» задач (разбор дня, аналитика)', p.smartModel || (p.subscription ? 'по умолчанию подписки' : ''))}
       ${p.subscription ? '' : `<label class="f"><span>Ключ API</span><input data-f="apiKey" type="password" autocomplete="new-password" value="${esc(e.apiKey)}" placeholder="вставьте ключ">${p.keyUrl ? `<small class="muted">Взять ключ: <a href="${p.keyUrl}" target="_blank">${esc(p.keyUrl.replace(/^https:\/\//, ''))}</a></small>` : ''}</label>`}
       ${p.subscription || (p.baseUrl && e.type !== 'custom' && !e.baseUrl) ? '' : `<label class="f"><span>Адрес сервиса</span><input data-f="baseUrl" value="${esc(e.baseUrl)}" placeholder="${esc(p.baseUrl || 'https://…/v1')}"></label>`}
       ${e.type === 'codex' ? `<label class="f"><span>Сколько «думать»</span><select data-f="effort">${[['', 'средне для ответов клиентам, мало для фона (советую)'], ['low', 'всегда мало — экономнее всего'], ['medium', 'всегда средне'], ['high', 'всегда много — лимит кончается быстро']].map(([v, l]) => `<option value="${v}" ${e.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
     </div>
+    ${backupField(e, p)}
+    ${e.type === 'codex' ? '' : `<div class="row" style="margin-bottom:10px"><button class="btn sm" data-aimodels="${i}">📋 ${e._models ? 'Обновить список моделей' : 'Выбрать модель из доступных'}</button>${e._modelsNote ? `<span class="small muted">${esc(e._modelsNote)}</span>` : ''}</div>`}
     <label class="check"><input type="checkbox" data-f="clients" ${e.clients ? 'checked' : ''}> Можно давать переписку клиентов</label>
     <label class="check"><input type="checkbox" data-f="enabled" ${e.enabled ? 'checked' : ''}> Включён</label>
     <div class="row">${paused ? `<button class="btn sm" data-airesume="${i}">Не ждать, попробовать сейчас</button>` : ''}<button class="btn sm" data-aitest="${i}">Проверить связь</button><span data-aires="${i}"></span></div>
@@ -953,7 +976,14 @@ async function aiCard(s) {
   const d = await api('/api/ai');
   let L = d.list.map((e) => ({ ...e }));
   const st = () => new Map(d.status.map((x) => [x.id, x]));
-  const read = () => { for (const r of $$('.ai-row', box)) { const e = L[+r.dataset.i]; for (const i of $$('[data-f]', r)) e[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value; } };
+  const read = () => {
+    for (const r of $$('.ai-row', box)) {
+      const e = L[+r.dataset.i];
+      for (const i of $$('[data-f]', r)) e[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value;
+      const fb = $$('[data-fb]', r);
+      if (fb.length) e.backupModels = fb.filter((i) => i.checked).map((i) => i.dataset.fb);
+    }
+  };
   let dirty = false;
   const draw = () => {
     const sm = st();
@@ -975,19 +1005,28 @@ async function aiCard(s) {
     $$('[data-aidown]', box).forEach((b) => (b.onclick = redraw(() => { const i = +b.dataset.aidown; [L[i + 1], L[i]] = [L[i], L[i + 1]]; })));
     $$('[data-aidel]', box).forEach((b) => (b.onclick = () => { if (L.length < 2) return toast('Нужен хотя бы один ИИ', true); if (confirm(`Убрать «${L[+b.dataset.aidel].name}» из списка?`)) redraw(() => L.splice(+b.dataset.aidel, 1))(); }));
     $('#aiAdd').onclick = redraw(() => { const t = $('#aiAddType').value; const p = s.presets[t]; L.push({ id: '', type: t, name: p.name, model: '', smartModel: '', apiKey: '', baseUrl: '', effort: '', clients: t !== 'gemini', enabled: true }); });
-    $$('[data-f="enabled"], [data-f="clients"]', box).forEach((i) => (i.onchange = () => { dirty = true; }));
+    $$('[data-f="enabled"], [data-f="clients"], [data-fb]', box).forEach((i) => (i.onchange = () => { dirty = true; }));
     $$('input[data-f], select[data-f]', box).forEach((i) => i.addEventListener('input', () => { dirty = true; }));
     $('#aiSave').onclick = () => busy($('#aiSave'), async () => {
       read();
-      const r = await api('/api/ai/list', { list: L });
-      L = r.list.map((e) => ({ ...e })); d.status = r.status; dirty = false; toast('Сохранено'); draw(); refreshOverview();
+      const r = await api('/api/ai/list', { list: L.map(({ _models, _modelsNote, ...e }) => e) });
+      // сервер возвращает список в том же порядке — загруженные списки моделей оставляем
+      L = r.list.map((e, i) => ({ ...e, _models: L[i]?._models, _modelsNote: L[i]?._modelsNote })); d.status = r.status; dirty = false; toast('Сохранено'); draw(); refreshOverview();
     });
+    $$('[data-aimodels]', box).forEach((b) => (b.onclick = () => busy(b, async () => {
+      read();
+      const i = +b.dataset.aimodels, e = L[i], out = $(`[data-aires="${i}"]`, box);
+      const r = await api('/api/ai/models', { id: e.id, type: e.type, apiKey: e.apiKey, baseUrl: e.baseUrl });
+      if (!r.ok) { out.innerHTML = `<span class="err">❌ ${esc(AI_ERR[r.code] || '')}${esc(r.message)}</span>`; return; }
+      e._models = r.models; e._modelsNote = r.note || (r.models.length ? `Доступно моделей: ${r.models.length}` : 'Список пуст — впишите модель вручную');
+      draw();
+    })));
     $$('[data-aitest]', box).forEach((b) => (b.onclick = () => busy(b, async () => {
       const i = +b.dataset.aitest, out = $(`[data-aires="${i}"]`, box);
       if (dirty || !L[i].id) { out.innerHTML = '<span class="err">Сначала нажмите «Сохранить»</span>'; return; }
       out.innerHTML = '<span class="muted">Жду ответ… (до минуты)</span>';
       const r = await api('/api/ai/test', { id: L[i].id });
-      out.innerHTML = r.ok ? `<span class="ok">✅ Работает: «${esc(r.text)}»</span>` : `<span class="err">❌ ${esc({ missing: 'Программа не установлена. ', auth: 'Не выполнен вход или неверный ключ. ', limit: 'Кончился лимит. ' }[r.code] || '')}${esc(r.message)}</span>`;
+      out.innerHTML = r.ok ? `<span class="ok">✅ Работает${r.model ? ` (${esc(r.model)})` : ''}: «${esc(r.text)}»</span>${r.note ? `<br><span class="small muted">${esc(r.note)} — ответила запасная модель</span>` : ''}` : `<span class="err">❌ ${esc(AI_ERR[r.code] || '')}${esc(r.message)}</span>`;
     })));
     $$('[data-airesume]', box).forEach((b) => (b.onclick = async () => { const r = await api('/api/ai/resume', { id: L[+b.dataset.airesume].id }); d.status = r.status; read(); draw(); }));
     $('#aiMoreSave').onclick = async () => { await api('/api/settings', collect($('#aiMore'))); toast('Сохранено'); };
