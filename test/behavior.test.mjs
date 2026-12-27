@@ -131,6 +131,13 @@ test('цена — из карточки того отеля, о котором 
   clean('Marjan Plaza — 2 405 SAR за 5 ночей');                                      // 441 × 3 + 541 × 2
   clean('Zarqa Tower с завтраком — 3 075 SAR за 5 ночей', { rooms: 1, guests: 4 });   // (451 + 41 × 4) × 5
   assert.equal(see('Zarqa Tower — 9 999 SAR за 5 ночей').alien.length, 1);
+  // риал пишут по-разному — чужая цена не проходит ни в какой записи
+  for (const w of ['SAR', 'SR', 'риалов', 'риялов', 'реалов', 'саудовских риалов', 'riyals', 'ريال']) {
+    clean(`Zarqa Tower — 2 255 ${w} за 5 ночей`);
+    assert.equal(see(`Zarqa Tower — 9 999 ${w} за 5 ночей`).alien.length, 1, w);
+    assert.deepEqual(T.pricesIn(`выйдет 9 999 ${w} за номер`), [9999], w);
+  }
+  assert.deepEqual(T.pricesIn('Есть 3 реальных варианта, 5 ночей'), []);
   // рубли и USDT пересчитываем обратно в риалы; сам курс — не цена
   for (const t of ['Zarqa Tower — примерно 9 922 ₽ за ночь, 49 600 ₽ за 5 ночей', 'Zarqa Tower — 2 255 SAR, это примерно 49 600 ₽ по курсу 1 риял = 22 ₽', 'Marjan Plaza — около 52 900 ₽ за 5 ночей']) clean(t, { rates: [22] });
   assert.equal(see('Zarqa Tower — примерно 60 000 ₽ за 5 ночей', { rates: [22] }).alien.length, 1);

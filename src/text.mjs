@@ -100,7 +100,9 @@ export function dropHello(text) {
 }
 
 // ---------- цены в ответе ----------
-const MONEY = /(?:(\d[\d\s.,  ]*\d|\d)\s*(?:sar\b|сар(?![\p{L}])|риал\p{L}*|ريال|﷼|usd\b|\$|доллар\p{L}*|руб\p{L}*|₽|usdt\b))|(?:(?:sar|\$|₽|﷼)\s*(\d[\d\s.,  ]*\d|\d))/giu;
+// риал пишут по-разному: SAR, SR, риалов, риялов, реалов, riyals — сверять нужно любую запись
+const RIYAL = String.raw`(?:саудовск\p{L}*\s+)?(?:sar\b|sr\b|сар(?!\p{L})|ри[ая]л\p{L}*|реал(?:а|ов|ы)?(?!\p{L})|ri[iy]?yals?\b|rials?\b|ريال|ر\.\s?س|﷼)`;
+const MONEY = new RegExp(String.raw`(?:(\d[\d\s.,  ]*\d|\d)\s*(?:${RIYAL}|usd\b|\$|доллар\p{L}*|руб\p{L}*|₽|usdt\b))|(?:(?:sar|\$|₽|﷼)\s*(\d[\d\s.,  ]*\d|\d))`, 'giu');
 const toNum = (s) => { const d = String(s).replace(/[\s  ]/g, '').replace(/[.,](?=\d{3}(?!\d))/g, '').replace(',', '.'); return Number(d) || 0; };
 export function pricesIn(text) {
   return [...String(text || '').matchAll(MONEY)].map((m) => toNum(m[1] || m[2])).filter((n) => n > 0);

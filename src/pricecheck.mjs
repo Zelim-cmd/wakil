@@ -137,7 +137,7 @@ function forDates(card, dates) {
 function byDay(prices) {
   const map = new Map();
   const put = (n, kind) => { if (!map.has(n)) map.set(n, new Set()); map.get(n).add(kind); };
-  const token = /(\d[\d \u00a0\u202f]*)\s*(?:sar|сар|риал)[^\s(,;.]*\s*(?:\((будн|выходн)([^)]*)\))?|(будн|выходн)\p{L}*(\s+и\s+(?:будн|выходн)\p{L}*)?|(?:доп|кроват|вид|ифтар|сухур|завтрак|ужин|пансион|питани|пакет|последн|весь)\p{L}*/giu;
+  const token = /(\d[\d \u00a0\u202f]*)\s*(?:sar|сар|ри[ая]л|реал|riyal)[^\s(,;.]*\s*(?:\((будн|выходн)([^)]*)\))?|(будн|выходн)\p{L}*(\s+и\s+(?:будн|выходн)\p{L}*)?|(?:доп|кроват|вид|ифтар|сухур|завтрак|ужин|пансион|питани|пакет|последн|весь)\p{L}*/giu;
   for (const line of String(prices || '').split('\n')) {
     let now = 'любая';
     for (const m of line.matchAll(token)) {
