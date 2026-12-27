@@ -43,7 +43,7 @@ const MOCK = async (o) => { aiCalls.push(o); const r = typeof aiReply === 'funct
 
 before(async () => {
   loadConfig();
-  patchConfig({ port: 0, webhookPort: 0, behavior: { botEnabled: true, debounceSec: 0, humanDelay: false, rollout: 'all' }, telegram: { token: 'TEST', bindCode: 'x', ownerChatId: OWNER },
+  patchConfig({ panel: { port: 0, webhookPort: 0 }, behavior: { botEnabled: true, debounceSec: 0, humanDelay: false, rollout: 'all' }, telegram: { token: 'TEST', bindCode: 'x', ownerChatId: OWNER },
     business: { ramadan: { from: '2027-02-08', lastFrom: '2027-02-28', to: '2027-03-10' }, weekend: [4, 5] } });
   db.openDb(paths.db);
   db.kvSet('care_since', { key: `all|${config().behavior.testPhones || ''}`, at: Date.now() - 2 * DAY });
