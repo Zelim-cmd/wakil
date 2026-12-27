@@ -14,7 +14,8 @@ const human = (n) => String(Math.round(n * 100) / 100).replace(/\B(?=(\d{3})+(?!
 /** «140 SAR × 4 ночи × 1 номер» → «140 × 4 × 1»: слова убираем, действия оставляем. */
 const bare = (s) => String(s)
   .replace(/\d+\s*[-–‑]?\s*(?:местн|х\s+местн|звёзд|звезд)\p{L}*/giu, '  ')
-  .replace(/(?<![\p{L}])по(?![\p{L}])/giu, ' × ')
+  // «4 ночи по 310» — умножение, а «с 20 по 26 января» и «по курсу» — нет
+  .replace(/(?<=(?:ноч|сут|номер|чел|гост)\p{L}*\s+)по(?=\s*\d)/giu, ' × ').replace(/(?<![\p{L}])по(?![\p{L}])/giu, ' ; ')
   .replace(/(?<=[\d\s)])[хx](?=\s*\d)/giu, ' × ').replace(/[*·]/g, ' × ')
   .replace(/[\p{L}$₽﷼][\p{L}\p{M}'’.-]*/gu, '  ').replace(/(?<=\d)\s*\/\s*(?!\d)/g, '  ');
 const EXPR = new RegExp(`^\\s*${NUM}(?:\\s*[×+]\\s*${NUM})+\\s*$`);
@@ -45,7 +46,7 @@ export function wrongSums(reply) {
     const t = bare(line.replace(/\bэто\b/giu, '='));
     for (const m of t.matchAll(new RegExp(`(${NUM}(?:\\s*[×+]\\s*${NUM})+)\\s*[=≈]\\s*(${NUM})`, 'g'))) {
       const c = calc(m[1]), said = toNum(m[2]);
-      if (c && !near(said, c.sum, line, c.nums)) out.push({ text: c.text, said, right: c.sum });
+      if (c && said >= 20 && !near(said, c.sum, line, c.nums)) out.push({ text: c.text, said, right: c.sum });
     }
   }
   return out;
@@ -199,6 +200,19 @@ function adds(total, cards, { nights, rooms, guests, reply, dates }) {
   return false;
 }
 
+/** Сумма в рублях или USDT (или сам курс): пересчитываем обратно в риалы и ищем в карточке. */
+function converted(v, part, known, now, rates, o) {
+  if (!/руб|₽|usdt|\$|доллар/i.test(part)) return false;
+  if (rates.some((r) => Math.abs(v - r) <= r * 0.01 || Math.abs(v - 1 / r) <= 0.01 / r)) return true;
+  const ks = [...new Set([1, o.nights, o.rooms, o.nights * o.rooms, ...[...String(o.reply).matchAll(/(\d+)\s*ноч/giu)].map((m) => Number(m[1]))].filter(Boolean))];
+  const prices = [...new Set(known.flatMap((c) => pricesIn(c)))], slack = Math.max(1, v * 0.015);
+  return rates.some((r) => {
+    if (prices.some((p) => ks.some((k) => Math.abs(p * k * r - v) <= slack))) return true;
+    for (let s = Math.ceil((v - slack) / r), n = 0; s <= (v + slack) / r && n < 60; s++, n++) if (adds(s, now, o)) return true;
+    return false;
+  });
+}
+
 /**
  * Цены рядом с названием отеля, которых нет в его карточке, и цены номера другого размера.
  * extra — откуда ещё могла взяться сумма (слова клиента и владельца, инструкция); nights, rooms, guests — из заявки; rates — как в unknownPrices.
@@ -223,7 +237,7 @@ export function hotelPrices(reply, { extra = [], nights = 0, rooms = 0, guests =
       if (!near.length || !sums.length) continue;
       const cards = near.map((h) => h.prices || ''), now = cards.map((c) => forDates(c, dates));
       const exprs = sumsIn(part), o = { nights: dates.length || nights, rooms, guests, reply, dates };
-      const bad = unknownPrices(part, [...cards, ...extra], small, rates).filter((v) => !adds(v, now, o));
+      const bad = unknownPrices(part, [...cards, ...extra], small, rates).filter((v) => !adds(v, now, o) && !converted(v, part, [...cards, ...extra], now, rates, o));
       // слагаемые в скобках — тоже цены: их не может не быть в карточке, даже если итог случайно сошёлся
       const parts = exprs.flatMap((e) => e.nums).filter((p) => p >= 80 && !sums.includes(p) && !exprs.some((e) => e.sum === p));
       bad.push(...[...new Set(parts)].filter((p) => unknownPrices(`${p} SAR`, [...cards, ...extra], small, rates).length && !adds(p, now, o)));

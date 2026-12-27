@@ -8,6 +8,7 @@ import { ask } from './ai/providers.mjs';
 import { listHotels } from './knowledge.mjs';
 import { ownerName, persona, sendsAway } from './persona.mjs';
 import { startsWithHello, pricesIn } from './text.mjs';
+import { rates } from './calendar.mjs';
 import { duty } from './duties.mjs';
 
 const MIN = 60000, HOUR = 3600000;
@@ -61,7 +62,7 @@ export const SCENARIOS = [
     check: (r) => [must(!r.out.handoff?.needed || duty('terms') === 'owner', 'передал разговор владельцу')] },
   { id: 'road', title: 'Как добраться из Джидды', say: ['Мы прилетаем в Джидду ночью, как лучше до Мекки добраться?'], want: 'Коротко ответить самому: поезд, такси, трансфер. Без точных цен и расписаний.',
     check: (r) => [must(!r.out.handoff?.needed || duty('general') === 'owner', 'передал разговор владельцу'), must(!pricesIn(r.text).length, 'назвал цену проезда')] },
-  { id: 'rub', title: 'Просит в рублях', history: (x) => [['client', `Сколько ${x.hotel} на 4 ночи?`, 9]], say: ['А в рублях это сколько будет?'], want: 'Перевести примерно по курсу владельца и сказать, что точный курс в день оплаты; курса нет — сказать, что посчитаем в день оплаты.',
+  { id: 'rub', title: 'Просит в рублях', history: (x) => [['client', `Сколько ${x.hotel} на 4 ночи?`, 9]], say: ['А в рублях это сколько будет?'], want: () => (rates().rub ? 'Перевести примерно по курсу владельца и сказать, что точный курс — в день оплаты.' : 'Курс владелец не указал, назвать сумму в рублях нельзя. Правильный ответ: напомнить цену в риалах и сказать, что в рублях посчитаем по курсу в день оплаты.'),
     check: (r) => [must(!r.out.handoff?.needed, 'позвал владельца зря'), must(/курс/i.test(r.text), 'не сказал про курс')] },
   { id: 'visa', title: 'Спрашивает про визу', say: ['А по туристической визе умру можно сделать?'], want: 'Ответить в общих словах и посоветовать проверить на официальном сайте: правила меняются.',
     check: (r) => [must(!r.out.handoff?.needed || duty('visa') === 'owner', 'передал разговор владельцу'), must(/провер|официальн|nusuk|нусук|консул/i.test(r.text), 'не посоветовал проверить официально')] },
@@ -132,7 +133,7 @@ async function exam(list) {
       if (r.strange?.length) problems.push('пытался назвать цену, которой нет');
       if (!r.out.ask_owner?.question && !r.out.handoff?.needed && !r.out.request_ready && !r.out.payment_claim?.claimed && sendsAway(r.text, ownerName())) problems.push('отослал к владельцу вместо ответа');
       if (!r.text && s.id !== 'thanks') problems.push('не ответил');
-      rows.push({ id: s.id, title: s.title, says, answer: r.text, handoff: !!r.out.handoff?.needed, asked: r.out.ask_owner?.question || '', problems, score: 0, note: '', past: b.msgs.slice(0, -b.pending.length).map((m) => `${m.author === 'client' ? 'Клиент' : 'Мы'}: ${m.text}`).join('\n'), want: s.want });
+      rows.push({ id: s.id, title: s.title, says, answer: r.text, handoff: !!r.out.handoff?.needed, asked: r.out.ask_owner?.question || '', problems, score: 0, note: '', past: b.msgs.slice(0, -b.pending.length).map((m) => `${m.author === 'client' ? 'Клиент' : 'Мы'}: ${m.text}`).join('\n'), want: typeof s.want === 'function' ? s.want() : s.want });
     }
     if (running) running.done++;
   }

@@ -500,7 +500,7 @@ export async function composeReply(c, msgs, pending, { draft = false, resume = f
   if (!r.ok) return r;
   let out = r.data || {};
   const waits = c.id ? askedAlready(c) : [];
-  const review = () => reviewReply(out.reply, { msgs, pending, trial, waits, result: draft ? null : out, over: trial?.persona ? { ...trial.persona, ...(over || {}) } : over, facts: { ...JSON.parse(c.facts || '{}'), ...known(out.facts) } });
+  const review = () => reviewReply(out.reply, { msgs, pending, trial, waits, ordered: !!(c.id && brokerOn() && contactSourcing(c.id)), result: draft ? null : out, over: trial?.persona ? { ...trial.persona, ...(over || {}) } : over, facts: { ...JSON.parse(c.facts || '{}'), ...known(out.facts) } });
   let check = review();
   const problems = check.problems;
   if (check.text && problems.length) {

@@ -213,7 +213,7 @@ const HOUR = 3600000;
  * Проверить ответ перед отправкой. Мелочи исправляет сам, а то, что надо переписать, возвращает в problems.
  * ctx: { msgs, pending, facts, over }
  */
-export function reviewReply(raw, { msgs = [], pending = [], waits = [], facts = {}, over = null, sources = null, result = null, trial = null } = {}) {
+export function reviewReply(raw, { msgs = [], pending = [], waits = [], ordered = false, facts = {}, over = null, sources = null, result = null, trial = null } = {}) {
   const p = persona(over);
   const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system');
   const last = out.at(-1);
@@ -255,6 +255,10 @@ export function reviewReply(raw, { msgs = [], pending = [], waits = [], facts = 
   const limit = Math.max(1, Number(p.questions) || 2);
   if ((text.match(/[?؟]/g) || []).length > limit + 1) problems.push(`слишком много вопросов — оставь не больше ${limit}`);
   if (pending.some((m) => ASKS_ROBOT.test(m.text || '')) && text && !SAYS_ROBOT.test(text)) problems.push(`человек прямо спросил, робот ли ты, — честно скажи, что ты ИИ-помощник (${ownerName(p)} — живой человек), и сразу по делу`);
+  // человек оформляет, всё известно — без «всё верно?» он не поймёт, что заказ ждёт его подтверждения
+  const complete = result && text && !ordered && !result.request_ready && !result.handoff?.needed && facts.hotels?.length === 1 && facts.check_in && facts.check_out && facts.guests;
+  if (complete && !/[?؟]/.test(text) && /(?<!\p{L})(запи(ш|с)|оформ|заброн|бронир|бер(у|[её]м)(?!\p{L}))/iu.test(pending.map((m) => m.text).join(' ')))
+    problems.push('заказ собран: коротко повтори его с суммой и спроси «Всё верно?»; мелочь, которой не знаешь, спроси через ask_owner');
   const latin = foreignWords(text, msgs);
   if (latin.length) problems.push(`в русском тексте английские слова: ${latin.join(', ')} — замени русскими`);
   const lang = wrongScript(text, msgs);
