@@ -125,7 +125,7 @@ test('заявка собрана → владельцу черновик зап
   client('79280000002', 'Ну что там?');
   await sleep(300);
   assert.equal(db.get('SELECT COUNT(*) n FROM sourcings').n, 1);
-  // владелец нажал «Отправить поставщикам»
+  // владелец нажал «Отправить в группу»
   const m = sent.length;
   const r = await broker.sendSourcing(s.id);
   assert.ok(r.ok);

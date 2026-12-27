@@ -112,15 +112,21 @@ export function numbersIn(text) {
 /**
  * Цены из ответа, которых нет ни в карточках, ни в переписке. Посчитанный итог — не выдумка, если он сходится:
  * известная цена × число ночей или номеров (mult — из заявки; или числа из самого ответа), сумма таких частей.
+ * rates — курсы «сколько валюты в одном риале»: пересчёт известной суммы (±1,5%) тоже не выдумка.
  */
-export function unknownPrices(reply, sources, mult = []) {
+export function unknownPrices(reply, sources, mult = [], rates = []) {
   const known = new Set();
   for (const s of sources) for (const n of numbersIn(s)) known.add(n);
   const inReply = numbersIn(reply);
   const small = [...new Set([...mult, ...inReply].map(Number).filter((k) => Number.isInteger(k) && k >= 2 && k <= 62))];
   const ks = [...new Set([1, ...small, ...small.flatMap((x) => small.map((y) => x * y)).filter((k) => k <= 300)])];
   const single = (v) => ks.some((k) => v % k === 0 && known.has(v / k) && (k === 1 || v / k >= 20));
-  const parts = [...inReply].filter((n) => n >= 20 && single(n));
-  const ok = (v) => single(v) || parts.some((a) => a !== v && ks.some((i) => parts.some((b) => ks.some((j) => a * i + b * j === v))));
-  return [...new Set(pricesIn(reply))].filter((v) => !ok(v));
+  const good = new Set([...inReply].filter((n) => n >= 20 && single(n)));
+  const pair = (v) => { const g = [...good]; return g.some((a) => a !== v && ks.some((i) => a * i < v && g.some((b) => (v - a * i) % b === 0 && ks.includes((v - a * i) / b)))); };
+  // подытоги, которые бот назвал в этом же ответе, складываются дальше: 3 ночи + 2 ночи → итог → плюс питание
+  for (let i = 0, grown = true; i < 4 && grown; i++) {
+    grown = false;
+    for (const v of inReply) if (v >= 20 && !good.has(v) && (pair(v) || rates.some((r) => [...good].some((a) => Math.abs(a * r - v) <= Math.max(1, v * 0.015))))) { good.add(v); grown = true; }
+  }
+  return [...new Set(pricesIn(reply))].filter((v) => !good.has(v) && !single(v));
 }

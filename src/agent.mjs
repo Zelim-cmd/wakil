@@ -1,7 +1,7 @@
 // Бот-консультант: входящее сообщение → подождать, пока клиент допишет → ИИ → ответ + разбор для аналитики.
 import { config, log } from './config.mjs';
 import { get, all, update, insert, addEvent, kvGet, kvSet } from './db.mjs';
-import { ask } from './ai/providers.mjs';
+import { ask, patient } from './ai/providers.mjs';
 import { transcribeAny } from './voice.mjs';
 import * as hub from './channels/hub.mjs';
 import { knowledgeText, hotelsText } from './knowledge.mjs';
@@ -14,10 +14,14 @@ import {
   upsertContact, getContact, addMessage, recentMessages, setStage, applyFacts, contactLabel, unanswered, startNewTrip,
   STAGES, STAGE_LABEL, CHANNEL_LABEL,
 } from './store.mjs';
-import { newBot, isTester, newSchema, buildSystemNew, reviewReply, safeText, ownerName, persona, replyAfterMs, betweenMs } from './persona.mjs';
+import { newBot, isTester, newSchema, buildSystemNew, reviewReply, safeText, ownerName, persona, replyAfterMs, betweenMs, ownerAnswers } from './persona.mjs';
 import { splitReply, looksGarbled, norm, same, startsWithHello, owedHello } from './text.mjs';
 import { readClientFile, sendHotelMedia } from './media.mjs';
 import { proposeClientDraft, expireClientDrafts } from './care.mjs';
+import { askOwner, alertOwner, askRequisites, askedAlready, closeQuestions } from './asks.mjs';
+import { duty, groupFrom, TOPICS } from './duties.mjs';
+import { nightsLine, datesIn } from './calendar.mjs';
+import { testTrial } from './behavior.mjs';
 
 // ---------- схема ответа ИИ ----------
 const S = (description) => ({ type: 'string', description });
@@ -232,11 +236,15 @@ function lineNew(m, who) {
   return `[${fmtTime(m.at)}] ${by}: ${m.quoted ? `(в ответ на: «${redact(m.quoted).slice(0, 160)}») ` : ''}${media}${redact(m.text)}`.trim();
 }
 /** Запрос к новому боту. draft — черновик за владельца; followup — мягкое напоминание замолчавшему клиенту. */
-export function buildPromptNew(contact, msgs, { pending = [], draft = false, followup = false } = {}) {
+export function buildPromptNew(contact, msgs, { pending = [], draft = false, followup = false, resume = false } = {}) {
   const who = ownerName();
   const facts = JSON.parse(contact.facts || '{}');
   const lines = [`КАНАЛ: ${CHANNEL_LABEL[contact.channel] || contact.channel}. КЛИЕНТ: ${contact.name || 'имя неизвестно'}; первый раз написал ${fmtTime(contact.created_at)}; сейчас: ${STAGE_LABEL[contact.stage] || contact.stage}.`];
   if (Object.keys(facts).length) lines.push(`ЧТО УЖЕ ИЗВЕСТНО О ПОЕЗДКЕ: ${JSON.stringify(facts)}`);
+  // даты только что назвали — они ещё не в заявке, считаем ночи прямо из слов
+  const said = datesIn(pending.map((m) => m.text || '').join(' '));
+  const nights = said ? nightsLine(said.from, said.to) : nightsLine(facts.check_in, facts.check_out);
+  if (nights) lines.push(`НОЧИ (посчитано точно, если даты те же): ${nights}.`);
   if (contact.memory) lines.push(`ПАМЯТЬ О ЧЕЛОВЕКЕ: ${contact.memory}`);
   if (contact.notes) lines.push(`ЗАМЕТКИ ВЛАДЕЛЬЦА О КЛИЕНТЕ (не пересказывай): ${redact(contact.notes)}`);
   const src = brokerOn() && contact.id ? contactSourcing(contact.id) : null;
@@ -246,12 +254,17 @@ export function buildPromptNew(contact, msgs, { pending = [], draft = false, fol
   }
   const booked = contact.id ? all("SELECT hotel, check_in, check_out FROM bookings WHERE contact_id = ? AND status != 'cancelled' ORDER BY id DESC LIMIT 3", contact.id) : [];
   if (booked.length) lines.push(`УЖЕ БРОНИРОВАЛ У НАС: ${booked.map((x) => `${x.hotel || 'отель'} ${x.check_in || ''}`.trim()).join('; ')}. Это знакомый человек — не начинай с нуля.`);
+  const waits = contact.id ? askedAlready(contact) : [];
+  if (waits.length) lines.push(`ЖДЁМ ОТВЕТА ВЛАДЕЛЬЦА (уже спросили, второй раз не спрашивай; о другом, например о скидке, когда спрошена цена, — спрашивай отдельно): ${waits.map((q) => `[${TOPICS[q.topic]?.label || 'вопрос'}] ${q.text}`).join(' | ')}`);
+  const given = ownerAnswers(contact.id);
+  if (given.length) lines.push(`${who.toUpperCase()} УЖЕ РЕШИЛ ПО ЭТОМУ КЛИЕНТУ (важнее карточек, считай от этого): ${given.map((q) => `${q.text} → ${q.answer}`).join(' | ')}`);
   if (!hub.canSendFiles(contact.channel)) lines.push('В этом канале файлы и фото отправить нельзя: send_documents = [], send_hotel_media = [].');
   const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system').at(-1);
   if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${owedHello(pending, msgs) ? '. Сейчас человек поздоровался — сначала ответь на приветствие' : out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}.`);
   lines.push('', 'ПЕРЕПИСКА:', ...msgs.map((m) => lineNew(m, who)), '');
   if (followup) lines.push(`Клиент получил ответ и молчит ${ago(Date.now() - (contact.last_in_at || Date.now()))}. Напиши за ${who} одно короткое мягкое сообщение от первого лица: о чём говорили и чем помочь дальше. Без давления, спешки, скидок и новых цен. Напоминать неуместно (отказался, уже купил, ждёт ответа от нас) — reply = "".`);
   else if (pending.length) lines.push(`ОТВЕТЬ НА ЭТО (всё вместе, одним ответом):\n${pending.map((m) => lineNew(m, who)).join('\n')}`);
+  if (resume) lines.push('', `Этот разговор вёл ${who} лично, но сейчас занят и не отвечает. Продолжи сам: ответь на то, что спросил человек. Держись того, что ${who} уже сказал в переписке: не спорь с его ценами, условиями и обещаниями и не начинай разговор заново. То, что он обещал решить сам и ещё не решил, спроси через ask_owner.`);
   if (draft) lines.push('', `Этот чат ${who} ведёт лично и пока не ответил. Подготовь ответ ЗА него, от первого лица («проверю», «отвечу») — он прочитает и сам решит, отправлять ли. Продолжай то, о чём он договорился в переписке. То, что решить может только он (цена, наличие, скидка), не решай: напиши, что проверяешь. Если отвечать не нужно — reply = "".`);
   return lines.join('\n');
 }
@@ -325,8 +338,9 @@ export async function handleInbound(msg) {
     if (msg.media?.kind === 'audio' && msg.media.path) { const t = await transcribeAny(msg.media.path, msg.media.mime); ownerText = t.ok ? t.text : ''; }
     if (!ownerText) return;
     const r = await ownerChat(ownerText, { via: 'whatsapp', images: msg.media?.kind === 'image' && msg.media.path ? [{ path: msg.media.path, mime: 'image/jpeg' }] : [] });
-    const sent = await hub.send(msg.channel, msg.chatId, r.reply);
-    rememberEcho(msg.channel, msg.chatId, r.reply, sent.extIds);
+    const say = `${r.reply}${r.proposal || r.batch ? '\n\nПрименить изменение можно в панели: «Поведение бота» и «Отели и знания».' : ''}`;
+    const sent = await hub.send(msg.channel, msg.chatId, say);
+    rememberEcho(msg.channel, msg.chatId, say, sent.extIds);
     return;
   }
   let c = upsertContact(msg);
@@ -352,7 +366,7 @@ export async function handleInbound(msg) {
   const fresh = Date.now() - at < (cfg.behavior.answerOldHours || 12) * 3600000;
   if (!fresh) return;
   // не разобрали голосовое — сразу пересылаем владельцу: пусть послушает сам
-  if (unclear && newBot(c) && c.channel !== 'test' && !c.kind.endsWith('?')) {
+  if (unclear && newBot(c) && c.channel !== 'test' && !c.kind.endsWith('?') && duty('voice') !== 'self') {
     notifyOwner('voice', `🎤 Не разобрал голосовое, послушайте сами.\nКлиент: ${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}${c.phone ? ', +' + c.phone : ''})${fileText ? `\nПримерно, могу ошибаться: «${fileText.slice(0, 300)}»` : ''}`, c.id, { audio: msg.media?.path || '' });
   }
   schedule(c.id);
@@ -373,11 +387,12 @@ export function schedule(contactId, delayMs) {
   timers.set(contactId, setTimeout(() => { timers.delete(contactId); think(contactId).catch((e) => log('Ошибка бота:', e)); }, d));
 }
 
-/** Владелец ответил сам — бот замолкает в этом чате на время. */
+/** Владелец ответил сам — чат ведёт он. Замолчит на care.draftAfterMin минут, а клиент ждёт — бот ответит сам (care.mjs). */
 export function ownerTookOver(contactId, why = '') {
   const hours = Number(config().behavior.ownerPauseHours ?? 12);
   update('contacts', contactId, { paused_until: Date.now() + hours * 3600000, attention: 0, attention_reason: '', promised_at: 0, reminded_at: 0 });
   expireClientDrafts(contactId, 'вы ответили сами');
+  closeQuestions(contactId);
   addEvent('owner_reply', contactId, { why });
   clearTimeout(timers.get(contactId));
   timers.delete(contactId);
@@ -408,16 +423,18 @@ export function draftAllowed(c) {
 export const isBusy = (id) => timers.has(id) || busy.has(id);
 
 /** Подумать и ответить клиенту (или только разобрать переписку для аналитики). */
-export async function think(contactId, { analyzeOnly = false, draft = false } = {}) {
+export async function think(contactId, { analyzeOnly = false, draft = false, resume = false } = {}) {
   if (busy.has(contactId)) { again.add(contactId); return; }
   let c = getContact(contactId);
   if (!c) return;
+  // владелец замолчал, а клиент ждёт: снимаем паузу и отвечаем сами, помня, что владелец уже сказал
+  if (resume && !analyzeOnly) { update('contacts', c.id, { paused_until: 0 }); c = getContact(contactId); addEvent('bot_resumed', c.id, {}); }
   const active = botActiveFor(c);
   // «Черновик мне» — готовим сразу; чат ведёт владелец — черновик попросит care.mjs, если он долго не отвечает
   if (!active && !analyzeOnly && c.mode === 'draft') draft = true;
   if (!active && !analyzeOnly && !(draft && draftAllowed(c))) { if (!QUIET.has(c.kind)) scheduleAnalyze(contactId); return; }
   if (active) draft = false;
-  if (!analyzeOnly && newBot(c)) return thinkNew(c, { draft });
+  if (!analyzeOnly && newBot(c)) return thinkNew(c, { draft, resume });
   const msgs = recentMessages(contactId, 40);
   const lastMsgId = msgs.reduce((a, m) => Math.max(a, m.id), 0);
   if (analyzeOnly) {
@@ -475,33 +492,41 @@ const known = (f) => Object.fromEntries(Object.entries(f || {}).filter(([, v]) =
  * Составить ответ новым ботом и проверить его (persona.reviewReply): есть что исправить — одна просьба к ИИ;
  * выдуманная цена осталась — вместо неё безопасный текст и вызов владельца. Ничего не отправляет и в базу не пишет.
  */
-export async function composeReply(c, msgs, pending, { draft = false, purpose = 'reply', over = null } = {}) {
+export async function composeReply(c, msgs, pending, { draft = false, resume = false, purpose = 'reply', over = null, trial = null } = {}) {
   const images = pending.filter((m) => m.media_kind === 'image' && m.media_path).slice(-3).map((m) => ({ path: m.media_path, mime: 'image/jpeg' }));
-  const system = buildSystemNew({ now: todayLine(), broker: brokerOn(), over });
-  const prompt = buildPromptNew(c, msgs, { pending, draft });
+  const system = buildSystemNew({ now: todayLine(), broker: brokerOn(), over, trial });
+  const prompt = buildPromptNew(c, msgs, { pending, draft, resume });
   let r = await ask({ purpose, system, prompt, schema: NEW_SCHEMA, images });
   if (!r.ok) return r;
   let out = r.data || {};
-  const review = () => reviewReply(out.reply, { msgs, pending, over, facts: { ...JSON.parse(c.facts || '{}'), ...known(out.facts) } });
+  const waits = c.id ? askedAlready(c) : [];
+  const review = () => reviewReply(out.reply, { msgs, pending, trial, waits, result: draft ? null : out, over: trial?.persona ? { ...trial.persona, ...(over || {}) } : over, facts: { ...JSON.parse(c.facts || '{}'), ...known(out.facts) } });
   let check = review();
   const problems = check.problems;
   if (check.text && problems.length) {
     log('Ответ клиенту', c.id || '(проба)', 'переписываю:', problems.join('; '));
-    r = await ask({ purpose, system, schema: NEW_SCHEMA, images, prompt: `${prompt}\n\nТВОЙ ЧЕРНОВИК ОТВЕТА:\n${check.text}\n\nИСПРАВЬ В НЁМ: ${problems.join('; ')}. Остальное сохрани. Верни весь JSON заново.` });
-    if (r.ok && r.data) { out = r.data; check = review(); }
+    // ошибку в цене даём исправить дважды: неверную сумму клиенту отправлять нельзя, а отмолчаться — жалко
+    for (let i = 0; i < 2 && check.text && (i ? check.strange.length || check.room.length : check.problems.length); i++) {
+      if (i) log('Ответ клиенту', c.id || '(проба)', 'цены всё ещё не сходятся:', check.problems.join('; '));
+      r = await ask({ purpose, system, schema: NEW_SCHEMA, images, prompt: `${prompt}\n\nТВОЙ ЧЕРНОВИК ОТВЕТА:\n${check.text}\n\nИСПРАВЬ В НЁМ: ${check.problems.join('; ')}. Остальное сохрани. Верни весь JSON заново.` });
+      if (r.ok && r.data) { out = r.data; check = review(); } else break;
+    }
     if (check.strange.length) {
       check.text = safeText(out.language || c.lang);
-      out.handoff = { needed: true, reason: 'Клиент спрашивает цену, которой нет в карточках', urgency: 'normal' };
+      out.ask_owner = { question: `Какая цена? Клиент спрашивает: «${pending.map((m) => m.text).filter(Boolean).join(' ').slice(0, 300)}»`, topic: 'price' };
+    } else if (!draft && !out.ask_owner?.question && !out.handoff?.needed && check.problems.some((x) => /^ты (отсылаешь|пообещал)/.test(x))) {
+      // пообещал ответ владельца — значит, владелец должен об этом узнать
+      out.ask_owner = { question: `Клиент спрашивает: «${pending.map((m) => m.text).filter(Boolean).join(' ').slice(0, 300)}»`, topic: 'unknown' };
     }
   }
   return { ok: true, out, text: check.text, problems, strange: check.strange };
 }
 
 /**
- * Новый бот: ответ → проверка (persona.reviewReply) → при ошибках одна просьба исправить → отправка в живом темпе
+ * Новый бот: ответ → проверка (persona.reviewReply) → при ошибках просьба исправить (о цене — до двух) → отправка в живом темпе
  * или черновик владельцу (draft).
  */
-async function thinkNew(c, { draft = false } = {}) {
+async function thinkNew(c, { draft = false, resume = false } = {}) {
   const id = c.id;
   const msgs = recentMessages(id, 40);
   const pending = unanswered(msgs);
@@ -509,7 +534,8 @@ async function thinkNew(c, { draft = false } = {}) {
   const lastInId = Math.max(...pending.map((m) => m.id));
   busy.add(id);
   try {
-    const r = await composeReply(c, msgs, pending, { draft });
+    // «слишком много запросов сразу» проходит за минуту: ждём и пробуем снова, а не отсылаем человека к владельцу
+    const r = await patient(() => composeReply(c, msgs, pending, { draft, resume, trial: c.channel === 'test' ? testTrial() : null }));
     c = getContact(id);
     if (!c) return;
     if (!r.ok) { if (!draft) await onAiFailure(c, r); return; }
@@ -524,9 +550,16 @@ async function thinkNew(c, { draft = false } = {}) {
     // заявка уйдёт владельцу отдельной карточкой (startSourcing) — второе уведомление о том же не нужно
     const f0 = facts();
     if (out.request_ready && brokerOn() && out.handoff.urgency !== 'high' && f0.check_in && f0.check_out && ['makkah', 'madinah'].includes(f0.city)) out.handoff.quiet = true;
+    // срочно или группа, а решать по теме владельцу — передаём разговор
+    const urgent = !!out.urgent, group = Number(f0.guests) >= groupFrom();
+    if (!out.handoff?.needed && ((urgent && duty('urgent') === 'owner') || (group && duty('group') === 'owner'))) out.handoff = { needed: true, reason: urgent ? 'Срочно: заезд сегодня или завтра' : `Группа: ${f0.guests} человек`, urgency: 'high' };
     // черновик владельцу сам по себе уведомление; но если писать нечего, а владелец нужен — зовём
     applyAnalysis(c, draft && text ? { ...out, handoff: { needed: false } } : out, pending);
     if (out.counterpart === 'supplier' && await suspectSupplier(getContact(id), out)) return;
+    if (!draft && !out.handoff?.needed && out.counterpart !== 'supplier') {
+      if (urgent) await alertOwner(getContact(id), 'urgent', 'Срочно: заезд сегодня или завтра');
+      else if (group) await alertOwner(getContact(id), 'group', `Группа: ${f0.guests} человек`);
+    }
     c = getContact(id);
     if (draft) {
       update('contacts', id, { handled_id: lastInId });
@@ -542,6 +575,8 @@ async function thinkNew(c, { draft = false } = {}) {
       if (!s.ok) return; // не ушло (WhatsApp отключён) — care.mjs попробует снова
     }
     update('contacts', id, { handled_id: lastInId });
+    if (out.ask_owner?.question) await askOwner(getContact(id), out.ask_owner);
+    if (out.wants_requisites) await askRequisites(getContact(id));
     await sendDocuments(c, out.send_documents);
     await sendHotelMedia(c, out.send_hotel_media, (cc, t, file) => deliver(cc, t, { file }));
     if (brokerOn() && out.request_ready) await startSourcing(getContact(id), facts(), out.supplier_request || {}).catch((e) => log('Заявка поставщикам:', e));
@@ -549,6 +584,13 @@ async function thinkNew(c, { draft = false } = {}) {
     busy.delete(id);
     if (again.delete(id)) schedule(id, 1500);
   }
+}
+
+/** Занять чат, пока бот передаёт ответ владельца: чтобы два ответа не ушли одновременно. → функция «освободить». */
+export async function holdChat(id, waitMs = 90000) {
+  for (const end = Date.now() + waitMs; busy.has(id) && Date.now() < end;) await pause(100);
+  busy.add(id);
+  return () => { busy.delete(id); if (again.delete(id)) schedule(id, 1500); };
 }
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -705,7 +747,10 @@ export async function setCounterpart(contactId, kind) {
 }
 
 async function onAiFailure(c, r) {
-  if (c.channel === 'test') { await sendBot(c, `⚠️ ИИ не ответил: ${r.message}`); return; }
+  if (c.channel === 'test') {
+    addMessage({ contactId: c.id, dir: 'out', author: 'system', text: r.brief ? '⚠️ ИИ просит подождать: слишком много запросов сразу. Напишите ещё раз через пару минут.' : `⚠️ ИИ не ответил: ${String(r.message).slice(0, 200)}`, at: Date.now() });
+    return;
+  }
   addEvent(r.code === 'limit' ? 'ai_limit' : 'ai_error', c.id, { code: r.code, message: String(r.message).slice(0, 300) });
   const cfg = config();
   // один вежливый ответ раз в 6 часов, чтобы клиент не остался без ответа, и сразу — владельцу

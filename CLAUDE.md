@@ -21,4 +21,4 @@
 - `npm test` — проверки с подменённым ИИ (без подписки и без WhatsApp).
 - Новая библиотека в `dependencies` или `optionalDependencies` — лаунчеры доставят её сами (`tools/check-deps.mjs`). Пакетам со скриптами установки нужна запись в `allowScripts` (`npm approve-scripts <пакет>`), иначе будущий npm их не запустит.
 - Проверки Студии монтируют настоящим ffmpeg в уменьшенном размере (`setRenderScale`); без ffmpeg эти проверки пропускаются.
-- Живая проверка: `WAKIL_DATA=/tmp/wakil-try node src/main.mjs`, затем страница «Проверить бота» в панели.
+- Живая проверка: `WAKIL_DATA=/tmp/wakil-try node src/main.mjs`, затем страница «Поведение бота» в панели (пробный чат).

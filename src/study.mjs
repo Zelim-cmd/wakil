@@ -6,7 +6,7 @@
 //  Что получается:
 //   • профиль стиля — инструкция «пиши так»: приветствия, обращение, длина, эмодзи, типичные фразы…;
 //   • образцы — настоящие ответы владельца в разных ситуациях (бот видит их в каждом ответе);
-//   • факты — повторяющиеся условия работы; их владелец одобряет в «Обучении» (могли устареть).
+//   • факты — повторяющиеся условия работы; их владелец одобряет в «Поведение бота» → «Правила» (могли устареть).
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { config, log } from './config.mjs';
@@ -391,7 +391,7 @@ export async function runStudy({ mode = 'full' } = {}) {
     const report = String(d.report || '').trim();
     kvSet('last_study', { at: Date.now(), report, chats: relevant.size || blocks.length, messages: ownerMsgs, facts, mode });
     addEvent('study', null, { chats: relevant.size || blocks.length, messages: ownerMsgs, facts, mode });
-    notifyOwner('study', `📚 ${mode === 'update' ? 'Доизучил ваши новые ответы' : 'Изучил вашу переписку'}: чатов ${relevant.size || blocks.length}, ваших ответов ${ownerMsgs}.\n${report}${facts ? `\nПредлагаю запомнить фактов: ${facts} — одобрите в «Обучении».` : ''}\nПроверьте, похоже ли я пишу: «Проверить бота» в панели.`);
+    notifyOwner('study', `📚 ${mode === 'update' ? 'Доизучил ваши новые ответы' : 'Изучил вашу переписку'}: чатов ${relevant.size || blocks.length}, ваших ответов ${ownerMsgs}.\n${report}${facts ? `\nПредлагаю запомнить фактов: ${facts} — одобрите: «Поведение бота» → «Правила».` : ''}\nПроверьте, похоже ли я пишу: «Проверить бота» в панели.`);
     return { ok: true, report, chats: relevant.size || blocks.length, messages: ownerMsgs, facts };
   } catch (e) {
     log('Изучение переписки:', e.message);

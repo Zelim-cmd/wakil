@@ -13,6 +13,7 @@ const db = await import('../src/db.mjs');
 const { setMockAi } = await import('../src/ai/providers.mjs');
 const { ensureKnowledge, listKnowledge, findHotel, saveHotel } = await import('../src/knowledge.mjs');
 const docs = await import('../src/documents.mjs');
+const prices = await import('../src/prices.mjs');
 
 let aiCalls = [];
 let aiAnswer = null;
@@ -142,6 +143,10 @@ test('документ Word → отели в карточки, остально
   assert.equal(d.status, 'done', d.error);
   assert.match(aiCalls[0].prompt, /Swissôtel Makkah \| 1450 SAR/, 'ИИ получил текст документа');
   assert.match(aiCalls[0].system, /Swissotel Makkah — Мекка/, 'ИИ знает уже известные отели');
+  assert.equal(findHotel('Pullman Zamzam Makkah'), null, 'до «Верно» карточки не меняются');
+  assert.ok(!findHotel('Swissotel Makkah').prices);
+  assert.equal(prices.pendingUpdates(d.result.batch).length, 2);
+  assert.equal(prices.applyBatch(d.result.batch).done.length, 2);
   const sw = findHotel('Swissotel Makkah');
   assert.equal(sw.prices_until, '2027-03-31');
   assert.equal(sw.stars, 5, 'null не стирает известное');
@@ -154,7 +159,7 @@ test('документ Word → отели в карточки, остально
   assert.deepEqual(d.result.hotelsAdded, ['Pullman Zamzam Makkah']);
   assert.deepEqual(d.result.hotelsUpdated, ['Swissotel Makkah']);
   const txt = docs.resultText(d);
-  assert.match(txt, /Добавил отели: Pullman Zamzam Makkah/);
+  assert.match(txt, /Новые отели: Pullman Zamzam Makkah/);
   assert.match(txt, /❓ Цены за номер или за человека\?/);
   const hist = db.kvGet('teach_history', []);
   assert.match(hist.at(-1).text, /Цены за номер или за человека/, 'итог — в истории чата-учителя: ответ владельца бот поймёт');

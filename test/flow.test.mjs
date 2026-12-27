@@ -150,7 +150,13 @@ test('владелец пишет боту со своего номера → э
   const n = sent.length;
   hub.inbound({ channel: 'waqr', chatId: '79990001122@s.whatsapp.net', phone: '79990001122', text: 'Запомни: в Рамадан минимум 5 ночей', extId: 'o1', at: Date.now() });
   await until(() => sent.length > n);
-  assert.equal(sent.at(-1).text, 'Запомнил');
+  assert.match(sent.at(-1).text, /^Запомнил/);
+  assert.match(sent.at(-1).text, /Поведение бота/, 'подсказка, где нажать «Применить»');
+  const { listProposals, applyProposal, proposalReady } = await import('../src/behavior.mjs');
+  const pr = listProposals()[0];
+  await proposalReady(pr.id);
+  assert.equal(db.get("SELECT id FROM lessons WHERE text = 'В Рамадан минимум 5 ночей'"), undefined, 'до «Применить» правила нет');
+  assert.ok(applyProposal(pr.id).ok);
   assert.ok(db.get("SELECT id FROM lessons WHERE text = 'В Рамадан минимум 5 ночей' AND status = 'active'"));
   assert.equal(db.get("SELECT COUNT(*) n FROM contacts WHERE chat_id = '79990001122@s.whatsapp.net'").n, 0, 'владелец не стал «клиентом»');
 });

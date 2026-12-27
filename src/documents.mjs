@@ -1,6 +1,6 @@
 // Документы для обучения: прайсы, условия бронирования и оплаты, описания отелей, инструкции.
 // Файл → текст (PDF, Word, Excel, текст; фото — картинкой; PDF для Claude — целиком, так он видит и сканы, и таблицы)
-// → ИИ разбирает: цены — в карточки отелей, остальное — в файл знаний «Документ — …» (его видно и можно править
+// → ИИ разбирает: цены — в карточки отелей (после «Верно» владельца, src/prices.mjs), остальное — в файл знаний «Документ — …» (его видно и можно править
 // на странице «Отели и знания»). Оригинал хранится в data/documents, чтобы можно было перечитать.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,11 +8,14 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { config, paths, log } from './config.mjs';
 import { get, all, run, insert, update, addEvent, kvGet, kvSet } from './db.mjs';
-import { ask, canReadPdf } from './ai/providers.mjs';
-import { listHotels, mergeHotels, listKnowledge, saveKnowledge, deleteKnowledge, HOTEL_ITEM_SCHEMA, CITY_LABEL } from './knowledge.mjs';
+import { ask, patient, canReadPdf } from './ai/providers.mjs';
+import { listHotels, listKnowledge, saveKnowledge, deleteKnowledge, hotelKey, HOTEL_ITEM_SCHEMA, CITY_LABEL } from './knowledge.mjs';
 import { readZip, parseWhatsAppTxt } from './study.mjs';
 import { findBin, execBin } from './sysbin.mjs';
+import { notifyOwner } from './notify.mjs';
 import { toJpeg } from './studio/ffmpeg.mjs';
+import { proposeHotels } from './prices.mjs';
+import { pdfPictures, writePng } from './pdfimages.mjs';
 
 export const DOC_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.txt,.md,.csv,.tsv,.html,.htm,.rtf,.doc,.odt,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif';
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json']);
@@ -397,6 +400,64 @@ const row = (id) => {
 };
 const running = new Map(); // id → обещание разбора
 
+// ---------- картинки внутри PDF ----------
+const TABLES_SCHEMA = { type: 'object', properties: { hotels: { type: 'array', items: HOTEL_ITEM_SCHEMA } }, required: ['hotels'] };
+/** Таблицы цен, вставленные в PDF картинкой: читаем отдельно, со страницей для названия отеля. → { hotels, pages, failed } */
+async function readTables(pics, d) {
+  const out = { hotels: [], pages: [...new Set(pics.tables.map((t) => t.page))], failed: [] };
+  const groups = [];
+  for (const t of pics.tables) {   // страницу не рвём; за раз — до четырёх картинок
+    const last = groups.at(-1);
+    if (last && (last.length < 4 || last.at(-1).page === t.page)) last.push(t); else groups.push([t]);
+  }
+  const names = listHotels().map((h) => h.name).join('; ');
+  for (let i = 0; i < groups.length; i += 2) {
+    await Promise.all(groups.slice(i, i + 2).map(async (g) => {
+      const files = g.map((t) => writePng(paths.aiWork, t.buf));
+      const pages = [...new Set(g.map((t) => t.page))];
+      try {
+        const r = await patient(() => ask({
+          purpose: 'document', smart: true, schema: TABLES_SCHEMA, timeoutMs: 400000, images: files.map((f) => ({ path: f, mime: 'image/png' })),
+          system: `На картинках — таблицы цен из прайса отелей Мекки и Медины. Перепиши каждую таблицу в hotels: название отеля возьми из текста той же страницы, prices — все строки таблицы понятным текстом, по строке на вариант: даты, тип номера, будни и выходные, цена с валютой, питание, доплаты. Числа и даты — точно как на картинке. prices_until — последний день в таблице (ГГГГ-ММ-ДД). Чего нет — null. На картинке не таблица цен (фото, карта, реклама) — пропусти её. Цены, которые уже есть в тексте страницы, не повторяй. Не видно отеля — пропусти.${d.note ? `\nВладелец написал к документу: «${d.note}».` : ''}\nОтели, которые уже есть (пиши название отсюда, если это тот же отель): ${names || '(нет)'}`,
+          prompt: `Документ «${d.name}». Картинки по порядку: ${g.map((t, k) => `${k + 1} — страница ${t.page}`).join(', ')}.\n\n${pages.map((p) => `--- текст страницы ${p} ---\n${String(pics.texts[p - 1] || '').slice(0, 2500)}`).join('\n\n')}`,
+        }));
+        if (!r.ok) out.failed.push(...pages); else out.hotels.push(...(r.data?.hotels || []));
+      } finally { for (const f of files) fs.rm(f, { force: true }, () => {}); }
+    }));
+  }
+  out.failed = [...new Set(out.failed)].sort((a, b) => a - b);
+  return out;
+}
+/** Фото отелей из PDF — в карточки на проверку: клиентам уйдут только после «Верно» владельца. → сколько добавлено */
+async function takePhotos(pics) {
+  const { addHotelMedia, MAX_PER_HOTEL } = await import('./media.mjs');
+  let n = 0;
+  for (const ph of pics.photos) {
+    const h = hotelOnPage(pics.texts[ph.page - 1]);
+    if (!h || ph.width < 380 || all('SELECT id FROM hotel_media WHERE hotel_id = ? AND ok >= 0', h.id).length >= MAX_PER_HOTEL) continue;
+    const src = writePng(paths.aiWork, ph.buf), jpg = src.replace(/\.png$/, '.jpg');
+    let file = src;
+    try { await toJpeg(src, jpg, 1600); file = jpg; } catch {}
+    try { if (!addHotelMedia(h.id, fs.readFileSync(file), { ext: path.extname(file), ok: 0 }).duplicate) n++; } catch (e) { log('Фото из PDF:', e.message); }
+    fs.rmSync(src, { force: true }); fs.rmSync(jpg, { force: true });
+  }
+  return n;
+}
+/** Отель, которому посвящена страница: самое длинное название из карточек, которое на ней есть. */
+export function hotelOnPage(text) {
+  const t = ` ${hotelKey(text)} `;
+  return listHotels().filter((h) => hotelKey(h.name).length >= 4 && t.includes(` ${hotelKey(h.name)} `)).sort((a, b) => hotelKey(b.name).length - hotelKey(a.name).length)[0] || null;
+}
+/** Взять фото отелей из всех загруженных PDF (кнопка в панели и после «Верно» с новыми отелями). */
+export async function photosFromDocuments(ids = null) {
+  let n = 0;
+  for (const d of all("SELECT id, name, file FROM documents WHERE status IN ('done', 'replaced') ORDER BY id DESC")) {
+    if ((ids && !ids.includes(d.id)) || ext(d.name) !== 'pdf' || !d.file || !fs.existsSync(d.file)) continue;
+    n += await takePhotos(await pdfPictures(d.file));
+  }
+  return n;
+}
+
 /** Разобрать сохранённый документ (или перечитать). → строка документа. */
 export function processDocument(id) {
   if (running.has(id)) return running.get(id);
@@ -410,11 +471,15 @@ export function processDocument(id) {
       const prompt = doc.text
         ? `Документ «${d.name}»${doc.pages > 1 ? `, страниц: ${doc.pages}` : ''}${doc.truncated ? ' (очень большой — ниже только начало)' : ''}:\n\n${doc.text}`
         : `Документ «${d.name}» — ${doc.mode === 'pdf' ? 'PDF во вложении' : 'изображение во вложении'}. Прочитай его.`;
-      const r = await ask({ purpose: 'document', system: docSystem(d), prompt, schema: DOC_SCHEMA, images: doc.images, smart: true, timeoutMs: 600000, maxTokens: 16000 });
+      const r = await patient(() => ask({ purpose: 'document', system: docSystem(d), prompt, schema: DOC_SCHEMA, images: doc.images, smart: true, timeoutMs: 600000, maxTokens: 16000 }));
       for (const img of doc.images) if (img.path !== d.file) fs.rm(img.path, { force: true }, () => {});
       if (!r.ok) throw new Error(r.code === 'limit' ? 'Закончился лимит подписки ИИ — попробуйте позже.' : `ИИ не ответил: ${r.message}`);
       const a = r.data || {};
-      const hotels = mergeHotels(a.hotels);
+      // таблицы цен картинкой ИИ в тексте PDF не видит — читаем их отдельно
+      const pics = ext(d.name) === 'pdf' ? await pdfPictures(d.file) : null;
+      const tables = pics?.tables.length && doc.mode !== 'pdf' ? await readTables(pics, d) : { hotels: [], pages: [], failed: [] };
+      const prop = await proposeHotels([...(a.hotels || []), ...tables.hotels], { source: a.title || d.name, documentId: id });
+      const photos = pics ? await takePhotos(pics).catch((e) => { log('Фото из PDF:', e.message); return 0; }) : 0;
       // перечитываем — старая справка этого документа заменяется новой
       if (d.knowledge_file) deleteKnowledge(d.knowledge_file);
       // новая версия старого документа: старую справку убираем (сам файл остаётся — его можно перечитать)
@@ -435,8 +500,10 @@ export function processDocument(id) {
       }
       const result = {
         mode: doc.mode, pages: doc.pages, truncated: doc.truncated,
-        hotelsAdded: hotels.filter((h) => h.isNew).map((h) => h.name),
-        hotelsUpdated: hotels.filter((h) => !h.isNew).map((h) => h.name),
+        batch: prop.items.length ? prop.batch : '',
+        hotelsAdded: prop.items.filter((u) => !u.hotel_id).map((u) => u.name),
+        hotelsUpdated: prop.items.filter((u) => u.hotel_id).map((u) => u.name),
+        hotelsSame: prop.same, tablePages: tables.pages, tablesFailed: tables.failed, photos,
         questions: (a.questions || []).map(String).filter(Boolean).slice(0, 3),
         knowledgeChars: k.length,
         replaced,
@@ -451,10 +518,11 @@ export function processDocument(id) {
         send_hint: fresh.send_hint || String(a.send_hint || '').slice(0, 300),
       };
       update('documents', id, { ...sendPatch, status: 'done', title: String(a.title || '').slice(0, 120), summary: String(a.summary || '').slice(0, 1000), knowledge_file: kfile, result: JSON.stringify(result), done_at: Date.now() });
-      addEvent('document', null, { name: d.name, hotels: hotels.length, knowledge: k.length });
-      log(`Документ «${d.name}» изучен: отелей ${hotels.length}, справка ${k.length} знаков`);
+      addEvent('document', null, { name: d.name, hotels: prop.items.length, knowledge: k.length });
+      log(`Документ «${d.name}» изучен: изменений по отелям ${prop.items.length}, справка ${k.length} знаков`);
       // в историю чата-учителя — чтобы ответ владельца на вопросы («цены до 31 марта») бот понял
       const done = row(id);
+      if (prop.items.length && d.via !== 'telegram') notifyOwner('prices', `💰 Прочитал «${d.name}»: изменений по отелям — ${prop.items.length}. Цены поменяются, когда вы проверите их в панели: «Отели и знания».`, null, { batch: prop.batch });
       kvSet('teach_history', [...kvGet('teach_history', []), { who: 'owner', text: `📄 Прислал документ «${d.name}»`, at: Date.now() }, { who: 'bot', text: resultText(done, { plain: true }), at: Date.now() }].slice(-30));
       return done;
     } catch (e) {
@@ -477,7 +545,7 @@ export function addDocument({ name, buf, via = 'panel', note = '' }) {
   if (problem) throw new Error(problem);
   if (!buf?.length) throw new Error('Файл пустой.');
   if (buf.length > MAX_DOC_BYTES) throw new Error('Файл больше 50 МБ. Пришлите нужную часть или сохраните его поменьше.');
-  if (looksLikeChat(name, buf)) throw new Error('Это экспорт чата WhatsApp — его загружайте в «Обучение → Как вы пишете клиентам» (в Telegram — просто пришлите файл, я пойму сам).');
+  if (looksLikeChat(name, buf)) throw new Error('Это экспорт чата WhatsApp — его загружайте в «Отели и знания → Как вы пишете клиентам» (в Telegram — просто пришлите файл, я пойму сам).');
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   const same = get("SELECT id, created_at FROM documents WHERE sha = ? AND status != 'error'", sha);
   if (same && !note) return { id: same.id, duplicate: true, done: Promise.resolve(row(same.id)) };
@@ -556,11 +624,16 @@ export function resultText(d, { plain = false } = {}) {
   const r = d.result || {};
   const lines = [`📄 ${d.title || d.name}`];
   if (d.summary) lines.push(d.summary);
-  if (r.hotelsAdded?.length) lines.push(`Добавил отели: ${r.hotelsAdded.join(', ')}.`);
-  if (r.hotelsUpdated?.length) lines.push(`Обновил отели: ${r.hotelsUpdated.join(', ')}.`);
+  if (r.hotelsAdded?.length) lines.push(`Новые отели: ${r.hotelsAdded.join(', ')}.`);
+  if (r.hotelsUpdated?.length) lines.push(`Меняются карточки: ${r.hotelsUpdated.join(', ')}.`);
+  if (r.batch) lines.push('Бот назовёт новые цены только после вашего «Верно» в списке «было — стало».');
+  if (r.hotelsSame) lines.push(`Без изменений: ${r.hotelsSame}.`);
+  if (r.tablePages?.length) lines.push(`Таблицы-картинки прочитал на страницах: ${r.tablePages.join(', ')}.`);
+  if (r.tablesFailed?.length) lines.push(`⚠️ Не прочитал таблицы на страницах ${r.tablesFailed.join(', ')}: пришлите фото этих страниц.`);
+  if (r.photos) lines.push(`Нашёл фото отелей: ${r.photos}. Проверьте их в панели: «Отели и знания» → «Проверка отелей».`);
   if (d.knowledge_file) lines.push(`Остальное записал в знания: «${d.knowledge_file.replace(/\.md$/, '')}».`);
   if (r.replaced?.length) lines.push(`Это новая версия: ${r.replaced.map((x) => `«${x.title || x.name}» (${x.name})`).join(', ')} — старую справку оттуда убрал.`);
-  if (!r.hotelsAdded?.length && !r.hotelsUpdated?.length && !d.knowledge_file) lines.push('Полезного для клиентов в нём не нашёл.');
+  if (!r.hotelsAdded?.length && !r.hotelsUpdated?.length && !r.hotelsSame && !d.knowledge_file) lines.push('Полезного для клиентов в нём не нашёл.');
   if (r.truncated) lines.push(`Документ очень большой — прочитал только начало (около ${Math.round(MAX_CHARS / 1000)} тыс. знаков).`);
   if (r.questions?.length) {
     lines.push('', 'Уточните, пожалуйста:', ...r.questions.map((q) => `❓ ${q}`));

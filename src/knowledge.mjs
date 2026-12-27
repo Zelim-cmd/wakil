@@ -51,7 +51,7 @@ export function listHotels({ activeOnly = false } = {}) {
   return all(`SELECT * FROM hotels ${activeOnly ? 'WHERE active = 1' : ''} ORDER BY city, name`);
 }
 
-const HOTEL_FIELDS = ['name', 'city', 'stars', 'distance', 'area', 'description', 'prices', 'prices_until', 'private_note', 'active', 'map_url'];
+const HOTEL_FIELDS = ['name', 'city', 'stars', 'distance', 'area', 'description', 'prices', 'prices_until', 'private_note', 'active', 'map_url', 'room_size'];
 export function saveHotel(h) {
   const row = {};
   for (const k of HOTEL_FIELDS) if (h[k] !== undefined) row[k] = h[k];
@@ -77,18 +77,13 @@ export const HOTEL_ITEM_SCHEMA = {
   required: ['name', 'city', 'stars', 'distance', 'area', 'description', 'prices', 'prices_until', 'private_note', 'active'],
 };
 
-/** Добавить или обновить отели из ответа ИИ: знакомые — дополняем (null не трогает поле), новые — добавляем. */
-export function mergeHotels(list) {
-  const out = [];
-  for (const h of list || []) {
-    if (!h?.name) continue;
-    const ex = findHotel(h.name);
-    const patch = Object.fromEntries(Object.entries(h).filter(([, v]) => v !== null && v !== undefined));
-    if (patch.prices_until && !/^\d{4}-\d{2}-\d{2}$/.test(patch.prices_until)) delete patch.prices_until;
-    saveHotel(ex ? { ...patch, id: ex.id, name: ex.name } : patch);
-    out.push({ name: ex ? ex.name : h.name, isNew: !ex });
-  }
-  return out;
+/** Варианты ответа «на сколько человек номер». */
+export const ROOM_SIZES = ['2 человек', '3 человек', '4 человек', 'от 2 до 4 человек, цена одна', 'уточняйте у владельца'];
+/** В прайсе просто «номер» и нигде не сказано, на сколько он человек — владелец отметит это один раз (room_size). */
+export function vagueRoom(h) {
+  if (h.room_size || !h.prices) return false;
+  const t = String(h.prices).replace(/за номер|за ночь/gi, '');
+  return /(?<!\p{L})номер(?!\p{L})(?!\s*на\s*\d)/iu.test(t) && !/(?:двух|трёх|трех|четырёх|четырех|пяти)местн|на\s*\d+\s*(?:[–-]\s*\d+\s*)?(?:гост|чел)|\d\s*гост/iu.test(t);
 }
 
 /** Название отеля для сравнения: без регистра, значков над буквами (ô → o), слов «отель/hotel» и знаков. */
@@ -123,9 +118,9 @@ function today() {
  */
 export function hotelsText({ pricing = 'list', strict = false } = {}) {
   const hotels = listHotels({ activeOnly: true });
-  if (!hotels.length) return 'Карточек отелей пока нет. Ни один отель и ни одну цену не называй как точные — собери пожелания клиента и передай менеджеру.';
+  if (!hotels.length) return 'Карточек отелей пока нет. Ни один отель и ни одну цену не называй как точные — собери пожелания клиента.';
   const t = today();
-  const media = strict ? new Map(all('SELECT hotel_id, COUNT(*) n FROM hotel_media GROUP BY hotel_id').map((m) => [m.hotel_id, m.n])) : new Map();
+  const media = strict ? new Map(all('SELECT hotel_id, COUNT(*) n FROM hotel_media WHERE ok = 1 GROUP BY hotel_id').map((m) => [m.hotel_id, m.n])) : new Map();
   return hotels.map((h) => {
     const lines = [`### ${strict ? `№${h.id} ` : ''}${h.name} — ${CITY_LABEL[h.city] || h.city || 'город не указан'}${h.stars ? `, ${h.stars}★` : ''}`];
     if (strict) {
@@ -135,10 +130,13 @@ export function hotelsText({ pricing = 'list', strict = false } = {}) {
     if (h.distance) lines.push(`До Харама: ${h.distance}`);
     if (h.area) lines.push(`Район: ${h.area}`);
     if (h.description) lines.push(h.description.trim());
-    if (pricing === 'owner') lines.push('Цены: называет только менеджер.');
-    else if (!h.prices) lines.push('Цены: нет в прайсе — уточнит менеджер.');
+    if (strict && pricing !== 'owner' && h.prices && vagueRoom(h)) lines.push('«Номер» в этом прайсе — без числа мест: цену называй за номер, на скольких он — спроси через ask_owner, если это важно человеку.');
+    if (strict && h.room_size) lines.push(h.room_size === ROOM_SIZES[4] ? '«Номер» в этом прайсе — число мест бывает разным: если это важно человеку, спроси через ask_owner.' : `«Номер» в этом прайсе — на ${h.room_size}.`);
+    if (pricing === 'owner') lines.push(strict ? 'Цены: не называй.' : 'Цены: называет только менеджер.');
+    else if (!h.prices) lines.push(strict ? 'Цены: в прайсе нет — спроси через ask_owner.' : 'Цены: нет в прайсе — уточнит менеджер.');
+    else if (strict && h.prices_until && h.prices_until < t) lines.push(`Цены устарели (были до ${h.prices_until}): НЕ называй, спроси через ask_owner.`);
     else if (h.prices_until && h.prices_until < t) lines.push(`Цены устарели (были актуальны до ${h.prices_until}) — НЕ называй их, скажи, что менеджер уточнит актуальную цену.`);
-    else if (strict && !h.prices_until) lines.push('Цены: срок не указан — НЕ называй, цену проверит владелец.');
+    else if (strict && !h.prices_until) lines.push('Цены: срок не указан — НЕ называй, спроси через ask_owner.');
     else lines.push(`Цены${h.prices_until ? ` (актуальны до ${h.prices_until})` : ''}:\n${h.prices.trim()}`);
     return lines.join('\n');
   }).join('\n\n');

@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY, contact_id INTEGER, text TEXT NOT NULL, at INTEGER NOT NULL,
   status TEXT DEFAULT 'open', answer TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS proposals (           -- «научить бота»: как он понял слова владельца; действует только после «Применить» (src/behavior.mjs)
+  id INTEGER PRIMARY KEY, words TEXT DEFAULT '', understood TEXT DEFAULT '',
+  changes TEXT DEFAULT '{}', examples TEXT DEFAULT '[]', undo TEXT DEFAULT 'null',
+  status TEXT DEFAULT 'preparing',                -- preparing (готовит примеры) | pending (ждёт кнопки) | applied | skipped
+  source TEXT DEFAULT 'panel', message_id INTEGER, tg_msg INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS hotel_updates (       -- изменения карточек отелей из прайса или слов владельца: «было — стало», ждут «Верно» (src/prices.mjs)
+  id INTEGER PRIMARY KEY, batch TEXT NOT NULL, source TEXT DEFAULT '', document_id INTEGER,
+  hotel_id INTEGER, name TEXT NOT NULL, was TEXT DEFAULT '{}', now TEXT DEFAULT '{}', problem TEXT DEFAULT '',
+  status TEXT DEFAULT 'pending',                  -- pending | applied | skipped
+  created_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS hotel_updates_b ON hotel_updates(batch, status);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, type TEXT NOT NULL, contact_id INTEGER, data TEXT DEFAULT '{}', seen INTEGER DEFAULT 0
 );
@@ -213,6 +226,17 @@ export function openDb(file) {
   ensureColumn('contacts', 'handled_id', 'INTEGER DEFAULT 0');
   ensureColumn('contacts', 'memory', "TEXT DEFAULT ''");
   ensureColumn('hotels', 'map_url', "TEXT DEFAULT ''");
+  // вопрос владельцу по ходу разговора: live = 1 — ответ владельца бот сам передаст клиенту (src/asks.mjs)
+  ensureColumn('questions', 'topic', "TEXT DEFAULT ''");
+  ensureColumn('questions', 'live', 'INTEGER DEFAULT 0');
+  ensureColumn('questions', 'answered_at', 'INTEGER DEFAULT 0');
+  ensureColumn('questions', 'reminded_at', 'INTEGER DEFAULT 0');
+  ensureColumn('questions', 'passed', "TEXT DEFAULT ''");
+  // «Отвечу сам»: до этого времени бот в чате сам не подхватывает разговор, только готовит черновик
+  ensureColumn('contacts', 'hold_until', 'INTEGER DEFAULT 0');
+  // на сколько человек «номер» из прайса; фото из прайса: ok = 0 — ждёт проверки владельца, -1 — не подошло
+  ensureColumn('hotels', 'room_size', "TEXT DEFAULT ''");
+  ensureColumn('hotel_media', 'ok', 'INTEGER DEFAULT 1');
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

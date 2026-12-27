@@ -5,6 +5,7 @@
 //  • длинное указание владельца («Ты помощник…», целая страница) идёт сюда, а не режется на короткие уроки.
 import { all, run, kvGet, kvSet, addEvent } from './db.mjs';
 import { ask } from './ai/providers.mjs';
+import { config } from './config.mjs';
 
 const KEY = 'instruction', DRAFT = 'instruction_draft', OLD = 'instruction_history', GONE = 'instruction_archived';
 export const LONG_TEXT = 700;   // длиннее — это уже инструкция, а не урок
@@ -13,10 +14,10 @@ export const getInstruction = () => kvGet(KEY, null);
 export const getInstructionDraft = () => kvGet(DRAFT, null);
 export const instructionText = () => getInstruction()?.text || '';
 
-/** Уроки, которых в инструкции ещё нет: для нового бота. */
-export function lessonsAfterInstruction() {
-  const done = new Set(getInstruction()?.absorbed || []);
-  const active = all("SELECT * FROM lessons WHERE status = 'active' ORDER BY id").filter((l) => !done.has(l.id));
+/** Уроки, которых в инструкции ещё нет: для нового бота. add и drop — «на пробу», до кнопки «Применить» (behavior.mjs). */
+export function lessonsAfterInstruction({ add = [], drop = [] } = {}) {
+  const done = new Set([...(getInstruction()?.absorbed || []), ...drop.map(Number)]);
+  const active = all("SELECT * FROM lessons WHERE status = 'active' ORDER BY id").filter((l) => !done.has(l.id)).concat(add);
   const rules = active.filter((l) => l.kind !== 'example').map((l) => `• ${l.text}`);
   const fixes = active.filter((l) => l.kind === 'example').slice(-10).map((l) => l.text);
   return [rules.join('\n'), fixes.length ? `Как владелец исправлял ответы:\n${fixes.join('\n~~~\n')}` : ''].filter(Boolean).join('\n\n');
@@ -39,6 +40,9 @@ export function approveInstruction(text = null) {
   if (cur) kvSet(OLD, [...kvGet(OLD, []), cur].slice(-10));
   kvSet(KEY, { text: String(text || d.text).trim(), absorbed: [...new Set([...(cur?.absorbed || []), ...d.absorb])], at: Date.now() });
   kvSet(DRAFT, null);
+  // вошедшие уроки больше не предлагаем: предложенные — в архив сразу, действующие — когда новый бот уже отвечает всем
+  for (const id of d.absorb || []) run("UPDATE lessons SET status = 'archived' WHERE id = ? AND status = 'proposed'", Number(id));
+  if (config().behavior.rollout === 'all') archiveAbsorbed();
   addEvent('instruction', null, { size: d.text.length });
   return { ok: true };
 }

@@ -141,6 +141,12 @@ test('свободный разговор: голосом «запомни…»,
   await tg.handleUpdate(msg({ voice: { file_id: 'F2' } }));
   globalThis.fetch = realFetch;
   assert.ok(sentTexts().some((t) => /🎤 «Запомни: в Рамадан минимум пять ночей»/.test(t)), 'показал, что расслышал');
+  const B = await import('../src/behavior.mjs');
+  const pr = B.listProposals()[0];
+  await B.proposalReady(pr.id);
+  assert.match(lastSent().text, /Начнёт действовать после «Применить»/);
+  assert.ok(!db.get("SELECT id FROM lessons WHERE text LIKE '%Рамадан минимум пять ночей%'"));
+  await cb(`a:${pr.id}:ok`);
   assert.ok(db.get("SELECT id FROM lessons WHERE text LIKE '%Рамадан минимум пять ночей%' AND status = 'active'"));
   await tg.handleUpdate(msg({ text: 'выключи бота пока' }));
   assert.equal(config().behavior.botEnabled, false);
@@ -182,8 +188,11 @@ test('документ в Telegram: прайс → отели и знания; �
   try {
     await tg.handleUpdate(msg({ document: { file_id: 'D1', file_name: 'прайс медина.txt', file_size: 200 }, caption: 'цены с завтраком' }));
     assert.ok(sentTexts().some((t) => /^📄 Читаю «прайс медина\.txt»/.test(t)));
-    assert.match(lastSent().text, /Добавил отели: Dar Al Iman InterContinental/);
-    assert.match(lastSent().text, /❓ Цены с завтраком\?/);
+    assert.ok(sentTexts().some((t) => /Новые отели: Dar Al Iman InterContinental/.test(t) && /❓ Цены с завтраком\?/.test(t)));
+    assert.match(lastSent().text, /новый отель[\s\S]*900 SAR/, 'показал, что добавит');
+    assert.equal(findHotel('Dar Al Iman'), null, 'до «Верно» отеля нет');
+    const yes = lastSent().reply_markup.inline_keyboard.flat().find((b) => /ok$/.test(b.callback_data));
+    await cb(yes.callback_data);
     assert.equal(findHotel('Dar Al Iman').prices_until, '2027-03-31');
     assert.ok(listKnowledge().some((f) => /^Документ — Прайс Медина/.test(f.name)));
     // формат, который не читаем, — подсказка, файл даже не скачиваем

@@ -380,3 +380,35 @@ test('ответ Codex с несколькими лимитами и исчер�
   assert.equal(r.buckets[1].name, 'GPT-5.5 Spark');
   assert.equal(r.buckets[1].windows[0].label, 'неделя');
 });
+
+test('фоновая работа, которой ответили «слишком часто», ждёт и повторяет, а клиентам ИИ не отключает', async () => {
+  ai.setPatience(1);
+  behave.gpt = 'fast'; behave.gem = 'fast';
+  let n = 0;
+  const r = await ai.patient(() => { if (++n === 3) behave = {}; return ask('teach'); });
+  assert.ok(r.ok, 'третья попытка удалась');
+  assert.equal(n, 3);
+  behave = { gpt: 'fast', gem: 'fast' };
+  await ask('teach');
+  behave = {}; calls = [];
+  const c = await ask('reply');
+  assert.equal(c.provider, 'ChatGPT', 'клиенту отвечает основной ИИ, без паузы');
+  // обычный отказ не повторяем: ждать нечего
+  behave = { gpt: 'auth', gem: 'auth' }; n = 0;
+  const bad = await ai.patient(() => { n++; return ask('teach'); });
+  assert.equal(bad.ok, false);
+  assert.equal(n, 1);
+  assert.deepEqual(ownerNotes().filter((t) => /слишком/.test(t)), []);
+});
+
+test('ответ клиенту обгоняет фоновую работу в очереди', async () => {
+  const order = []; let open; const gate = new Promise((r) => { open = r; });
+  ai.setRunner(async (e, o) => { order.push(o.prompt); if (o.prompt.startsWith('держу')) await gate; return { ok: true, text: 'да' }; });
+  const go = (purpose, prompt) => ai.ask({ purpose, system: 's', prompt });
+  const all = [go('teach', 'держу 1'), go('teach', 'держу 2')];
+  await sleep(10);
+  all.push(go('document', 'прайс 1'), go('document', 'прайс 2'), go('reply', 'клиент 1'), go('reply', 'клиент 2'));
+  await sleep(10); open(); await Promise.all(all);
+  assert.deepEqual(order, ['держу 1', 'держу 2', 'клиент 1', 'клиент 2', 'прайс 1', 'прайс 2']);
+  ai.setRunner(globalThis.__runner);
+});

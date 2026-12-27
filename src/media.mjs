@@ -29,20 +29,33 @@ export async function readClientFile(file, name = '') {
 export const MAX_PER_HOTEL = 12;
 const SEND_AT_ONCE = 4;
 const dir = () => path.join(paths.media, 'hotels');
-export const hotelMedia = (hotelId) => all('SELECT * FROM hotel_media WHERE hotel_id = ? ORDER BY id', hotelId).filter((m) => fs.existsSync(m.path));
+export const hotelMedia = (hotelId) => all('SELECT * FROM hotel_media WHERE hotel_id = ? AND ok = 1 ORDER BY id', hotelId).filter((m) => fs.existsSync(m.path));
+/** Фото из прайсов, которые владелец ещё не проверил. */
+export const mediaToCheck = () => all('SELECT m.*, h.name hotel FROM hotel_media m JOIN hotels h ON h.id = m.hotel_id WHERE m.ok = 0 ORDER BY h.name, m.id').filter((m) => fs.existsSync(m.path));
+export function approveHotelMedia(ids) { for (const id of ids) run('UPDATE hotel_media SET ok = 1 WHERE id = ? AND ok = 0', Number(id)); }
+/** Не подошло: файл удаляем, отметку оставляем, чтобы то же фото не предложить снова. */
+export function rejectHotelMedia(ids) {
+  for (const id of ids) {
+    const m = get('SELECT * FROM hotel_media WHERE id = ? AND ok = 0', Number(id));
+    if (!m) continue;
+    run('UPDATE hotel_media SET ok = -1 WHERE id = ?', m.id);
+    if (path.resolve(m.path).startsWith(path.resolve(dir()))) fs.rmSync(m.path, { force: true });
+  }
+}
 
 /** Сохранить фото или видео отеля. Тот же файл второй раз не добавляем. */
-export function addHotelMedia(hotelId, buf, { kind = 'image', ext = kind === 'video' ? '.mp4' : '.jpg' } = {}) {
+export function addHotelMedia(hotelId, buf, { kind = 'image', ext = kind === 'video' ? '.mp4' : '.jpg', ok = 1 } = {}) {
   const h = get('SELECT * FROM hotels WHERE id = ?', hotelId);
   if (!h) throw new Error('Нет такого отеля');
   const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
-  const old = get('SELECT id FROM hotel_media WHERE hotel_id = ? AND sha = ?', h.id, sha);
-  if (old) return { id: old.id, duplicate: true };
+  const old = get('SELECT id, ok FROM hotel_media WHERE hotel_id = ? AND sha = ?', h.id, sha);
+  if (old && (old.ok === 1 || !ok)) return { id: old.id, duplicate: true };
+  if (old) run('DELETE FROM hotel_media WHERE id = ?', old.id);   // владелец сам прислал то, что ждало проверки
   if (hotelMedia(h.id).length >= MAX_PER_HOTEL) throw new Error(`У отеля ${h.name} уже ${MAX_PER_HOTEL} фото — больше не нужно. Лишние можно удалить в панели.`);
   fs.mkdirSync(dir(), { recursive: true });
   const file = path.join(dir(), `h${h.id}-${sha.slice(0, 12)}${ext}`);
   fs.writeFileSync(file, buf);
-  const id = insert('hotel_media', { hotel_id: h.id, kind, path: file, sha, created_at: Date.now() });
+  const id = insert('hotel_media', { hotel_id: h.id, kind, path: file, sha, ok, created_at: Date.now() });
   addEvent('hotel_media', null, { hotel: h.id });
   return { id };
 }

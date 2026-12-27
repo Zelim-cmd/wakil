@@ -30,11 +30,16 @@ export const PRESETS = {
 // ---------- очередь: одновременно не больше N запросов к ИИ ----------
 let running = 0;
 const waiting = [];
-async function slot(fn) {
+/** Ответ клиенту идёт вперёд фоновой работы (разбор прайса, экзамен, примеры): человек ждёт. */
+async function slot(fn, purpose = '') {
   const limit = Math.max(1, Number(config().ai.concurrency) || 2);
-  if (running >= limit) await new Promise((r) => waiting.push(r));
+  if (running >= limit) await new Promise((go) => waiting.push({ go, first: purpose === 'reply' }));
   running++;
-  try { return await fn(); } finally { running--; const next = waiting.shift(); if (next) next(); }
+  try { return await fn(); } finally {
+    running--;
+    const i = Math.max(0, waiting.findIndex((w) => w.first)), [next] = waiting.splice(i, 1);
+    next?.go();
+  }
 }
 
 /** Для проверок: подменить ИИ своим обработчиком ({system, prompt, schema, images, model}) → {ok, data|text}. */
@@ -344,7 +349,7 @@ export async function ask(o) {
     // запасной ИИ для ответа клиенту — только если у всех основных кончился лимит
     if (reserve && !chain.filter((x) => !x.reserve).every((x) => limited.has(x.e.id))) continue;
     const started = Date.now();
-    const res = await slot(async () => { try { return await runOne(e, o); } catch (err) { return { ok: false, code: 'error', message: err.message || String(err) }; } });
+    const res = await slot(async () => { try { return await runOne(e, o); } catch (err) { return { ok: false, code: 'error', message: err.message || String(err) }; } }, o.purpose);
     try {
       insert('ai_calls', { at: started, purpose: o.purpose || '', provider: e.name, model: res.model || '', ms: Date.now() - started, ok: res.ok ? 1 : 0, error: res.ok ? '' : `${res.code}: ${res.message}`.slice(0, 500) });
     } catch {}
@@ -356,8 +361,8 @@ export async function ask(o) {
     last = res;
     if (COOL_MS[res.code]) {
       const was = cooldown.get(e.id);
-      // экзамен упёрся в частоту запросов — подождёт сам, клиентам ИИ из-за него не отключаем
-      if (!(res.brief && o.purpose === 'exam')) cooldown.set(e.id, { until: Date.now() + (res.brief ? BRIEF_MS : COOL_MS[res.code]), code: res.code });
+      // экзамен, прайс или обучение упёрлись в частоту запросов — подождут сами, клиентам ИИ из-за них не отключаем
+      if (!(res.brief && o.purpose !== 'reply')) cooldown.set(e.id, { until: Date.now() + (res.brief ? BRIEF_MS : COOL_MS[res.code]), code: res.code });
       if (res.code === 'limit') limited.add(e.id);
       // «перегружен» и «слишком часто» — дело минут, владельца не беспокоим
       if (WHY[res.code] && !res.brief && (!was || was.until < Date.now())) {
@@ -368,6 +373,17 @@ export async function ask(o) {
   }
   return last || { ok: false, code: 'limit', message: 'Все ИИ сейчас недоступны' };
 }
+
+/** Фоновая работа: ответили «слишком часто» — подождать и повторить, а не сдаваться. fn возвращает то же, что ask(). */
+export async function patient(fn, tries = 3) {
+  for (let i = 1; ; i++) {
+    const r = await fn();
+    if (r.ok || !r.brief || i >= tries) return r;
+    await new Promise((ok) => setTimeout(ok, patienceMs * i));
+  }
+}
+let patienceMs = 25000;
+export function setPatience(ms) { patienceMs = ms; }
 
 async function askMock(o) {
   const started = Date.now();
@@ -381,7 +397,7 @@ async function askMock(o) {
       }
       return r;
     } catch (e) { return { ok: false, code: 'error', message: e.message || String(e) }; }
-  });
+  }, o.purpose);
   try { insert('ai_calls', { at: started, purpose: o.purpose || '', provider: 'mock', model: '', ms: Date.now() - started, ok: res.ok ? 1 : 0, error: res.ok ? '' : `${res.code}: ${res.message}`.slice(0, 500) }); } catch {}
   return res;
 }

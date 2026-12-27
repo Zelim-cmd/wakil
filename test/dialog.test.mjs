@@ -20,6 +20,8 @@ const learning = await import('../src/learning.mjs');
 const { saveHotel, hotelsText } = await import('../src/knowledge.mjs');
 const exam = await import('../src/exam.mjs');
 const T = await import('../src/text.mjs');
+const B = await import('../src/behavior.mjs');
+const asks = await import('../src/asks.mjs');
 const tg = await import('../src/telegram.mjs');
 const voice = await import('../src/voice.mjs');
 
@@ -135,10 +137,12 @@ test('проверка ответа: второй раз не здоровает
   aiCalls = [];
   aiReply = REPLY({ reply: 'Стоит 777 SAR за ночь' });
   await say(p, 'А сколько стоит?'); await until(() => toClient.length > 2);
-  assert.equal(aiCalls.length, 2, 'один раз просим исправить');
+  assert.equal(aiCalls.length, 3, 'цену просим исправить дважды, потом не отправляем');
   assert.match(aiCalls[1].prompt, /777/);
-  assert.match(toClient[2].text, /проверит Муслим/);
-  assert.equal(contact(p).attention, 1);
+  assert.equal(toClient[2].text, 'Точную цену уточню и напишу вам здесь.');
+  const q = await until(() => asks.liveQuestions(contact(p).id).find((x) => /сколько стоит/i.test(x.text)));
+  assert.ok(q, 'цены нет — спросили владельца');
+  assert.ok(tgTexts().some((t) => t.startsWith('❓')));
 });
 
 test('салам посреди переписки: отвечаем всегда, но сами второй раз не здороваемся', async () => {
@@ -184,7 +188,7 @@ test('голосовое не разобрать: клиенту честно, �
   voice.setMockVoice(async () => ({ ok: true, text: 'Нужен отель на три ночи', lang: 'ru' }));
 });
 
-test('владелец ведёт чат и замолчал: через 15 минут черновик, уходит только по кнопке', async () => {
+test('владелец ведёт чат и замолчал: через 15 минут бот отвечает сам; «Отвечу сам» — только черновик', async () => {
   const p = newTester(5);
   await say(p, 'Есть номер на двоих?'); await until(() => toClient.length);
   const sec = Date.now(); // WhatsApp даёт время с точностью до секунды — оба сообщения в одну секунду
@@ -195,10 +199,20 @@ test('владелец ведёт чат и замолчал: через 15 ми
   await care.careTick(); await sleep(40);
   assert.equal(aiCalls.length, 0, 'рано');
   shift(c.id, 16 * MIN);
+  aiReply = REPLY({ reply: 'Да, на двоих есть' });
+  await care.careTick();
+  await until(() => toClient.length);
+  assert.equal(toClient[0].text, 'Да, на двоих есть', 'знает — отвечает сам');
+  assert.match(aiCalls[0].prompt, /Сейчас проверю/, 'видит, что написал владелец');
+  assert.equal(care.contactDraft(c.id), null);
+  // владелец нажал «Отвечу сам» — бот не вмешивается, только готовит черновик
+  await press(`c:${c.id}:mine`);
+  await say(p, 'А завтрак?', { at: Date.now() }); await sleep(40);
+  shift(c.id, 16 * MIN);
+  toClient = []; aiCalls = [];
   aiReply = REPLY({ reply: 'Проверяю, отвечу вам сегодня' });
   await care.careTick();
   const d = await until(() => care.contactDraft(c.id));
-  assert.match(aiCalls[0].prompt, /ведёт лично/);
   assert.equal(toClient.length, 0, 'сам не пишет');
   await until(() => tgTexts().some((t) => /Проверяю, отвечу вам сегодня/.test(t)));
   await care.careTick(); await sleep(40);
@@ -385,8 +399,16 @@ test('исправить ответ прямо из Telegram', async () => {
   await say(p, 'Вопрос'); await until(() => toClient.length);
   await press(`c:${contact(p).id}:fix`);
   assert.match(lastTg().text, /Неудачный ответ клиенту/);
-  aiReply = { rule: 'Отвечай иначе в таких случаях' };
+  const none = { retire_lessons: [], duties: [], manner: null };
+  aiReply = (o) => (o.schema.properties.understood ? { understood: 'Отвечать иначе', better: 'Надо было так', lessons: [{ kind: 'rule', text: 'Отвечай иначе в таких случаях' }], ...none } : REPLY({ reply: 'Новый ответ' }));
   await owner({ text: 'Надо было так', reply_to_message: { message_id: nextMsgId - 1 } });
+  const pr = B.listProposals()[0];
+  await B.proposalReady(pr.id);
+  assert.equal(db.get("SELECT COUNT(*) n FROM lessons WHERE text = 'Отвечай иначе в таких случаях'").n, 0, 'без «Применить» ничего не меняется');
+  const card = tgCalls.filter((x) => x.method === 'sendMessage').at(-1).params;
+  assert.match(card.text, /Сейчас: Неудачный ответ клиенту[\s\S]*Станет: Новый ответ/);
+  await press(`a:${pr.id}:ok`);
+  assert.equal(db.get("SELECT status FROM lessons WHERE text = 'Отвечай иначе в таких случаях'").status, 'active');
   assert.equal(db.get("SELECT corrected FROM messages WHERE contact_id = ? AND author = 'bot'", contact(p).id).corrected, 'Надо было так');
   assert.equal(toClient.length, 1, 'клиенту исправление не уходит');
 });

@@ -24,6 +24,7 @@ const tunnel = await import('./tunnel.mjs');
 const telegram = await import('./telegram.mjs');
 const { preloadVoice } = await import('./voice.mjs');
 const { resumeDocuments } = await import('./documents.mjs');
+const { resumeProposals } = await import('./behavior.mjs');
 const { brokerTick } = await import('./broker.mjs');
 const { careTick } = await import('./care.mjs');
 const { aiList } = await import('./ai/providers.mjs');
@@ -88,6 +89,7 @@ studioBot?.syncStudioBot().catch((e) => log('Студия:', e));
 setTimeout(preloadVoice, 5000);
 // документы, которые не успели разобрать до перезапуска, — дочитываем
 setTimeout(resumeDocuments, 8000);
+setTimeout(resumeProposals, 9000);
 
 // ---------- Mac не засыпает, пока Вакиль работает (иначе бот не ответит) ----------
 if (process.platform === 'darwin' && config().panel.preventSleep) {

@@ -17,22 +17,28 @@ import { telegramStatus, unbindTelegram, syncTelegram } from './telegram.mjs';
 import { voiceStatus, VOICE_ENGINES, LOCAL_MODELS, preloadVoice } from './voice.mjs';
 import { sendAsOwner, think, setCounterpart, setChatMode, composeReply } from './agent.mjs';
 import { contactDraft, sendClientDraft, skipClientDraft } from './care.mjs';
-import { getInstruction, getInstructionDraft, approveInstruction, dropInstructionDraft, editInstruction, restoreInstruction, composeInstruction, archiveAbsorbed, unarchiveAbsorbed } from './instruction.mjs';
-import { hotelMedia, addHotelMedia, deleteHotelMedia, mapLink } from './media.mjs';
+import { notifyOwner } from './notify.mjs';
+import { getInstruction, getInstructionDraft, approveInstruction, dropInstructionDraft, editInstruction, restoreInstruction, composeInstruction, saveInstructionDraft, archiveAbsorbed, unarchiveAbsorbed } from './instruction.mjs';
+import { hotelMedia, addHotelMedia, deleteHotelMedia, mapLink, mediaToCheck, approveHotelMedia, rejectHotelMedia } from './media.mjs';
+import { TOPICS, MODES, ALWAYS_OWNER, dutiesNow, setDuties, groupFrom } from './duties.mjs';
+import { MANNER, listProposals, getProposal, applyProposal, skipProposal, undoProposal, reviseProposal, teachFromMessage, changeLines, proposalFrom, setTestTrial, testTrialId } from './behavior.mjs';
+import { pendingUpdates, applyUpdate, skipUpdate, applyBatch, skipBatch, updateText, proposeHotels } from './prices.mjs';
+import { passAnswer, ignoreQuestion, getQuestion, sendRequisites, requisites, liveQuestions, closeQuestions } from './asks.mjs';
+import { rates, setRates, ratesOld } from './calendar.mjs';
 import { SCENARIOS, runExam, examRunning, examLast } from './exam.mjs';
 import { replyAfterMs, persona } from './persona.mjs';
 import { splitReply } from './text.mjs';
 import { getContact, recentMessages, openRequest, setStage, deleteContact, STAGES, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
-import { listHotels, saveHotel, listKnowledge, saveKnowledge, deleteKnowledge } from './knowledge.mjs';
+import { listHotels, saveHotel, listKnowledge, saveKnowledge, deleteKnowledge, vagueRoom, ROOM_SIZES } from './knowledge.mjs';
 import {
-  addLesson, setLessonStatus, editLesson, deleteLesson, correctMessage, answerQuestion, ownerChat,
+  setLessonStatus, editLesson, deleteLesson, answerQuestion, ownerChat,
   dailyReview, teachHistory, clearTeachHistory,
 } from './learning.mjs';
 import { stats, analyst, exportCsv, EXPORT_NAMES } from './analytics.mjs';
 import { stageUpload, finishUpload, runStudy, studyStatus, saveProfile, deleteExample, fetchInstagramHistory } from './study.mjs';
 import { addDocument, listDocuments, deleteDocument, processDocument, DOC_ACCEPT, MAX_DOC_BYTES } from './documents.mjs';
 import { studioRoutes } from './studio/web.mjs';
-import { setDocumentSend } from './documents.mjs';
+import { setDocumentSend, photosFromDocuments } from './documents.mjs';
 import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer, listDrafts, sendDraft, skipDraft, sendSourcing, dropSourcing, holdSupplier, releaseSupplier, supplierState, supplierStateText, setSuppliersPaused, ownerReachable } from './broker.mjs';
 import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
@@ -118,7 +124,8 @@ route('GET', '/api/overview', () => {
       attention: get("SELECT COUNT(*) n FROM contacts WHERE attention = 1 AND channel != 'test'").n,
       claimed: get("SELECT COUNT(*) n FROM payments p LEFT JOIN contacts c ON c.id = p.contact_id WHERE p.status = 'claimed' AND (c.channel IS NULL OR c.channel != 'test')").n,
       questions: get("SELECT COUNT(*) n FROM questions WHERE status = 'open'").n,
-      proposals: get("SELECT COUNT(*) n FROM lessons WHERE status = 'proposed'").n,
+      proposals: get("SELECT (SELECT COUNT(*) FROM lessons WHERE status = 'proposed') + (SELECT COUNT(*) FROM proposals WHERE status = 'pending') n").n,
+      hotelCheck: get("SELECT COUNT(*) n FROM hotel_updates WHERE status = 'pending'").n,
       hotels: get('SELECT COUNT(*) n FROM hotels WHERE active = 1').n,
       lessons: get("SELECT COUNT(*) n FROM lessons WHERE status = 'active'").n,
       contacts: get("SELECT COUNT(*) n FROM contacts WHERE channel != 'test' AND imported = 0").n,
@@ -160,6 +167,7 @@ route('GET', '/api/contacts/:id', (q, p) => {
     request: openRequest(c.id, false) || get('SELECT * FROM requests WHERE contact_id = ? ORDER BY id DESC LIMIT 1', c.id) || null,
     bookings: all('SELECT * FROM bookings WHERE contact_id = ? ORDER BY id DESC', c.id),
     payments: all('SELECT * FROM payments WHERE contact_id = ? ORDER BY id DESC', c.id),
+    questions: liveQuestions(c.id), requisites: c.channel === 'test' ? [] : requisites().map(({ i, name }) => ({ i, name })),
   };
 });
 
@@ -169,7 +177,8 @@ route('POST', '/api/contacts/:id', (q, p, b) => {
   if (!c) throw httpError(404, 'Нет такого клиента');
   const patch = {};
   if (['bot', 'draft', 'owner'].includes(b.mode)) setChatMode(id, b.mode);
-  if (b.resume) patch.paused_until = 0;
+  if (b.resume) { patch.paused_until = 0; patch.hold_until = 0; }
+  if (b.hold) { patch.paused_until = Date.now() + Number(config().behavior.ownerPauseHours || 12) * 3600000; patch.hold_until = patch.paused_until; closeQuestions(id, 'вы отвечаете сами'); }
   if (b.notes !== undefined) patch.notes = String(b.notes).slice(0, 3000);
   if (b.name !== undefined) patch.name = String(b.name).slice(0, 100);
   if (b.attention === 0) { patch.attention = 0; patch.attention_reason = ''; }
@@ -187,7 +196,7 @@ route('POST', '/api/contacts/:id/send', async (q, p, b) => {
 });
 route('POST', '/api/contacts/:id/rethink', (q, p) => {
   const id = Number(p.id);
-  update('contacts', id, { paused_until: 0 });
+  update('contacts', id, { paused_until: 0, hold_until: 0 });
   think(id).catch((e) => log(e));
   return { ok: true };
 });
@@ -200,9 +209,8 @@ route('POST', '/api/client-drafts/:id', async (q, p, b) => {
 route('POST', '/api/contacts/:id/delete', (q, p) => { deleteContact(Number(p.id)); return { ok: true }; });
 
 route('POST', '/api/messages/:id/correct', async (q, p, b) => {
-  if (!String(b.text || '').trim()) throw httpError(400, 'Напишите, как надо было ответить');
-  await correctMessage(Number(p.id), String(b.text).trim(), String(b.why || '').trim());
-  return { ok: true };
+  if (!String(b.text || '').trim()) throw httpError(400, 'Напишите, что не так или как надо было ответить');
+  try { return { ok: true, ...await teachFromMessage(Number(p.id), String(b.text).trim()) }; } catch (e) { throw httpError(400, e.message); }
 });
 
 route('GET', '/api/media/:file', (q, p, b, res) => {
@@ -233,6 +241,28 @@ route('POST', '/api/hotels/:id/media', (q, p, raw) => {
   return as400(() => ({ ok: true, ...addHotelMedia(Number(p.id), raw, { kind, ext: ext === '.jpeg' ? '.jpg' : ext }) }))();
 }, { raw: true, limit: 30 * 1024 * 1024 });
 route('POST', '/api/hotels/:id/delete', (q, p) => { for (const m of hotelMedia(Number(p.id))) deleteHotelMedia(m.id); run('DELETE FROM hotels WHERE id = ?', Number(p.id)); return { ok: true }; });
+// проверка отелей: «было — стало», номера без числа мест, фото из прайсов, чего не хватает
+route('GET', '/api/hotel-check', () => {
+  const hotels = listHotels({ activeOnly: true });
+  return {
+    updates: pendingUpdates().map((u) => ({ id: u.id, batch: u.batch, source: u.source, name: u.name, isNew: !u.hotel_id, blocked: !!u.now.fresh, text: updateText(u), map: u.now.map_url || '', at: u.created_at })),
+    rooms: hotels.filter(vagueRoom).map((h) => ({ id: h.id, name: h.name, prices: String(h.prices).split('\n').slice(0, 3).join('\n') })), sizes: ROOM_SIZES,
+    media: mediaToCheck().map((m) => ({ id: m.id, hotelId: m.hotel_id, hotel: m.hotel })),
+    missing: { distance: hotels.filter((h) => !h.distance).map((h) => h.name), map: hotels.filter((h) => !h.map_url).map((h) => h.name), photo: hotels.filter((h) => !hotelMedia(h.id).length).map((h) => h.name), prices: hotels.filter((h) => !h.prices).map((h) => h.name) },
+    pdfs: listDocuments().filter((d) => /\.pdf$/i.test(d.name) && d.status !== 'error').length,
+  };
+});
+route('POST', '/api/hotel-updates/:id', (q, p, b) => {
+  if (p.id.startsWith('b')) { const batch = p.id.slice(1); return b.ok ? { ok: true, ...applyBatch(batch) } : { ok: true, skipped: skipBatch(batch) }; }
+  if (!b.ok) { skipUpdate(Number(p.id)); return { ok: true }; }
+  const r = applyUpdate(Number(p.id));
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
+});
+/** Готовый список изменений (расстояния, карты) — тоже через «было — стало»: в карточки попадёт после «Верно». */
+route('POST', '/api/hotels/propose', async (q, p, b) => { const r = await proposeHotels(b.items, { source: String(b.source || '') }); return { ok: true, batch: r.batch, n: r.items.length, same: r.same }; });
+route('POST', '/api/hotel-media/check', (q, p, b) => { approveHotelMedia(b.ok || []); rejectHotelMedia(b.no || []); return { ok: true }; });
+route('POST', '/api/docs/photos', async () => ({ ok: true, added: await photosFromDocuments() }));
 route('GET', '/api/knowledge', () => listKnowledge());
 route('POST', '/api/knowledge', (q, p, b) => {
   if (b.oldName && b.oldName !== b.name) deleteKnowledge(b.oldName);
@@ -240,42 +270,73 @@ route('POST', '/api/knowledge', (q, p, b) => {
 });
 route('POST', '/api/knowledge/delete', (q, p, b) => { deleteKnowledge(b.name); return { ok: true }; });
 
-// обучение
-route('GET', '/api/learning', () => ({
-  lessons: all("SELECT * FROM lessons WHERE status NOT IN ('rejected', 'archived') ORDER BY status = 'proposed' DESC, id DESC"),
-  questions: all("SELECT q.*, c.name, c.channel FROM questions q LEFT JOIN contacts c ON c.id = q.contact_id WHERE q.status = 'open' ORDER BY q.id DESC LIMIT 100"),
-  history: teachHistory(),
-  lastReview: kvGet('last_review', null),
-  autoApprove: !!config().behavior.autoApproveLessons,
+// поведение бота: что поменять словами, пробный чат, правила, кто решает, манера, оплата и курс (src/behavior.mjs, src/duties.mjs)
+route('GET', '/api/behavior', () => {
+  const c = config();
+  return {
+    config: { persona: c.persona, care: c.care, behavior: { testPhones: c.behavior.testPhones, groupFrom: groupFrom(), ownerPauseHours: c.behavior.ownerPauseHours }, business: { requisites: c.business.requisites || [], ramadan: c.business.ramadan, weekend: c.business.weekend } },
+    topics: Object.entries(TOPICS).map(([key, t]) => ({ key, label: t.label, ui: t.ui })), modes: MODES, duties: dutiesNow(), always: ALWAYS_OWNER, manner: MANNER,
+    rates: { ...rates(), old: ratesOld() },
+    proposals: listProposals().map((x) => ({ ...x, lines: changeLines(x), from: proposalFrom(x) })), trial: testTrialId(),
+    lessons: all("SELECT * FROM lessons WHERE status NOT IN ('rejected', 'archived') ORDER BY status = 'proposed' DESC, id DESC"),
+    questions: all("SELECT q.*, c.name, c.phone, c.channel FROM questions q LEFT JOIN contacts c ON c.id = q.contact_id WHERE q.status = 'open' ORDER BY q.live DESC, q.id DESC LIMIT 100"),
+    history: teachHistory(), lastReview: kvGet('last_review', null),
+    rollout: c.behavior.rollout, testers: String(c.behavior.testPhones || '').split(/[,;\n]+/).filter((x) => x.replace(/\D/g, '').length >= 7).length,
+    instruction: getInstruction(), draft: getInstructionDraft(), canRestore: kvGet('instruction_history', []).length > 0,
+    exam: examLast(), examRunning: examRunning(), examCount: SCENARIOS.length,
+  };
+});
+/** Переключатели, манера, оплата и курс: владелец меняет их руками — действует сразу после «Сохранить». */
+route('POST', '/api/behavior', as400((q, p, b) => {
+  const patch = {};
+  if (b.persona) patch.persona = Object.fromEntries(Object.entries(b.persona).filter(([k]) => k in config().persona));
+  if (b.care) patch.care = Object.fromEntries(Object.entries(b.care).filter(([k]) => k in config().care));
+  if (b.behavior) patch.behavior = Object.fromEntries(Object.entries(b.behavior).filter(([k]) => ['testPhones', 'groupFrom', 'ownerPauseHours'].includes(k)));
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  if (b.requisites) patch.business = { ...patch.business, requisites: b.requisites.map((r) => ({ name: String(r.name || '').trim().slice(0, 40), text: String(r.text || '').trim().slice(0, 1500) })).filter((r) => r.text) };
+  if (b.ramadan) {
+    if (!['from', 'lastFrom', 'to'].every((k) => isDate(b.ramadan[k])) || !(b.ramadan.from < b.ramadan.lastFrom && b.ramadan.lastFrom < b.ramadan.to)) throw new Error('Проверьте даты Рамадана: начало, первая из последних 10 ночей, конец');
+    patch.business = { ...patch.business, ramadan: { from: b.ramadan.from, lastFrom: b.ramadan.lastFrom, to: b.ramadan.to } };
+  }
+  if (Object.keys(patch).length) patchConfig(patch);
+  if (b.duties) setDuties(b.duties);
+  if (b.rates) setRates(b.rates);
+  return { ok: true };
 }));
-route('POST', '/api/lessons', (q, p, b) => ({ ok: true, id: addLesson({ kind: b.kind || 'rule', text: b.text, source: 'owner' }) }));
+route('POST', '/api/proposals/:id', async (q, p, b) => {
+  const id = Number(p.id);
+  if (b.action === 'try') { setTestTrial(testTrialId() === id ? 0 : id); return { ok: true, trial: testTrialId() }; }
+  if (b.action === 'revise') {
+    if (!String(b.words || '').trim()) throw httpError(400, 'Напишите, как надо');
+    try { return { ok: true, ...await reviseProposal(id, String(b.words).trim()) }; } catch (e) { throw httpError(400, e.message); }
+  }
+  const r = b.action === 'apply' ? applyProposal(id) : b.action === 'undo' ? undoProposal(id) : b.action === 'skip' ? skipProposal(id) : { ok: false, error: 'Нет такого действия' };
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
+});
 route('POST', '/api/lessons/:id', (q, p, b) => {
   if (b.status) setLessonStatus(Number(p.id), b.status);
   if (b.text !== undefined) editLesson(Number(p.id), b.text);
   return { ok: true };
 });
 route('POST', '/api/lessons/:id/delete', (q, p) => { deleteLesson(Number(p.id)); return { ok: true }; });
-route('POST', '/api/questions/:id', (q, p, b) => {
-  if (b.ignore) run("UPDATE questions SET status = 'ignored' WHERE id = ?", Number(p.id));
-  else answerQuestion(Number(p.id), String(b.answer || '').trim());
-  return { ok: true };
+/** Ответ владельца на вопрос: клиент ждёт — бот сам передаёт ему ответ; иначе просто запоминает. */
+route('POST', '/api/questions/:id', async (q, p, b) => {
+  const id = Number(p.id), answer = String(b.answer || '').trim();
+  if (b.ignore) { ignoreQuestion(id); return { ok: true }; }
+  if (!answer) throw httpError(400, 'Напишите ответ');
+  if (!getQuestion(id)?.live) { answerQuestion(id, answer); return { ok: true, remembered: true }; }
+  const r = await passAnswer(id, answer);
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
 });
+route('POST', '/api/contacts/:id/requisites', async (q, p, b) => { const r = await sendRequisites(Number(p.id), b.i); if (!r.ok) throw httpError(400, r.error); return r; });
 route('POST', '/api/teach', async (q, p, b) => ownerChat(String(b.text || ''), { via: 'panel' }));
 route('POST', '/api/teach/clear', () => { clearTeachHistory(); return { ok: true }; });
 route('POST', '/api/review', async (q, p, b) => dailyReview({ hours: Number(b.hours) || 24, force: true }));
 
-// характер бота: настройки, живой пример, единая инструкция, экзамен
-route('GET', '/api/character', () => {
-  const c = config();
-  return {
-    config: { persona: c.persona, care: c.care, behavior: { testPhones: c.behavior.testPhones } }, rollout: c.behavior.rollout,
-    testers: String(c.behavior.testPhones || '').split(/[,;\n]+/).filter((x) => x.replace(/\D/g, '').length >= 7).length,
-    instruction: getInstruction(), draft: getInstructionDraft(), canRestore: kvGet('instruction_history', []).length > 0,
-    exam: examLast(), examRunning: examRunning(), examCount: SCENARIOS.length,
-  };
-});
-/** Живой пример: ответ нового бота с настройками «на пробу». Никуда не отправляется и не сохраняется. */
-route('POST', '/api/character/try', async (q, p, b) => {
+/** Один ответ бота на одно сообщение: никуда не отправляется и не сохраняется. Для проверки после выкладки на сервер. */
+route('POST', '/api/behavior/try', async (q, p, b) => {
   const text = String(b.text || '').trim().slice(0, 2000);
   if (!text) throw httpError(400, 'Напишите, что говорит клиент');
   const over = Object.fromEntries(Object.entries(b.persona || {}).filter(([k]) => k in config().persona));
@@ -284,9 +345,9 @@ route('POST', '/api/character/try', async (q, p, b) => {
   const r = await composeReply(c, [m], [m], { purpose: 'exam', over });
   if (!r.ok) throw httpError(400, `ИИ не ответил: ${r.message}`);
   const pp = persona(over);
-  return { parts: splitReply(r.text, Math.max(1, Number(pp.maxParts) || 2)), handoff: r.out.handoff?.needed ? r.out.handoff.reason : '', seconds: Math.round(replyAfterMs(r.text, pp) / 1000) };
+  return { parts: splitReply(r.text, Math.max(1, Number(pp.maxParts) || 2)), handoff: r.out.handoff?.needed ? r.out.handoff.reason : '', askOwner: r.out.ask_owner?.question || '', urgent: !!r.out.urgent, problems: r.problems, seconds: Math.round(replyAfterMs(r.text, pp) / 1000) };
 });
-route('POST', '/api/character/rollout', (q, p, b) => {
+route('POST', '/api/behavior/rollout', (q, p, b) => {
   if (b.all && !getInstruction()) throw httpError(400, 'Сначала примите единую инструкцию: без неё новый бот не знает ваших условий');
   patchConfig({ behavior: { rollout: b.all ? 'all' : 'testers' } });
   const n = b.all ? archiveAbsorbed() : unarchiveAbsorbed();
@@ -298,6 +359,8 @@ route('POST', '/api/instruction', async (q, p, b) => {
     : b.action === 'drop' ? dropInstructionDraft()
       : b.action === 'restore' ? restoreInstruction()
         : b.action === 'compose' ? await composeInstruction(String(b.text || '').trim())
+          // готовый текст: владелец увидит его в Telegram-помощнике с кнопкой «Принять»
+          : b.action === 'propose' ? await as400(() => { saveInstructionDraft(b.text, { absorb: (b.absorb || []).map(Number).filter(Boolean), notes: b.notes }); notifyOwner('instruction', '📘 Есть новый вариант инструкции бота. Проверьте и примите его в панели: «Поведение бота» → «Инструкция».'); return { ok: true }; })()
           : b.action === 'save' ? await as400(() => { editInstruction(b.text); return { ok: true }; })() : { ok: false, error: 'Нет такого действия' };
   if (!r.ok) throw httpError(400, r.error);
   return { ok: true };
@@ -377,7 +440,7 @@ route('POST', '/api/sourcings/:id/send', async (q, p) => {
 route('POST', '/api/sourcings/:id/summary', async (q, p) => ({ ok: await sendSummary(Number(p.id)) }));
 route('POST', '/api/sourcings/:id/close', (q, p) => { dropSourcing(Number(p.id)); return { ok: true }; });
 route('POST', '/api/offers/:id/reject', (q, p) => { rejectOffer(Number(p.id)); return { ok: true }; });
-const as400 = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw httpError(400, e.message); } };
+function as400(fn) { return async (...a) => { try { return await fn(...a); } catch (e) { throw httpError(400, e.message); } }; }
 route('POST', '/api/tguser/login', as400(async (q, p, b) => ({ ok: true, status: await tgUser.beginLogin(b.phone) })));
 route('POST', '/api/tguser/code', as400(async (q, p, b) => ({ ok: true, status: await tgUser.submitCode(b.code) })));
 route('POST', '/api/tguser/password', as400(async (q, p, b) => ({ ok: true, status: await tgUser.submitPassword(b.password) })));

@@ -14,7 +14,7 @@ import { aiStatus, aiLimitsShort } from './ai/providers.mjs';
 import { pricesIn } from './text.mjs';
 
 // поздние импорты (чтобы не было круговых зависимостей при запуске)
-const lazy = { care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
+const lazy = { asks: () => import('./asks.mjs'), prices: () => import('./prices.mjs'), behavior: () => import('./behavior.mjs'), calendar: () => import('./calendar.mjs'), care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
 
 let api = null;                 // для проверок можно подменить
 let running = false, stopFlag = false, abort = null, offset = 0;
@@ -157,6 +157,59 @@ async function reviseForOwner(id, words, replyTo) {
   return showClientDraft(id, { fresh: true });
 }
 
+// ---------- ответ владельца на вопрос бота ----------
+async function answerForOwner(id, text, replyTo) {
+  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+  const r = await (await lazy.asks()).passAnswer(id, text);
+  if (!r.ok) {
+    if (!r.asIs) return send(`❌ ${r.error}`, { replyTo });
+    const key = crypto.randomBytes(4).toString('hex');
+    pending.set(key, { ...r.asIs, questionId: id });
+    return send(`⚠️ ${r.error}. Отправить клиенту ваш текст как есть?\n\n«${r.asIs.text.slice(0, 1500)}»`, { replyTo, buttons: [[{ text: '✅ Отправить', callback_data: `s:${key}:ok` }, { text: '✖️ Не надо', callback_data: `s:${key}:no` }]] });
+  }
+  const said = r.sent ? `✅ Передал: ${r.name}\n«${r.sent}»` : r.name ? 'Клиенту это уже не нужно, поэтому не писал.' : '👍';
+  return send(`${said}${r.remembered ? `\n\n🧠 Запомнил для всех:\n${r.remembered}` : ''}`, { replyTo, buttons: r.lessonId ? [[{ text: '↩️ Не запоминать', callback_data: `l:${r.lessonId}:no` }]] : null });
+}
+
+// ---------- «Понял так»: изменение поведения ждёт «Применить» ----------
+export async function showProposal(id) {
+  const b = await lazy.behavior();
+  const p = b.getProposal(id);
+  if (!p || p.status !== 'pending') return send('Это предложение уже неактуально.');
+  const m = await send(b.proposalText(p), { buttons: [[{ text: '✅ Применить', callback_data: `a:${p.id}:ok` }, { text: '✖️ Не надо', callback_data: `a:${p.id}:no` }]] });
+  if (m) { link(m.message_id, { b: p.id }); update('proposals', p.id, { tg_msg: m.message_id }); }
+  return m;
+}
+async function reviseProposalForOwner(id, words, replyTo) {
+  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+  const r = await (await lazy.behavior()).reviseProposal(id, words, { notify: true });
+  return send(r.id ? `Понял так: ${r.understood}\nГотовлю пример ответа, пришлю сюда.` : `${r.understood}\n\nМенять тут нечего.`, { replyTo });
+}
+
+// ---------- «было — стало»: цены и сведения об отелях ждут «Верно» ----------
+export async function showUpdates(batch, { each = false } = {}) {
+  const pr = await lazy.prices();
+  const list = pr.pendingUpdates(batch);
+  if (!list.length) return send('По этому прайсу всё уже решено.');
+  const good = list.filter((u) => !u.now.fresh);
+  if (each || list.length === 1) {
+    for (const u of list) await send(pr.updateText(u), { buttons: [[...(u.now.fresh ? [] : [{ text: '✅ Верно', callback_data: `n:${u.id}:ok` }]), { text: u.now.fresh ? 'Понятно' : '✖️ Не менять', callback_data: `n:${u.id}:no` }]] });
+    return null;
+  }
+  return send(`💰 Было — стало. Проверьте: новые цены бот назовёт только после «Верно».\n\n${list.map(pr.updateText).join('\n\n')}`, { buttons: [
+    good.length ? [{ text: `✅ Верно, изменить: ${good.length}`, callback_data: `n:b${batch}:ok` }] : [],
+    [{ text: '👀 По одному', callback_data: `n:b${batch}:each` }, { text: '✖️ Ничего не менять', callback_data: `n:b${batch}:no` }]] });
+}
+/** «Номер» без числа мест: спрашиваем про отели по одному, пока не кончатся. */
+export async function askRooms() {
+  const k = await import('./knowledge.mjs');
+  const list = k.listHotels({ activeOnly: true }).filter(k.vagueRoom);
+  if (!list.length) return send('Во всех прайсах понятно, на сколько человек номер 👍');
+  const h = list[0];
+  return send(`🛏 ${h.name}: в прайсе просто «номер». На сколько он человек?\n${list.length > 1 ? `Осталось отелей: ${list.length}. ` : ''}Отвечаете один раз, бот запомнит.\n\n${String(h.prices).split('\n').slice(0, 3).join('\n')}`, { buttons: [
+    k.ROOM_SIZES.slice(0, 3).map((x, i) => ({ text: x, callback_data: `n:r${h.id}:${i}` })), k.ROOM_SIZES.slice(3).map((x, i) => ({ text: x, callback_data: `n:r${h.id}:${i + 3}` }))] });
+}
+
 // ---------- исправить ответ бота ----------
 async function showFix(contactId, before = 1e12) {
   const m = get("SELECT * FROM messages WHERE contact_id = ? AND author = 'bot' AND media_kind = '' AND id < ? ORDER BY id DESC LIMIT 1", contactId, before);
@@ -171,7 +224,7 @@ export async function showInstruction() {
   const i = await lazy.instruction();
   const d = i.getInstructionDraft();
   const cur = i.getInstruction();
-  if (!d) return send(cur ? `📘 Единая инструкция бота:\n\n${cur.text}\n\nЧтобы поменять, просто напишите мне, что изменить. Править текст целиком удобнее в панели: «Характер».` : 'Единой инструкции пока нет. Пришлите мне длинным сообщением, как бот должен работать, — соберу её и покажу вам.');
+  if (!d) return send(cur ? `📘 Единая инструкция бота:\n\n${cur.text}\n\nЧтобы поменять, просто напишите мне, что изменить. Править текст целиком удобнее в панели: «Поведение бота» → «Инструкция».` : 'Единой инструкции пока нет. Пришлите мне длинным сообщением, как бот должен работать, — соберу её и покажу вам.');
   return send(`📘 Новый вариант единой инструкции${d.notes ? `\n\n${d.notes}` : ''}\n\n———\n${d.text}\n———\n\nПринять? До этого бот работает по прежней.`, { buttons: [[{ text: '✅ Принять', callback_data: 'i:ok' }, { text: '✖️ Не надо', callback_data: 'i:no' }]] });
 }
 
@@ -294,7 +347,7 @@ async function replyToDraft(id, text, { voice = false, replyTo } = {}) {
 
 async function showSourcingDraft(s) {
   const { sourcingDraftText } = await lazy.broker();
-  return send(sourcingDraftText(s), { buttons: [[{ text: '📤 Отправить поставщикам', callback_data: `r:${s.id}:ok` }, { text: '✖️ Не надо', callback_data: `r:${s.id}:no` }], [{ text: '📖 Переписка с клиентом', callback_data: `c:${s.contact_id}:open` }]] });
+  return send(sourcingDraftText(s), { buttons: [[{ text: '📤 Отправить в группу', callback_data: `r:${s.id}:ok` }, { text: '✖️ Не надо', callback_data: `r:${s.id}:no` }], [{ text: '📖 Переписка с клиентом', callback_data: `c:${s.contact_id}:open` }]] });
 }
 
 /** Уведомление владельцу (зовёт notify.mjs). */
@@ -332,6 +385,21 @@ export async function notify(type, text, contactId = null, extra = {}) {
       await send(text, { buttons: [[{ text: '👋 Личный', callback_data: `k:${contactId}:p` }, { text: '👤 Клиент', callback_data: `k:${contactId}:c` }], [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]], contactId });
     } else if (type === 'remind' && contactId) {
       await send(text + REPLY_HINT, { buttons: contactButtons(contactId), contactId });
+    } else if (type === 'question' && extra.questionId) {
+      await send(text, { questionId: extra.questionId, buttons: [
+        extra.topic === 'discount' ? [{ text: '🚫 Скидки нет', callback_data: `q:${extra.questionId}:nodisc` }] : [],
+        [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }, { text: '✋ Отвечу сам', callback_data: `c:${contactId}:mine` }, { text: 'Не важно', callback_data: `q:${extra.questionId}:no` }]] });
+    } else if (type === 'alert' && contactId) {
+      await send(text, { contactId, buttons: [[{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }, { text: '✋ Отвечу сам', callback_data: `c:${contactId}:mine` }]] });
+    } else if (type === 'requisites' && contactId) {
+      await send(text, { contactId, buttons: [...(extra.requisites || []).slice(0, 6).map((r) => [{ text: `💳 Отправить реквизиты: ${r.name}`.slice(0, 60), callback_data: `t:${contactId}:${r.i}` }]), [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]] });
+    } else if (type === 'proposal' && extra.proposalId) {
+      await showProposal(extra.proposalId);
+    } else if (type === 'prices' && extra.batch) {
+      await showUpdates(extra.batch);
+    } else if (type === 'rates') {
+      const m = await send(text);
+      if (m) link(m.message_id, { r: 1 });
     } else if (type === 'waiting') {
       await send(text, { buttons: (extra.contactIds || []).map((cid, i) => { const c = getContact(cid); return c ? [{ text: `📖 ${i + 1}. ${contactLabel(c)}`.slice(0, 60), callback_data: `c:${cid}:open` }] : []; }) });
     } else if (type === 'instruction') {
@@ -373,19 +441,20 @@ async function sendToClient(contactId, text, replyTo) {
   const { sendAsOwner } = await lazy.agent();
   const r = await sendAsOwner(contactId, text);
   const c = getContact(contactId);
-  return send(r.ok ? `✅ Отправлено ${c ? contactLabel(c) : 'клиенту'}. Бот в этом чате молчит ${config().behavior.ownerPauseHours} ч.` : `❌ Не отправилось: ${r.error}`, { replyTo });
+  return send(r.ok ? `✅ Отправлено ${c ? contactLabel(c) : 'клиенту'}. Напишет ещё, а вы заняты — через ${config().care?.draftAfterMin ?? 15} мин отвечу сам.` : `❌ Не отправилось: ${r.error}`, { replyTo });
 }
 
 // ---------- команды ----------
 const HELP = `Я ваш помощник Вакиль. Что я умею:
 • присылаю важное: клиент готов бронировать, сообщил об оплате, я не знаю ответа, отчёты;
 • ответьте (reply) на моё сообщение о клиенте — текст уйдёт клиенту;
-• если вы ведёте чат сами и клиент ждёт — пришлю готовый черновик: «Отправить», «Изменить», «Не надо»;
+• чего не знаю — спрошу вас: ответьте текстом или голосом, клиенту передам сам и запомню;
+• вы вели чат сами и замолчали, а клиент ждёт — через 15 минут отвечу сам; нажали «Отвечу сам» — пришлю черновик;
 • в «📖 Переписка» выбираете для каждого чата: бот отвечает сам, готовит черновик вам или молчит; там же «Исправить ответ»;
 • фото или видео отеля с его названием в подписи — сохраню и буду отправлять клиентам; ссылку Google Maps — вместе с названием отеля;
-• пишите или говорите голосом: «запомни: в Рамадан минимум 5 ночей», «сколько броней за неделю?», «выключи бота»;
-• пришлите фото или текст прайса — разнесу по отелям;
-• пришлите документ (PDF, Word, Excel, текст) — прайс, условия, описание отелей, инструкцию: цены разнесу по отелям, остальное запомню. Подпись к файлу тоже прочитаю: «цены до 31 марта»;
+• пишите или говорите голосом: «в Рамадан минимум 5 ночей», «сколько броней за неделю?», «выключи бота». Новое правило покажу на примере, работать начнёт после «Применить»;
+• пришлите фото или текст прайса — покажу «было — стало», цены поменяются после «Верно»;
+• пришлите документ (PDF, Word, Excel, текст) — прайс, условия, описание отелей, инструкцию: цены покажу на проверку, остальное запомню. Подпись к файлу тоже прочитаю: «цены до 31 марта»;
 • пришлите файлы «Экспорт чата» из WhatsApp — изучу, как вы отвечаете клиентам;
 • поставщикам сам не пишу: присылаю черновик — «Отправить», «Изменить» или «Не надо». Ответьте на черновик по-арабски — отправлю ваш текст, по-русски — перепишу.
 
@@ -393,7 +462,8 @@ const HELP = `Я ваш помощник Вакиль. Что я умею:
 /status — как дела у бота
 /chats — кто ждёт вашего ответа
 /suppliers — поставщики: черновики, стоп, кого ведёте сами
-/learn — уроки и вопросы без ответа
+/learn — предложения бота и вопросы, на которые нужен ваш ответ
+/rooms — на сколько человек номер, если в прайсе не сказано
 /instruction — единая инструкция бота
 /exam — экзамен: как бот отвечает типичным клиентам
 /report — сводка за 7 дней
@@ -401,7 +471,7 @@ const HELP = `Я ваш помощник Вакиль. Что я умею:
 /study — изучить вашу переписку заново`;
 
 const COMMANDS = [
-  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Уроки и вопросы без ответа'], ['instruction', 'Единая инструкция бота'], ['exam', 'Экзамен бота'],
+  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Предложения и вопросы'], ['rooms', 'На сколько человек номер'], ['instruction', 'Единая инструкция бота'], ['exam', 'Экзамен бота'],
   ['report', 'Сводка за 7 дней'], ['pause', 'Не отвечать клиентам'], ['resume', 'Снова отвечать клиентам'], ['study', 'Изучить мою переписку'], ['help', 'Что я умею'],
 ];
 
@@ -458,13 +528,17 @@ async function cmdChats() {
 
 async function cmdLearn() {
   const props = all("SELECT * FROM lessons WHERE status = 'proposed' ORDER BY id LIMIT 20");
+  const wait = all("SELECT id FROM proposals WHERE status = 'pending' ORDER BY id LIMIT 10");
+  const batches = all("SELECT DISTINCT batch FROM hotel_updates WHERE status = 'pending' ORDER BY id LIMIT 5");
+  for (const p of wait) await showProposal(p.id);
+  for (const b of batches) await showUpdates(b.batch);
   const qs = all("SELECT * FROM questions WHERE status = 'open' ORDER BY id DESC LIMIT 10");
-  if (!props.length && !qs.length) return send('Новых уроков и вопросов нет 👍');
+  if (!props.length && !qs.length) return wait.length || batches.length ? null : send('Новых предложений и вопросов нет 👍');
   if (props.length) {
     await send(`💡 Предлагаю запомнить (${props.length}). Проверьте цены и сроки — могли устареть.`, { buttons: props.length > 1 ? [[{ text: '✅ Одобрить все', callback_data: 'l:all' }]] : null });
     for (const l of props) await send(`• ${l.text}${l.why ? `\n(${l.why})` : ''}`, { buttons: [[{ text: '✅ Да', callback_data: `l:${l.id}:ok` }, { text: '❌ Нет', callback_data: `l:${l.id}:no` }]] });
   }
-  for (const q of qs) await send(`❓ Клиент спросил, а я не знал ответа:\n«${q.text}»\n\n↩️ Ответьте на это сообщение — запомню ответ.`, { questionId: q.id, buttons: [[{ text: 'Не важно', callback_data: `q:${q.id}:skip` }]] });
+  for (const q of qs) await send(`❓ Клиент спросил, а я не знал ответа:\n«${q.text}»\n\n↩️ Ответьте на это сообщение — ${q.live ? 'передам клиенту и запомню' : 'запомню ответ'}.`, { questionId: q.id, buttons: [[{ text: 'Не важно', callback_data: `q:${q.id}:skip` }]] });
 }
 
 async function cmdReport() {
@@ -489,7 +563,14 @@ async function ownerText(text, { images = [], replyTo } = {}) {
   const r = await ownerChat(text, { via: 'telegram', images });
   if (r.instruction) { await send(r.reply, { replyTo }); return showInstruction(); }
   // что сделано на самом деле — отдельной строкой, чтобы слова помощника не расходились с делом
-  return send(`${r.reply || 'Готово.'}${r.done?.length ? `\n\n✔️ Сделал: ${r.done.join('; ')}` : ''}`, { replyTo });
+  await send(`${r.reply || 'Готово.'}${r.done?.length ? `\n\n✔️ Сделал: ${r.done.join('; ')}` : ''}${r.proposal ? '\n\nГотовлю пример ответа: пришлю с кнопкой «Применить».' : ''}`, { replyTo });
+  for (const q of r.pass || []) {   // ответ на вопрос клиента, который ждёт: уходит только после «Передать»
+    const key = crypto.randomBytes(4).toString('hex');
+    pending.set(key, { questionId: q.id, text: q.answer });
+    await send(`Клиент спрашивал: «${q.question}»\nПередать ему: «${q.answer}»?`, { buttons: [[{ text: '✅ Передать', callback_data: `s:${key}:ok` }, { text: '✖️ Не надо', callback_data: `s:${key}:no` }]] });
+  }
+  if (r.batch) await showUpdates(r.batch);
+  return null;
 }
 
 export async function handleUpdate(u) {
@@ -534,6 +615,11 @@ export async function handleUpdate(u) {
         pending.set(key, { draftId: replyLink.e, text });
         return send(`🎤 Понял так:\n«${text}»\n\nОтправить клиенту?`, { replyTo: m.message_id, buttons: [[{ text: '✅ Отправить', callback_data: `s:${key}:ok` }, { text: '✖️ Отмена', callback_data: `s:${key}:no` }]] });
       }
+      if (replyLink?.q) {
+        const key = crypto.randomBytes(4).toString('hex');
+        pending.set(key, { questionId: replyLink.q, text });
+        return send(`🎤 Понял так:\n«${text}»\n\nПередать клиенту?`, { replyTo: m.message_id, buttons: [[{ text: '✅ Передать', callback_data: `s:${key}:ok` }, { text: '✖️ Отмена', callback_data: `s:${key}:no` }]] });
+      }
       // голосовой ответ клиенту — сначала покажем, что поняли
       if (replyLink?.c) {
         const key = crypto.randomBytes(4).toString('hex');
@@ -547,10 +633,11 @@ export async function handleUpdate(u) {
     if (text && !m.photo && !m.document) {
       if (replyLink?.e) return sendDraftToClient(replyLink.e, text, m.message_id);
       if (replyLink?.ee) return reviseForOwner(replyLink.ee, text, m.message_id);
+      if (replyLink?.b) return reviseProposalForOwner(replyLink.b, text, m.message_id);
       if (replyLink?.f) {
         await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
-        await (await lazy.learning()).correctMessage(replyLink.f, text);
-        return send('Запомнил: в похожих случаях отвечу так 👍', { replyTo: m.message_id });
+        const r = await (await lazy.behavior()).teachFromMessage(replyLink.f, text, { source: 'telegram', notify: true });
+        return send(r.id ? `Понял так: ${r.understood}\nГотовлю пример ответа, пришлю сюда.` : r.understood, { replyTo: m.message_id });
       }
     }
     // ответ на черновик поставщику → свой текст или «перепиши так»
@@ -562,11 +649,15 @@ export async function handleUpdate(u) {
       const r = await dealStatusText(replyLink.d, text);
       return send(r.ok ? `Текст для статуса WhatsApp:\n\n${r.text}` : r.text, { replyTo: m.message_id });
     }
-    // ответ на вопрос без ответа → бот запоминает
-    if (replyLink?.q && text) {
-      const { answerQuestion } = await lazy.learning();
-      answerQuestion(replyLink.q, text);
-      return send('Запомнил 👍', { replyTo: m.message_id });
+    // ответ на вопрос бота → бот передаёт клиенту и запоминает
+    if (replyLink?.q && text && !m.photo && !m.document) return answerForOwner(replyLink.q, text, m.message_id);
+    // новый курс
+    if (replyLink?.r && text) {
+      const cal = await lazy.calendar();
+      const n = cal.parseRates(text);
+      if (n.rub === undefined && n.usdt === undefined) return send('Не понял число. Напишите, например: 22,5', { replyTo: m.message_id });
+      cal.setRates(n);
+      return send(`💱 Записал: ${cal.ratesHuman()}. Бот уже считает по нему.`, { replyTo: m.message_id });
     }
     // команды
     const cmd = /^\/(\w+)/.exec(text || '')?.[1];
@@ -579,6 +670,7 @@ export async function handleUpdate(u) {
       if (cmd === 'instruction') return showInstruction();
       if (cmd === 'exam') return cmdExam();
       if (cmd === 'suppliers') return cmdSuppliers();
+      if (cmd === 'rooms') return askRooms();
       if (cmd === 'pause') { patchConfig({ behavior: { botEnabled: false } }); return send(`⏸ Бот не отвечает клиентам — отвечаете вы. Включить: /resume\n\nПоставщикам бот и так сам не пишет — только черновики вам. Остановить и черновики: /suppliers`); }
       if (cmd === 'resume') { patchConfig({ behavior: { botEnabled: true } }); return send('▶️ Бот снова отвечает клиентам.'); }
       if (cmd === 'study') {
@@ -599,7 +691,7 @@ export async function handleUpdate(u) {
     }
     if (m.document) {
       const name = m.document.file_name || 'документ';
-      if ((m.document.file_size || 0) > 20 * 1024 * 1024) return send('Файл больше 20 МБ — Telegram не даёт боту его скачать. Загрузите его в панели: «Обучение → Документы для обучения».', { replyTo: m.message_id });
+      if ((m.document.file_size || 0) > 20 * 1024 * 1024) return send('Файл больше 20 МБ — Telegram не даёт боту его скачать. Загрузите его в панели: «Отели и знания» → «Документы».', { replyTo: m.message_id });
       const isChat = /\.(zip|json)$/i.test(name);
       const docs = await lazy.documents();
       if (!isChat && !/\.txt$/i.test(name)) { const problem = docs.docProblem(name); if (problem) return send(problem, { replyTo: m.message_id }); }
@@ -631,7 +723,10 @@ async function learnDocument(name, buf, note, replyTo) {
   if (r.duplicate) return send(`Этот документ я уже читал:\n\n${docs.resultText(await r.done)}`, { replyTo });
   await send(`📄 Читаю «${name}»… Обычно это 1–3 минуты.`, { replyTo });
   const typing = setInterval(() => call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {}), 5000);
-  try { return await send(docs.resultText(await r.done), { replyTo }); } finally { clearInterval(typing); }
+  let d;
+  try { d = await r.done; } finally { clearInterval(typing); }
+  await send(docs.resultText(d), { replyTo });
+  if (d?.result?.batch) await showUpdates(d.result.batch);
 }
 
 async function studyExport(name, buf) {
@@ -639,7 +734,7 @@ async function studyExport(name, buf) {
   const batch = 'tg' + Date.now();
   study.stageUpload(batch, name, buf);
   const r = study.finishUpload(batch);
-  if (r.needOwner) return send(`В чате несколько авторов: ${r.authors.join(', ')}. Какое имя ваше? Напишите его в панели (Обучение → Загрузить экспорт) — или пришлите сразу несколько чатов, я пойму сам.`);
+  if (r.needOwner) return send(`В чате несколько авторов: ${r.authors.join(', ')}. Какое имя ваше? Напишите его в панели («Отели и знания» → «Как вы пишете клиентам») — или пришлите сразу несколько чатов, я пойму сам.`);
   if (!r.ok) return send(r.error);
   if (!r.chats) return send(r.tooOld ? `Переписка старше ${r.months} мес. — не беру (срок меняется в настройках).` : 'Этот чат уже был загружен.');
   study.runStudy({ mode: 'full' }).catch(() => {});
@@ -657,10 +752,10 @@ async function onCallback(q) {
       if (!c) note = 'Клиента уже нет';
       else if (action === 'open') await showChat(cid);
       else if (action === 'fix') await showFix(cid);
-      else if (action === 'mine') { update('contacts', cid, { paused_until: Date.now() + Number(config().behavior.ownerPauseHours || 12) * 3600000, attention: 0 }); note = `Бот молчит в этом чате ${config().behavior.ownerPauseHours} ч`; }
-      else if (action === 'bot') { update('contacts', cid, { paused_until: 0, mode: 'bot' }); note = 'Бот снова отвечает этому клиенту'; }
+      else if (action === 'mine') { const until = Date.now() + Number(config().behavior.ownerPauseHours || 12) * 3600000; update('contacts', cid, { paused_until: until, hold_until: until, attention: 0 }); (await lazy.asks()).closeQuestions(cid, 'вы отвечаете сами'); note = `Хорошо, бот молчит ${config().behavior.ownerPauseHours} ч. Клиент будет ждать — пришлю вам черновик`; }
+      else if (action === 'bot') { update('contacts', cid, { paused_until: 0, hold_until: 0, mode: 'bot' }); note = 'Бот снова отвечает этому клиенту'; }
       else if (action === 'done') { update('contacts', cid, { attention: 0, attention_reason: '' }); note = 'Отмечено: решено'; }
-      else if (action === 'think') { update('contacts', cid, { paused_until: 0 }); (await lazy.agent()).think(cid).catch(() => {}); note = 'Бот думает над ответом'; }
+      else if (action === 'think') { update('contacts', cid, { paused_until: 0, hold_until: 0 }); (await lazy.agent()).think(cid).catch(() => {}); note = 'Бот думает над ответом'; }
     } else if (kind === 'p') {
       const p = get('SELECT * FROM payments WHERE id = ?', Number(id));
       if (!p) note = 'Оплата не найдена';
@@ -675,13 +770,41 @@ async function onCallback(q) {
       else if (id === 'all') { const n = run("UPDATE lessons SET status = 'active' WHERE status = 'proposed'").changes; note = `Одобрено уроков: ${n}`; }
       else { run('UPDATE lessons SET status = ? WHERE id = ?', action === 'ok' ? 'active' : 'rejected', Number(id)); note = action === 'ok' ? 'Запомнил' : 'Не буду'; }
     } else if (kind === 'q') {
-      run("UPDATE questions SET status = 'ignored' WHERE id = ?", Number(id)); note = 'Хорошо, пропускаю';
+      if (action === 'nodisc') await answerForOwner(Number(id), 'Скидки нет, это окончательная цена', q.message?.message_id);
+      else { (await lazy.asks()).ignoreQuestion(Number(id)); note = 'Хорошо, пропускаю'; }
+    } else if (kind === 't') {
+      const r = await (await lazy.asks()).sendRequisites(Number(id), action);
+      note = r.ok ? `Реквизиты «${r.name}» отправлены: ${r.to}` : `Не отправилось: ${r.error}`;
+    } else if (kind === 'a') {
+      const b = await lazy.behavior();
+      const p = b.getProposal(Number(id));
+      if (action === 'ok') {
+        const r = b.applyProposal(Number(id));
+        if (r.ok) await send(`✅ Применил:\n${b.changeLines(b.getProposal(Number(id))).map((x) => `• ${x}`).join('\n')}`, { buttons: [[{ text: '↩️ Отменить', callback_data: `a:${id}:undo` }]] });
+        else note = r.error;
+      } else if (action === 'undo') { const r = b.undoProposal(Number(id)); note = r.ok ? 'Вернул, как было' : r.error; }
+      else { if (p) b.skipProposal(p.id); note = 'Хорошо, не меняю'; }
+    } else if (kind === 'n') {
+      const pr = await lazy.prices();
+      if (id[0] === 'r') {
+        const k = await import('./knowledge.mjs');
+        k.saveHotel({ id: Number(id.slice(1)), room_size: k.ROOM_SIZES[Number(action)] || '' });
+        note = `Запомнил: ${k.ROOM_SIZES[Number(action)]}`;
+        setTimeout(() => askRooms().catch(() => {}), 300).unref?.();
+      } else if (id[0] === 'b') {
+        const batch = id.slice(1);
+        if (action === 'each') await showUpdates(batch, { each: true });
+        else if (action === 'ok') { const r = pr.applyBatch(batch); note = `Изменил: ${r.done.length}${r.done.length ? '. Бот уже называет новые цены' : ''}${r.failed.length ? `\nНе изменил:\n${r.failed.join('\n')}` : ''}`; }
+        else { pr.skipBatch(batch); note = 'Хорошо, всё оставил как было'; }
+      } else if (action === 'ok') { const r = pr.applyUpdate(Number(id)); note = r.ok ? `${r.isNew ? 'Добавил' : 'Изменил'}: ${r.name}` : r.error; }
+      else { pr.skipUpdate(Number(id)); note = 'Не меняю'; }
     } else if (kind === 's') {
       const pnd = pending.get(id);
       pending.delete(id);
       if (!pnd) note = 'Уже неактуально';
       else if (action === 'ok' && pnd.draftId) await sendDraftToClient(pnd.draftId, pnd.text, q.message?.message_id);
-      else if (action === 'ok') await sendToClient(pnd.contactId, pnd.text, q.message?.message_id);
+      else if (action === 'ok' && pnd.questionId && !pnd.contactId) await answerForOwner(pnd.questionId, pnd.text, q.message?.message_id);
+      else if (action === 'ok') { if (pnd.questionId) (await lazy.asks()).ignoreQuestion(pnd.questionId); await sendToClient(pnd.contactId, pnd.text, q.message?.message_id); }
       else note = 'Не отправляю';
     } else if (kind === 'd') {
       (await lazy.broker()).rejectOffer(Number(id)); note = 'Хорошо, пропускаю это предложение';
@@ -771,7 +894,7 @@ async function onCallback(q) {
   } catch (e) { note = 'Ошибка: ' + e.message; }
   await call('answerCallbackQuery', { callback_query_id: q.id, text: note.slice(0, 190) }).catch(() => {});
   // у сообщений с решением (оплата, урок, отправка) убираем кнопки и дописываем итог; остальное — короткой подсказкой
-  const final = ['p', 's', 'q', 'd', 'k', 'r', 'i', 'v', 'x'].includes(kind) || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
+  const final = ['p', 's', 'q', 'd', 'k', 'r', 'i', 'v', 'x', 't', 'n', 'a'].includes(kind) || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
   if (final && q.message) {
     await call('editMessageReplyMarkup', { chat_id: owner(), message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     if (note) await send(`✔️ ${note}`, { replyTo: q.message.message_id }).catch(() => {});

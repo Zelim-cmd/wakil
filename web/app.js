@@ -132,7 +132,8 @@ async function refreshOverview() {
   $('#brandSub').textContent = OV.business ? `ИИ-консультант «${OV.agentName}»` : 'ИИ-консультант';
   $('#b-chats').textContent = OV.counts.attention || '';
   $('#b-bookings').textContent = OV.counts.claimed || '';
-  $('#b-learn').textContent = (OV.counts.proposals + OV.counts.questions) || '';
+  $('#b-behavior').textContent = (OV.counts.proposals + OV.counts.questions) || '';
+  $('#b-knowledge').textContent = OV.counts.hotelCheck || '';
   const bs = $('#b-studio'); if (bs) bs.textContent = OV.counts.studioReady || '';
   $('#botSwitch').checked = OV.botEnabled;
   $('#botSwitchText').textContent = OV.botEnabled ? 'Бот включён' : 'Бот выключен';
@@ -152,12 +153,12 @@ PAGES.home = async () => {
   const steps = [
     [o.aiLast?.ok, 'Подключите ИИ — Claude или ChatGPT по подписке', '#connect'],
     [o.knowledgeFilled, 'Расскажите боту о компании, оплате и частых вопросах', '#knowledge'],
-    [o.counts.hotels > 0, 'Добавьте отели и цены (можно просто вставить прайс в «Обучение»)', '#knowledge'],
-    [o.tested, 'Поговорите с ботом как клиент и поправьте ответы', '#test'],
+    [o.counts.hotels > 0, 'Добавьте отели и цены (загрузите прайс файлом)', '#knowledge'],
+    [o.tested, 'Поговорите с ботом как клиент и поправьте ответы', '#behavior'],
     [o.telegramBound, 'Подключите Telegram-помощника: уведомления, ответы клиентам и управление ботом с телефона', '#connect'],
     [wa, 'Подключите WhatsApp — бот загрузит вашу прошлую переписку', '#connect'],
-    [o.study?.last && !o.study.last.empty, o.study?.running ? `Бот изучает, как вы пишете клиентам… ${o.study.done}/${o.study.total}` : 'Бот изучает, как вы пишете клиентам, и пишет так же', '#learn'],
-    [o.botEnabled, 'Включите бота для клиентов (переключатель внизу слева), когда ответы в «Проверить бота» вам нравятся', '#test'],
+    [o.study?.last && !o.study.last.empty, o.study?.running ? `Бот изучает, как вы пишете клиентам… ${o.study.done}/${o.study.total}` : 'Бот изучает, как вы пишете клиентам, и пишет так же', '#knowledge'],
+    [o.botEnabled, 'Включите бота для клиентов (переключатель внизу слева), когда ответы в пробном чате вам нравятся', '#behavior'],
     [ch.instagram?.state === 'connected', 'Подключите Instagram (по желанию)', '#connect'],
   ];
   const allDone = steps.slice(0, -1).every((s) => s[0]);
@@ -171,8 +172,9 @@ PAGES.home = async () => {
         ${att.length ? att.slice(0, 8).map((c) => `<a class="chat-item att" href="#chat/${c.id}"><div class="t"><b>${esc(nameOf(c))}</b><small class="muted">${fTime(c.last_at)}</small></div><div class="s">🔔 ${esc(c.attention_reason)}</div></a>`).join('') : '<p class="muted">Никто не ждёт — бот справляется.</p>'}
         <div class="row" style="margin-top:10px">
           ${o.counts.claimed ? `<a class="btn sm" href="#bookings">💰 Проверить оплаты: ${o.counts.claimed}</a>` : ''}
-          ${o.counts.questions ? `<a class="btn sm" href="#learn">❓ Вопросы без ответа: ${o.counts.questions}</a>` : ''}
-          ${o.counts.proposals ? `<a class="btn sm" href="#learn">💡 Бот предлагает уроков: ${o.counts.proposals}</a>` : ''}
+          ${o.counts.questions ? `<a class="btn sm" href="#behavior/questions">❓ Вопросы без ответа: ${o.counts.questions}</a>` : ''}
+          ${o.counts.proposals ? `<a class="btn sm" href="#behavior">🧠 Ждут «Применить»: ${o.counts.proposals}</a>` : ''}
+          ${o.counts.hotelCheck ? `<a class="btn sm" href="#knowledge">🏨 Отели, было — стало: ${o.counts.hotelCheck}</a>` : ''}
         </div>
       </div>
       <div class="card">
@@ -256,10 +258,12 @@ async function openChat(id) {
         ${c.kind === 'personal' ? '<div class="note info" style="margin-top:8px">👋 Личный чат: бот его не читает и не отвечает. <button class="btn sm" data-kind="client">Это клиент</button></div>' : ''}
         <div class="row" style="margin-top:8px">
           <label class="row small" style="margin:0">Кто отвечает: <select id="cBot" style="width:auto">${[['bot', '🤖 Бот сам'], ['draft', '✍️ Черновик мне'], ['owner', '🔇 Бот молчит']].map(([k, v]) => `<option value="${k}" ${(c.mode || 'bot') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-          ${paused && c.mode === 'bot' ? `<span class="tag gold">молчит до ${fTime(c.paused_until)}, потому что вы ответили сами</span><button class="btn sm" id="cResume">Вернуть бота сейчас</button>` : ''}
+          ${paused && c.mode === 'bot' ? `<span class="tag gold">${c.hold_until > Date.now() ? `не вмешивается до ${fTime(c.hold_until)}` : 'ведёте вы, замолчите — бот ответит сам'}</span><button class="btn sm" id="cResume">Вернуть бота сейчас</button>${c.hold_until > Date.now() ? '' : '<button class="btn sm" id="cHold">Отвечу сам</button>'}` : ''}
         </div>
       </div>
       <div class="msgs" id="msgs"></div>
+      ${(d.questions || []).map((q) => `<div class="note" style="margin:8px 12px 0"><b>❓ Бот ждёт вашего ответа:</b> ${esc(q.text)}<div class="row" style="margin-top:6px"><input class="grow" data-qa="${q.id}" placeholder="Ответьте боту, он передаст клиенту"><button class="btn sm primary" data-qsave="${q.id}">Передать</button></div></div>`).join('')}
+      ${(d.requisites || []).length && c.kind !== 'personal' ? `<div class="row small" style="padding:6px 12px 0">💳 ${d.requisites.map((r) => `<button class="btn sm" data-req="${r.i}">${esc(r.name)}</button>`).join('')}</div>` : ''}
       ${d.draft ? `<div class="note info" style="margin:8px 12px 0"><b>${d.draft.kind === 'followup' ? '💬 Клиент замолчал — черновик напоминания' : '✍️ Черновик ответа'}</b><textarea id="cdText" rows="3" style="margin:6px 0">${esc(d.draft.text)}</textarea><div class="row"><button class="btn sm primary" id="cdSend">Отправить</button><button class="btn sm" id="cdSkip">Не надо</button></div></div>` : ''}
       <div class="composer">
         <textarea id="ownerText" placeholder="Написать клиенту от себя… (Ctrl+Enter — отправить)"></textarea>
@@ -302,10 +306,13 @@ async function openChat(id) {
     await api(`/api/contacts/${id}`, { stage: e.target.value, lost_reason }); toast('Стадия сохранена');
   };
   $('#cBot').onchange = async (e) => { await api(`/api/contacts/${id}`, { mode: e.target.value }); toast({ bot: 'Бот снова отвечает этому клиенту', draft: 'Бот готовит ответы вам, отправляете вы', owner: 'В этом чате бот молчит — отвечаете вы' }[e.target.value]); openChat(id); };
+  $$('[data-qsave]').forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/questions/${b.dataset.qsave}`, { answer: $(`[data-qa="${b.dataset.qsave}"]`).value }); toast(r.sent ? 'Передал клиенту' : 'Запомнил'); refreshOverview(); openChat(id); })));
+  $$('[data-req]').forEach((b) => (b.onclick = () => { if (confirm(`Отправить клиенту реквизиты «${b.textContent}»?`)) busy(b, async () => { await api(`/api/contacts/${id}/requisites`, { i: Number(b.dataset.req) }); toast('Реквизиты отправлены'); openChat(id); }); }));
   if (d.draft) {
     $('#cdSend').onclick = (e) => busy(e.target, async () => { const text = $('#cdText').value.trim(); await api(`/api/client-drafts/${d.draft.id}`, text === d.draft.text ? {} : { text }); toast('Отправлено'); openChat(id); });
     $('#cdSkip').onclick = (e) => busy(e.target, async () => { await api(`/api/client-drafts/${d.draft.id}`, { skip: true }); openChat(id); });
   }
+  $('#cHold') && ($('#cHold').onclick = async () => { await api(`/api/contacts/${id}`, { hold: true }); toast('Бот не вмешивается. Клиент будет ждать — подготовит черновик'); openChat(id); });
   $('#cResume') && ($('#cResume').onclick = async () => { await api(`/api/contacts/${id}`, { resume: true }); openChat(id); });
   $$('[data-kind]').forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/contacts/${id}/kind`, { kind: b.dataset.kind }); toast(r.note); refreshOverview(); openChat(id); loadChatList(id); })));
   $('#cDone') && ($('#cDone').onclick = async () => { await api(`/api/contacts/${id}`, { attention: 0 }); refreshOverview(); openChat(id); loadChatList(id); });
@@ -343,26 +350,27 @@ function renderMessages(msgs, el = $('#msgs'), opts = {}) {
   if (el.dataset.key === key) return;
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80 || !el.dataset.key;
   el.dataset.key = key;
-  el.innerHTML = msgs.map((m) => `<div class="msg ${m.dir === 'out' ? 'out' : ''} ${m.author === 'owner' ? 'owner' : ''}">`
+  el.innerHTML = msgs.map((m) => m.author === 'system' ? `<div class="sys">${esc(m.text)}</div>` : `<div class="msg ${m.dir === 'out' ? 'out' : ''} ${m.author === 'owner' ? 'owner' : ''}">`
     + `${m.quoted ? `<div class="muted small" style="border-left:2px solid currentColor;padding-left:6px;margin-bottom:4px">${esc(m.quoted.slice(0, 140))}</div>` : ''}${mediaHtml(m)}<div class="mt">${esc(m.text)}</div>`
     + (m.corrected ? `<div class="corr">✎ Как надо: ${esc(m.corrected)}</div>` : '')
     + `<div class="meta">${m.author === 'bot' ? '🤖 бот' : m.author === 'owner' ? '👤 вы' : m.author === 'auto' ? '📱 автоприветствие' : ''} ${fTime(m.at)}`
-    + (m.author === 'bot' && !opts.noFix ? ` <span class="fix" data-fix="${m.id}">✎ Исправить</span>` : '') + '</div></div>').join('') + (opts.typing ? '<div class="typing">бот печатает…</div>' : '') || '<div class="empty">Сообщений пока нет</div>';
+    + (m.author === 'bot' && !opts.noFix ? ` <span class="fix" data-fix="${m.id}">👎 Не так</span>` : '') + '</div></div>').join('') + (opts.typing ? '<div class="typing">бот печатает…</div>' : '') || `<div class="empty">${esc(opts.empty || 'Сообщений пока нет')}</div>`;
   $$('[data-fix]', el).forEach((s) => (s.onclick = () => fixModal(msgs.find((m) => String(m.id) === s.dataset.fix))));
   if (atBottom) el.scrollTop = el.scrollHeight;
 }
 function fixModal(m) {
-  modal(`<h2>Исправить ответ бота</h2>
-    <p class="muted">Бот запомнит, как надо, и в похожих случаях будет отвечать по-вашему. Клиенту ничего не отправится.</p>
+  modal(`<h2>Что не так?</h2>
+    <p class="muted">Скажите обычными словами или напишите, как надо было ответить. Бот покажет, как понял, и пример нового ответа. Клиенту ничего не отправится.</p>
     <div class="msg out" style="max-width:100%;margin-bottom:12px">${esc(m.text)}</div>
-    <label class="f"><span>Как надо было ответить</span><textarea id="fxText" rows="5">${esc(m.corrected || m.text)}</textarea></label>
-    <label class="f"><span>Почему (по желанию — помогает боту понять правило)</span><input id="fxWhy" placeholder="Например: не называй цену без дат"></label>
-    <div class="row"><button class="btn primary" id="fxSave">Запомнить</button><button class="btn" data-close>Отмена</button></div>`, () => {
+    <label class="f"><textarea id="fxText" rows="4" placeholder="Например: цену надо было назвать сразу, а не звать меня">${esc(m.corrected || '')}</textarea></label>
+    <div class="row"><button class="btn primary" id="fxSave">Научить</button><button class="btn" data-close>Отмена</button></div>`, () => {
+    $('#fxText').focus();
     $('#fxSave').onclick = () => busy($('#fxSave'), async () => {
-      await api(`/api/messages/${m.id}/correct`, { text: $('#fxText').value, why: $('#fxWhy').value });
-      closeModal(); toast('Запомнил. Урок добавлен в «Обучение».');
-      chatState.lastKey = ''; const el = $('#msgs'); if (el) el.dataset.key = '';
-      pollChat(); if (location.hash === '#test') route();
+      const r = await api(`/api/messages/${m.id}/correct`, { text: $('#fxText').value });
+      if (!r.id) { modal(`<h2>Менять нечего</h2><p>${esc(r.understood)}</p><button class="btn" data-close>Понятно</button>`); return; }
+      closeModal();
+      if (location.hash.startsWith('#behavior')) await reloadBehavior({ tab: false }); else location.hash = '#behavior';
+      toast('Понял. Готовлю пример нового ответа');
     });
   });
 }
@@ -540,7 +548,6 @@ PAGES.stats = async () => {
 };
 
 // ======================= ОБУЧЕНИЕ =======================
-const SRC = { owner: 'вы', correction: 'исправление', review: 'разбор дня', teach: 'из чата', history: 'из переписки' };
 
 // ---------- изучение прошлой переписки ----------
 function studyStatusHtml(st) {
@@ -620,8 +627,11 @@ function docItemHtml(d) {
   if (d.status === 'replaced') return `<div class="lesson doc"><div class="txt muted">↪️ <b>${esc(d.title || d.name)}</b> — заменён новой версией «${esc(r.replacedBy?.name || '')}», его справка убрана<br>${meta}</div>
     <button class="btn sm" data-docretry="${d.id}" title="Если это не новая версия — прочитать заново и вернуть справку">↻</button>${del}</div>`;
   const did = [];
-  if (r.hotelsAdded?.length) did.push(`добавлены отели: ${esc(r.hotelsAdded.join(', '))}`);
-  if (r.hotelsUpdated?.length) did.push(`обновлены отели: ${esc(r.hotelsUpdated.join(', '))}`);
+  if (r.hotelsAdded?.length) did.push(`новые отели: ${esc(r.hotelsAdded.join(', '))}`);
+  if (r.hotelsUpdated?.length) did.push(`меняются карточки: ${esc(r.hotelsUpdated.join(', '))}`);
+  if (r.hotelsSame) did.push(`без изменений: ${r.hotelsSame}`);
+  if (r.tablePages?.length) did.push(`таблицы-картинки на страницах ${r.tablePages.join(', ')}`);
+  if (r.photos) did.push(`фото отелей: ${r.photos}`);
   if (d.knowledge_file) did.push(`справка в <a href="#knowledge" data-kfile="${esc(d.knowledge_file)}">«${esc(d.knowledge_file.replace(/\.md$/, ''))}»</a>`);
   const send = `<details class="small" style="margin-top:4px"><summary>${d.client_send ? '📤 <b>Бот отправляет клиентам</b>' : '📤 Отправлять клиентам?'}${d.period_from || d.period_to ? ` · период ${fDate(d.period_from) || '…'} — ${fDate(d.period_to) || '…'}` : ''}${d.city ? ` · ${esc(CITY[d.city] || d.city)}` : ''}</summary>
     <div data-docsend="${d.id}" style="padding:6px 0">
@@ -635,14 +645,15 @@ function docItemHtml(d) {
   return `<div class="lesson doc"><div class="txt">✅ <b>${esc(d.title || d.name)}</b><br>${meta}${send}
     ${d.summary ? `<div class="small">${esc(d.summary)}</div>` : ''}
     ${r.replaced?.length ? `<div class="small">Это новая версия: ${r.replaced.map((x) => `«${esc(x.title || x.name)}» (${esc(x.name)})`).join(', ')} — старая справка убрана.</div>` : ''}
-    <div class="small">${did.length ? 'Бот запомнил: ' + did.join('; ') + '.' : '<span class="muted">Полезного для клиентов в нём не нашлось.</span>'}${r.truncated ? ' <span class="muted">Документ очень большой — прочитано только начало.</span>' : ''}</div>
-    ${r.questions?.length ? `<div class="small"><b>Уточните</b> (ответьте в чате с ботом-учеником ниже или в Telegram):<br>${r.questions.map((q) => `❓ ${esc(q)}`).join('<br>')}</div>` : ''}
+    <div class="small">${did.length ? 'Что нашёл: ' + did.join('; ') + '.' : '<span class="muted">Полезного для клиентов в нём не нашлось.</span>'}${r.truncated ? ' <span class="muted">Документ очень большой — прочитано только начало.</span>' : ''}</div>
+    ${r.tablesFailed?.length ? `<div class="small err">Не прочитал таблицы на страницах ${r.tablesFailed.join(', ')}: пришлите фото этих страниц.</div>` : ''}
+    ${r.questions?.length ? `<div class="small"><b>Уточните</b> (ответьте в «Поведение бота» или в Telegram):<br>${r.questions.map((q) => `❓ ${esc(q)}`).join('<br>')}</div>` : ''}
   </div><button class="btn sm" data-docretry="${d.id}" title="Прочитать заново">↻</button>${del}</div>`;
 }
 function docsCardHtml(d) {
   return `<div class="card" id="docCard" style="margin-bottom:14px">
     <div class="row"><h2 class="grow" style="margin:0">📄 Документы для обучения</h2><label class="btn primary">📎 Загрузить документ<input type="file" id="docFiles" multiple accept="${esc(d.accept)}" hidden></label></div>
-    <p class="muted small">Прайсы, условия бронирования и оплаты, описания отелей, инструкции — <b>PDF, Word, Excel, текст или фото</b>. Бот прочитает: цены разнесёт по карточкам отелей, остальное запишет в «Отели и знания» (там можно поправить). Можно и из Telegram — просто пришлите файл своему помощнику. Документ хранится, пока вы его не удалите. Файлы, отмеченные «📤 отправлять клиентам» (например, клиентский прайс на период), бот пришлёт клиенту сам, когда они нужны. В Telegram можно сразу подписать файл: «отправляй клиентам, прайс Мекки на Рамадан».</p>
+    <p class="muted small">Прайсы, условия бронирования и оплаты, описания отелей, инструкции — <b>PDF, Word, Excel, текст или фото</b>. Бот прочитает и таблицы, и картинки: покажет цены «было — стало», остальное запишет в знания ниже. Можно и из Telegram — просто пришлите файл своему помощнику. Документ хранится, пока вы его не удалите. Файлы, отмеченные «📤 отправлять клиентам» (например, клиентский прайс на период), бот пришлёт клиенту сам, когда они нужны. В Telegram можно сразу подписать файл: «отправляй клиентам, прайс Мекки на Рамадан».</p>
     <div id="docList">${d.docs.map(docItemHtml).join('') || '<p class="muted small">Пока ни одного документа.</p>'}</div>
   </div>`;
 }
@@ -710,99 +721,21 @@ function bindStudy(st) {
     });
   }
 }
-PAGES.learn = async () => {
-  const [d, st, docs] = await Promise.all([api('/api/learning'), api('/api/study'), api('/api/docs')]);
-  await refreshOverview();
-  const igOn = OV?.channels?.instagram?.state === 'connected';
-  const waOn = OV?.channels?.waqr?.state === 'connected';
-  const proposed = d.lessons.filter((l) => l.status === 'proposed');
-  const active = d.lessons.filter((l) => l.status === 'active');
-  main.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Обучение</h1><p class="muted">Бот учится на вашей переписке, на ваших исправлениях и на том, что вы ему говорите.</p></div></div>
-    ${docsCardHtml(docs)}
-    ${studyCardHtml(st, igOn, waOn)}
-    <div class="grid c2">
-      <div class="card teach">
-        <div class="row"><h2 class="grow" style="margin:0">Чат с ботом-учеником</h2><button class="btn sm" id="tClear">Очистить</button></div>
-        <p class="muted small" style="margin:6px 0">Пишите как сотруднику: «Запомни: в Рамадан минимум 5 ночей», «Вот прайс на декабрь: …», «Какие вопросы ты не знал?». Можно писать и со своего личного WhatsApp на номер бота.</p>
-        <div class="msgs" id="tMsgs"></div>
-        <div class="composer" style="padding:10px 0 0;border:0"><textarea id="tText" placeholder="Напишите боту… (Ctrl+Enter — отправить)"></textarea><button class="btn primary" id="tSend">Отправить</button></div>
-      </div>
-      <div>
-        ${proposed.length ? `<div class="card"><div class="row"><h2 class="grow" style="margin:0">Бот предлагает уроки <span class="tag gold">${proposed.length}</span></h2>${proposed.length > 1 ? '<button class="btn sm" id="okAll">Одобрить все</button>' : ''}</div><p class="muted small">Из вашей переписки и разбора дня. Одобрите полезные — бот начнёт им следовать. Проверьте цены и сроки: они могли устареть.</p>
-          ${proposed.map((l) => `<div class="lesson"><div class="txt">${esc(l.text)}${l.why ? `<br><small class="muted">Почему: ${esc(l.why)}</small>` : ''}</div>
-            <button class="btn sm primary" data-ok="${l.id}">Да</button><button class="btn sm" data-edit="${l.id}">✎</button><button class="btn sm danger" data-no="${l.id}">Нет</button></div>`).join('')}</div>` : ''}
-        <div class="card"><h2>Вопросы клиентов без ответа ${d.questions.length ? `<span class="tag gold">${d.questions.length}</span>` : ''}</h2>
-          ${d.questions.length ? d.questions.map((q) => `<div class="lesson" style="flex-direction:column;align-items:stretch"><div><b>${esc(q.text)}</b> <small class="muted">${fTime(q.at)}${q.contact_id ? ` · <a href="#chat/${q.contact_id}">чат</a>` : ''}</small></div>
-            <div class="row"><input class="grow" data-qa="${q.id}" placeholder="Ваш ответ — бот запомнит"><button class="btn sm primary" data-qsave="${q.id}">Ответить</button><button class="btn sm" data-qign="${q.id}">Не важно</button></div></div>`).join('') : '<p class="muted small">Таких нет. Когда бот не будет знать ответа, вопрос появится здесь.</p>'}
-        </div>
-        <div class="card"><div class="row"><h2 class="grow" style="margin:0">Разбор дня</h2><button class="btn sm" id="rvRun">Разобрать сейчас</button></div>
-          <p class="muted small">Каждый вечер бот сам перечитывает переписку, ищет свои ошибки и предлагает уроки.${d.autoApprove ? ' Уроки применяются сразу (включено в настройках).' : ''}</p>
-          <div class="pre" id="rvOut">${d.lastReview ? `<small class="muted">${fTime(d.lastReview.at)}</small>\n${esc(d.lastReview.report)}` : '<span class="muted">Ещё не было.</span>'}</div></div>
-      </div>
-    </div>
-    <div class="card" style="margin-top:14px"><h2>Уроки, которым бот следует <span class="tag">${active.length}</span></h2>
-      <div class="row" style="margin-bottom:8px"><input id="lNew" class="grow" placeholder="Новое правило, например: «Всегда уточняй, нужен ли номер с видом на Каабу»"><button class="btn primary" id="lAdd">Добавить</button></div>
-      ${active.map((l) => `<div class="lesson"><div class="txt">${esc(l.text)}</div><span class="tag">${l.kind === 'example' ? 'пример' : l.kind === 'faq' ? 'вопрос-ответ' : 'правило'}</span><span class="tag">${SRC[l.source] || l.source}</span>
-        <button class="btn sm" data-edit="${l.id}">✎</button><button class="btn sm danger" data-del="${l.id}">✕</button></div>`).join('') || '<p class="muted">Пока нет.</p>'}
-    </div>
-    ${styleCardHtml(st)}`;
-  bindStudy(st);
-  bindDocs(docs);
-  const renderT = (h) => renderMessages(h.map((x, i) => ({ id: i, dir: x.who === 'owner' ? 'out' : 'in', author: x.who === 'owner' ? 'owner' : 'teacher', text: x.text, at: x.at })), $('#tMsgs'), { noFix: true });
-  renderT(d.history);
-  const sendT = () => busy($('#tSend'), async () => {
-    const text = $('#tText').value.trim(); if (!text) return;
-    const h = [...d.history, { who: 'owner', text, at: Date.now() }];
-    renderMessages(h.map((x, i) => ({ id: i, dir: x.who === 'owner' ? 'out' : 'in', author: x.who === 'owner' ? 'owner' : 'teacher', text: x.text, at: x.at })), $('#tMsgs'), { noFix: true, typing: true });
-    $('#tText').value = '';
-    const r = await api('/api/teach', { text });
-    if (!r.ok) toast(r.reply, true);
-    if (r.done?.length) toast('Сделано: ' + r.done.join('; '));
-    route();
-  });
-  $('#tSend').onclick = sendT;
-  $('#tText').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendT(); } };
-  $('#tClear').onclick = async () => { await api('/api/teach/clear', {}); route(); };
-  $('#lAdd').onclick = async () => { const t = $('#lNew').value.trim(); if (!t) return; await api('/api/lessons', { text: t }); toast('Урок добавлен'); route(); };
-  $$('[data-ok]').forEach((b) => (b.onclick = async () => { await api(`/api/lessons/${b.dataset.ok}`, { status: 'active' }); refreshOverview(); route(); }));
-  $('#okAll') && ($('#okAll').onclick = async () => {
-    if (!confirm(`Одобрить все ${proposed.length} уроков? Проверьте, что в них нет устаревших цен.`)) return;
-    for (const l of proposed) await api(`/api/lessons/${l.id}`, { status: 'active' });
-    toast('Одобрено'); refreshOverview(); route();
-  });
-  $$('[data-no]').forEach((b) => (b.onclick = async () => { await api(`/api/lessons/${b.dataset.no}`, { status: 'rejected' }); refreshOverview(); route(); }));
-  $$('[data-del]').forEach((b) => (b.onclick = async () => { if (confirm('Удалить урок?')) { await api(`/api/lessons/${b.dataset.del}/delete`, {}); route(); } }));
-  $$('[data-edit]').forEach((b) => (b.onclick = () => {
-    const l = d.lessons.find((x) => String(x.id) === b.dataset.edit);
-    modal(`<h2>Урок</h2><textarea id="leText" rows="6">${esc(l.text)}</textarea><div class="row" style="margin-top:10px"><button class="btn primary" id="leSave">Сохранить${l.status === 'proposed' ? ' и одобрить' : ''}</button><button class="btn" data-close>Отмена</button></div>`, () => {
-      $('#leSave').onclick = async () => { await api(`/api/lessons/${l.id}`, { text: $('#leText').value, ...(l.status === 'proposed' ? { status: 'active' } : {}) }); closeModal(); route(); };
-    });
-  }));
-  $$('[data-qsave]').forEach((b) => (b.onclick = async () => {
-    const a = $(`[data-qa="${b.dataset.qsave}"]`).value.trim(); if (!a) return toast('Напишите ответ', true);
-    await api(`/api/questions/${b.dataset.qsave}`, { answer: a }); toast('Запомнил'); refreshOverview(); route();
-  }));
-  $$('[data-qign]').forEach((b) => (b.onclick = async () => { await api(`/api/questions/${b.dataset.qign}`, { ignore: true }); refreshOverview(); route(); }));
-  $('#rvRun').onclick = () => busy($('#rvRun'), async () => {
-    $('#rvOut').textContent = 'Перечитываю переписку за сутки… Это может занять несколько минут.';
-    const r = await api('/api/review', { hours: 24 });
-    $('#rvOut').textContent = r.ok ? r.report : 'Не получилось: ' + r.message;
-    if (r.ok && r.proposals) route();
-  });
-};
 
 // ======================= ОТЕЛИ И ЗНАНИЯ =======================
 let kbFile = null;
 PAGES.knowledge = async () => {
-  const [hotels, files] = await Promise.all([api('/api/hotels'), api('/api/knowledge')]);
+  const [hotels, files, chk, docs, st] = await Promise.all([api('/api/hotels'), api('/api/knowledge'), api('/api/hotel-check'), api('/api/docs'), api('/api/study')]);
+  const igOn = OV?.channels?.instagram?.state === 'connected', waOn = OV?.channels?.waqr?.state === 'connected';
   const today = new Date().toISOString().slice(0, 10);
   if (!kbFile || !files.find((f) => f.name === kbFile)) kbFile = files[0]?.name || null;
   const cur = files.find((f) => f.name === kbFile);
   main.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Отели и знания</h1><p class="muted">Бот отвечает только по тому, что здесь написано. Чего здесь нет — он не выдумывает, а зовёт вас. Прайс или условия уже есть в PDF, Word или Excel? Загрузите файл в <a href="#learn">«Обучение → Документы»</a> — бот заполнит всё сам.</p></div></div>
+    <div class="page-head"><div class="grow"><h1>Отели и знания</h1><p class="muted">Бот отвечает по тому, что здесь написано. Чего здесь нет, он не выдумывает, а спрашивает вас.</p></div></div>
+    <div id="hcBox">${hotelCheckHtml(chk)}</div>
+    ${docsCardHtml(docs)}
     <div class="card"><div class="row"><h2 class="grow" style="margin:0">Отели и цены</h2><button class="btn primary" id="hNew">＋ Отель</button></div>
-      <p class="muted small">Быстрее всего: откройте «Обучение» и вставьте прайс текстом — бот сам разнесёт его по карточкам. Если цены устарели (дата прошла), бот их не называет и зовёт вас.</p>
+      <p class="muted small">Прайс загрузите файлом выше или вставьте текстом в «Поведение бота»: бот покажет «было — стало», цены поменяются после вашего «Верно». Устаревшие цены бот не называет.</p>
       ${hotels.length ? `<div class="table-wrap"><table><tr><th>Отель</th><th>Город</th><th>★</th><th>До Харама</th><th>Цены до</th><th></th></tr>
         ${hotels.map((h) => `<tr class="click" data-h="${h.id}"><td><b>${esc(h.name)}</b>${h.area ? `<br><small class="muted">${esc(h.area)}</small>` : ''}${h.media?.length || h.map_url ? `<br><small class="muted">${[h.media?.length ? `🖼 ${h.media.length}` : '', h.map_url ? '📍 карта' : ''].filter(Boolean).join(' · ')}</small>` : ''}</td><td>${esc(CITY[h.city] || h.city)}</td><td>${h.stars || ''}</td><td>${esc(h.distance)}</td>
           <td>${h.prices ? (h.prices_until ? `<span class="tag ${h.prices_until < today ? 'red' : 'green'}">${fDate(h.prices_until)}</span>` : '<span class="tag gold">без даты</span>') : '<span class="tag">нет цен</span>'}</td>
@@ -813,7 +746,9 @@ PAGES.knowledge = async () => {
       <div class="row" style="margin:8px 0">${files.map((f) => `<button class="btn sm ${f.name === kbFile ? 'primary' : ''}" data-kf="${esc(f.name)}">${esc(f.name.replace(/\.md$/, ''))}</button>`).join('')}</div>
       ${cur ? `<input id="kName" value="${esc(cur.name.replace(/\.md$/, ''))}" style="margin-bottom:8px"><textarea id="kText" rows="18">${esc(cur.text)}</textarea>
         <div class="row" style="margin-top:8px"><button class="btn primary" id="kSave">Сохранить</button><button class="btn danger right" id="kDel">Удалить раздел</button></div>` : ''}
-    </div>`;
+    </div>
+    ${studyCardHtml(st, igOn, waOn)}${styleCardHtml(st)}`;
+  bindDocs(docs); bindStudy(st); bindHotelCheck(chk);
   $('#hNew').onclick = () => hotelModal({ active: 1 });
   $$('[data-h]').forEach((tr) => (tr.onclick = () => hotelModal(hotels.find((h) => String(h.id) === tr.dataset.h))));
   $$('[data-kf]').forEach((b) => (b.onclick = () => { kbFile = b.dataset.kf; route(); }));
@@ -823,6 +758,33 @@ PAGES.knowledge = async () => {
     $('#kDel').onclick = async () => { if (confirm(`Удалить раздел «${cur.name}»?`)) { await api('/api/knowledge/delete', { name: cur.name }); kbFile = null; route(); } };
   }
 };
+// ---------- проверка отелей: «было — стало», номера, фото, чего не хватает ----------
+function hotelCheckHtml(c) {
+  const batches = [...new Set(c.updates.map((u) => u.batch))];
+  const byHotel = Object.groupBy ? Object.groupBy(c.media, (m) => m.hotelId) : c.media.reduce((a, m) => ((a[m.hotelId] ||= []).push(m), a), {});
+  const miss = [['distance', 'нет расстояния до Харама'], ['map', 'нет карты'], ['photo', 'нет фото'], ['prices', 'нет цен']].filter(([k]) => c.missing[k].length);
+  if (!batches.length && !c.rooms.length && !c.media.length && !miss.length) return '';
+  return `<div class="card" id="hotelCheck" style="margin-bottom:14px"><h2>Проверка отелей</h2>
+    ${batches.map((b) => { const list = c.updates.filter((u) => u.batch === b), ok = list.filter((u) => !u.blocked).length; return `<div class="hc"><div class="row"><b class="grow">💰 Было — стало: ${esc(list[0].source || 'изменения')}</b>${ok ? `<button class="btn sm primary" data-hball="${b}">Верно, изменить: ${ok}</button>` : ''}<button class="btn sm" data-hbno="${b}">Ничего не менять</button></div>
+      ${list.map((u) => `<div class="lesson"><div class="txt">${esc(u.map ? u.text.replace(/\nКарта: https:\S+$/m, '') : u.text).replace(/^− .*$/gm, '<span class="minus">$&</span>').replace(/^\+ .*$/gm, '<span class="plus">$&</span>')}${/^https:\/\/[\w.]*(google\.|goo\.gl)/.test(u.map) ? `\n<a href="${esc(u.map)}" target="_blank" rel="noreferrer">Открыть карту и проверить</a>` : ''}</div>${u.blocked ? '' : `<button class="btn sm primary" data-hu="${u.id}">Верно</button>`}<button class="btn sm" data-hun="${u.id}">${u.blocked ? 'Убрать' : 'Нет'}</button></div>`).join('')}</div>`; }).join('')}
+    ${c.rooms.length ? `<div class="hc"><b>🛏 В прайсе просто «номер». На сколько он человек?</b> <span class="muted small">Отметьте один раз, бот запомнит.</span>
+      ${c.rooms.map((h) => `<div class="lesson"><div class="txt"><b>${esc(h.name)}</b>\n<small class="muted">${esc(h.prices)}</small></div><select data-room="${h.id}" style="width:auto"><option value="">выберите</option>${c.sizes.map((x) => `<option>${esc(x)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+    ${c.media.length ? `<div class="hc"><div class="row"><b class="grow">🖼 Фото из ваших прайсов: ${c.media.length}</b><button class="btn sm primary" id="hmSave">Сохранить выбор</button></div><p class="muted small">Снимите галочку, если фото не то. Остальные бот будет отправлять клиентам.</p>
+      ${Object.values(byHotel).map((l) => `<div style="margin:8px 0"><b class="small">${esc(l[0].hotel)}</b><div class="row">${l.map((m) => `<label class="pic"><img src="/api/hotel-media/${m.id}" alt="${esc(m.hotel)}" loading="lazy"><input type="checkbox" data-hm="${m.id}" checked></label>`).join('')}</div></div>`).join('')}</div>` : ''}
+    ${miss.length ? `<div class="hc"><details><summary><b>Чего не хватает:</b> ${miss.map(([k, l]) => `${l} — ${c.missing[k].length}`).join(', ')}</summary>${miss.map(([k, l]) => `<p class="small"><b>${l}:</b> ${esc(c.missing[k].join(', '))}</p>`).join('')}</details>${c.pdfs && c.missing.photo.length ? '<button class="btn sm" id="hmTake" style="margin-top:6px">Найти фото в загруженных PDF</button>' : ''}</div>` : ''}</div>`;
+}
+function bindHotelCheck(c) {
+  const post = (sel, path, body, note) => $$(`[${sel}]`).forEach((b) => (b.onclick = () => busy(b, async () => {
+    const r = await api(path(b.getAttribute(sel)), body); toast(note(r), !!r.failed?.length); refreshOverview(); route();
+  })));
+  post('data-hball', (b) => `/api/hotel-updates/b${b}`, { ok: true }, (r) => `Изменил: ${r.done.length}${r.failed.length ? `. Не изменил: ${r.failed.join('; ')}` : ''}`);
+  post('data-hbno', (b) => `/api/hotel-updates/b${b}`, { ok: false }, () => 'Оставил как было');
+  post('data-hu', (id) => `/api/hotel-updates/${id}`, { ok: true }, (r) => `Изменил: ${r.name}`);
+  post('data-hun', (id) => `/api/hotel-updates/${id}`, { ok: false }, () => 'Оставил как было');
+  $$('[data-room]').forEach((s) => (s.onchange = async () => { if (!s.value) return; await api('/api/hotels', { id: Number(s.dataset.room), room_size: s.value }); toast('Запомнил'); s.closest('.lesson').remove(); }));
+  if ($('#hmSave')) $('#hmSave').onclick = (e) => busy(e.target, async () => { const all = $$('[data-hm]'); await api('/api/hotel-media/check', { ok: all.filter((i) => i.checked).map((i) => i.dataset.hm), no: all.filter((i) => !i.checked).map((i) => i.dataset.hm) }); toast('Сохранено'); route(); });
+  if ($('#hmTake')) $('#hmTake').onclick = (e) => busy(e.target, async () => { const r = await api('/api/docs/photos', {}); toast(r.added ? `Нашёл фото: ${r.added}` : 'Новых фото не нашлось'); route(); });
+}
 function hotelModal(h) {
   modal(`<h2>${h.id ? esc(h.name) : 'Новый отель'}</h2>
     <div class="form-grid">
@@ -833,6 +795,7 @@ function hotelModal(h) {
       <label class="f"><span>Район</span><input id="h_area" value="${esc(h.area || '')}" placeholder="Ибрагим Халиль, Аджьяд…"></label>
       <label class="f"><span>Цены актуальны до</span><input type="date" id="h_prices_until" value="${esc(h.prices_until || '')}"></label>
     </div>
+    <label class="f"><span>«Номер» в прайсе — на сколько человек (если в ценах не написано)</span><input id="h_room_size" value="${esc(h.room_size || '')}" placeholder="4 человек"></label>
     <label class="f"><span>Ссылка на карту (Google Maps) — бот отправит её клиенту</span><input id="h_map_url" value="${esc(h.map_url || '')}" placeholder="https://maps.app.goo.gl/…"></label>
     ${h.id ? `<div class="f"><span class="small">Фото и видео — бот отправит их клиенту. Удобнее из Telegram: пришлите фото и подпишите название отеля</span>
       <div class="row" style="margin-top:6px">${(h.media || []).map((m) => `<span style="position:relative;display:inline-block">${m.kind === 'video' ? `<video src="/api/hotel-media/${m.id}" style="height:72px;border-radius:8px"></video>` : `<img src="/api/hotel-media/${m.id}" alt="фото" style="height:72px;border-radius:8px">`}<button class="btn sm danger" data-hmdel="${m.id}" title="Удалить" style="position:absolute;top:2px;right:2px;padding:0 6px">×</button></span>`).join('')}
@@ -844,7 +807,7 @@ function hotelModal(h) {
     <div class="row"><button class="btn primary" id="hSave">Сохранить</button><button class="btn" data-close>Отмена</button>${h.id ? '<button class="btn danger right" id="hDel">Удалить</button>' : ''}</div>`, () => {
     $('#hSave').onclick = () => busy($('#hSave'), async () => {
       const row = { id: h.id };
-      for (const k of ['name', 'city', 'stars', 'distance', 'area', 'prices_until', 'description', 'prices', 'private_note', 'map_url']) row[k] = $('#h_' + k).value;
+      for (const k of ['name', 'city', 'stars', 'distance', 'area', 'prices_until', 'description', 'prices', 'private_note', 'map_url', 'room_size']) row[k] = $('#h_' + k).value;
       row.active = $('#h_active').checked;
       if (!row.name.trim()) throw new Error('Напишите название');
       await api('/api/hotels', row); closeModal(); toast('Сохранено'); route();
@@ -861,46 +824,6 @@ function hotelModal(h) {
     $('#hDel') && ($('#hDel').onclick = async () => { if (confirm('Удалить отель?')) { await api(`/api/hotels/${h.id}/delete`, {}); closeModal(); route(); } });
   });
 }
-
-// ======================= ПРОВЕРИТЬ БОТА =======================
-PAGES.test = async () => {
-  main.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Проверить бота</h1><p class="muted">Пишите как клиент. Бот ответит так же, как ответил бы в WhatsApp. Неудачный ответ — нажмите «✎ Исправить», и бот запомнит. В аналитику эти разговоры не попадают. Работает, даже когда бот выключен для клиентов.</p></div>
-      <button class="btn" id="tsReset">Начать заново</button></div>
-    <div class="chat-view">
-      <div class="card conv" style="height:calc(100vh - 160px);min-height:420px">
-        <div class="msgs" id="tsMsgs"></div>
-        <div class="composer"><textarea id="tsText" placeholder="Ассаламу алейкум, есть отель в Мекке на 10 ночей?"></textarea><button class="btn primary" id="tsSend">Отправить</button></div>
-      </div>
-      <div class="side-info"><div class="card" id="tsInfo"><p class="muted">Здесь будет видно, что бот понял о клиенте.</p></div></div>
-    </div>`;
-  let waiting = false;
-  const load = async () => {
-    const d = await api('/api/test');
-    const last = d.messages[d.messages.length - 1];
-    waiting = !!last && last.dir === 'in';
-    renderMessages(d.messages, $('#tsMsgs'), { typing: waiting });
-    if (d.contact) {
-      const r = d.request || {};
-      const c = d.contact;
-      $('#tsInfo').innerHTML = `<h3>Стадия</h3><p>${stageTag(c.stage)}</p>
-        ${c.attention ? `<div class="note">🔔 Бот позвал бы вас: ${esc(c.attention_reason)}</div>` : ''}
-        <h3 style="margin-top:10px">Что понял</h3><dl class="facts">${factRow('Город', CITY[r.city] || r.city)}${factRow('Отели', JSON.parse(r.hotels || '[]').join(', '))}${factRow('Даты', r.check_in ? `${fDate(r.check_in)} — ${fDate(r.check_out)}` : '')}${factRow('Ночей', r.nights)}${factRow('Гостей', r.guests)}${factRow('Номеров', r.rooms)}${factRow('Номер', r.room_type)}${factRow('Питание', r.meals)}${factRow('Бюджет', r.budget ? `${r.budget} ${r.currency || ''}` : '')}${factRow('Пожелания', r.notes)}</dl>
-        ${c.summary ? `<h3>Кратко для вас</h3><p class="pre">${esc(c.summary)}</p>` : ''}`;
-    }
-  };
-  await load();
-  every(1500, () => { if (waiting) load(); });
-  const send = async () => {
-    const text = $('#tsText').value.trim(); if (!text) return;
-    $('#tsText').value = '';
-    await api('/api/test/send', { text });
-    await load();
-  };
-  $('#tsSend').onclick = send;
-  $('#tsText').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
-  $('#tsReset').onclick = async () => { await api('/api/test/reset', {}); route(); };
-};
 
 // ======================= ПОДКЛЮЧЕНИЯ =======================
 function voiceLine(v) {
@@ -1225,23 +1148,18 @@ PAGES.settings = async () => {
         </div>
         ${fieldHtml({ k: 'business.workHours', label: 'Когда вы на связи', ph: 'ежедневно 9:00–23:00 по Мекке', hint: 'Бот скажет клиенту, когда ждать ответа человека' }, c)}
       </div>
-      <div class="card"><h2>Как отвечает бот</h2>
+      <div class="card"><h2>Ответы клиентам</h2><p class="muted small">Что и как отвечать — на странице <a href="#behavior">«Поведение бота»</a>.</p>
         ${fieldHtml({ k: 'behavior.botEnabled', label: 'Бот отвечает клиентам', type: 'check' }, c)}
-        ${fieldHtml({ k: 'behavior.testPhones', label: 'Номера для проверки', ph: '79281234567, 79997654321', hint: 'Пока бот выключен, он отвечает только этим номерам WhatsApp — так можно проверить его в настоящем WhatsApp, не трогая клиентов.' }, c)}
-        ${fieldHtml({ k: 'behavior.pricing', label: 'Цены', type: 'select', options: [['list', 'Называть цены из прайса, если они актуальны'], ['owner', 'Цены называю только я — бот собирает запрос и зовёт меня']] }, c)}
-        ${fieldHtml({ k: 'behavior.style', label: 'Стиль общения', type: 'textarea', rows: 3 }, c)}
         ${fieldHtml({ k: 'behavior.fallbackText', label: 'Если ИИ недоступен, клиенту уйдёт', type: 'textarea', rows: 2, hint: 'Один раз, и вам сразу придёт уведомление. Пусто — ничего не отправлять.' }, c)}
         <div class="form-grid">
           ${fieldHtml({ k: 'behavior.debounceSec', label: 'Ждать, пока клиент допишет (сек)', type: 'number' }, c)}
-          ${fieldHtml({ k: 'behavior.ownerPauseHours', label: 'Молчать после вашего ответа (часов)', type: 'number' }, c)}
+          ${fieldHtml({ k: 'behavior.ownerPauseHours', label: '«Отвечу сам»: не вмешиваться (часов)', type: 'number' }, c)}
           ${fieldHtml({ k: 'behavior.answerOldHours', label: 'Отвечать на пропущенные не старше (часов)', type: 'number', hint: 'Пока компьютер был выключен' }, c)}
-          ${fieldHtml({ k: 'behavior.maxReplyChars', label: 'Длина ответа не больше (знаков)', type: 'number' }, c)}
         </div>
         ${fieldHtml({ k: 'behavior.humanDelay', label: 'Показывать «печатает…» и отвечать с небольшой паузой', type: 'check' }, c)}
       </div>
       <div class="card"><h2>Самообучение и отчёты</h2>
         <div class="form-grid">${fieldHtml({ k: 'schedule.reviewHour', label: 'Во сколько разбирать день (час, 0–23)', type: 'number' }, c)}</div>
-        ${fieldHtml({ k: 'behavior.autoApproveLessons', label: 'Применять уроки из разбора дня сразу, без моего одобрения', type: 'check', hint: 'Удобно, но бот может выучить лишнее. Рекомендуем сначала одобрять вручную.' }, c)}
         ${fieldHtml({ k: 'schedule.weeklyReport', label: 'Присылать отчёт за неделю по понедельникам', type: 'check' }, c)}
         ${fieldHtml({ k: 'study.weekly', label: 'Раз в неделю доизучать мои новые ответы клиентам и уточнять мой стиль', type: 'check' }, c)}
         ${fieldHtml({ k: 'behavior.waitForStudy', label: 'Пока бот изучает мою переписку — не отвечать клиентам (не дольше 30 минут)', type: 'check' }, c)}

@@ -223,3 +223,28 @@ input[type=range] { width: 100%; }
   .chat-list .items { max-height: 260px; }
   .msgs { min-height: 360px; }
 }
+
+/* поведение бота и проверка отелей */
+.sys { align-self: center; max-width: 90%; text-align: center; font-size: 12.5px; padding: 6px 12px; border-radius: 10px; background: var(--blue-soft); color: #274690; white-space: pre-wrap; }
+.bh-top .conv { height: 520px; }
+.samples { padding: 8px 10px 0; gap: 6px; }
+.samples .btn { font-weight: 400; color: var(--muted); }
+#bhTrial .note { margin: 8px 10px 0; }
+#bhProps > * { margin-top: 14px; }
+.prop { border-color: #99d2c9; }
+.prop .ba { background: #eef3f1; border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+.prop .msg { max-width: 100%; white-space: pre-wrap; }
+.prop .msg.was { background: #fff; color: var(--muted); }
+.ba2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.duties td:not(:first-child), .duties th:not(:first-child) { text-align: center; width: 120px; }
+.duties input[type=radio] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+.rq { padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.rq textarea { margin-top: 6px; }
+.hc { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.hc:last-child { border-bottom: 0; }
+.minus { color: var(--red); } .plus { color: var(--green); }
+.pic { position: relative; display: inline-block; cursor: pointer; }
+.pic img { height: 96px; border-radius: 8px; display: block; }
+.pic input { position: absolute; top: 6px; left: 6px; width: 20px; height: 20px; accent-color: var(--primary); }
+.pic:has(input:not(:checked)) img { opacity: .35; }
+@media (max-width: 760px) { .ba2 { grid-template-columns: 1fr; } .duties td:not(:first-child), .duties th:not(:first-child) { width: 72px; } .bh-top .conv { height: 440px; } }

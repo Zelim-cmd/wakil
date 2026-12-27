@@ -78,7 +78,7 @@ function sourcingsCardHtml(d) {
       <div class="small" style="margin:6px 0">Гостей: ${esc(p.guests ?? '?')} · номера: ${esc(p.rooms || '?')} · питание: ${esc(p.meals || '?')} · гражданство: ${esc(p.nationality || '?')}${p.location ? ' · ' + esc(p.location) : ''}<br>${s.status === 'draft' ? 'Ещё не отправлен — ждёт вашего «да».' : `Запрос ушёл: ${esc(s.sent_to.join(', ') || 'никуда')}`}</div>
       <pre class="small" dir="rtl" style="white-space:pre-wrap;background:#f6f8f7;padding:8px;border-radius:8px">${esc(s.text_ar)}</pre>
       ${s.offers.map((o) => offerRow(o, o.id === s.best)).join('') || '<p class="muted small">Предложений пока нет.</p>'}
-      <div class="row" style="margin-top:8px">${s.status === 'draft' ? `<button class="btn sm primary" data-srcsend="${s.id}">📤 Отправить поставщикам</button><button class="btn sm" data-srcclose="${s.id}">Не надо</button>` : s.status !== 'closed' ? `<button class="btn sm" data-srcsum="${s.id}">📨 Прислать сводку сейчас</button><button class="btn sm" data-srcclose="${s.id}">Закрыть заявку</button>` : ''}</div></details>`;
+      <div class="row" style="margin-top:8px">${s.status === 'draft' ? `<button class="btn sm primary" data-srcsend="${s.id}">📤 Отправить в группу</button><button class="btn sm" data-srcclose="${s.id}">Не надо</button>` : s.status !== 'closed' ? `<button class="btn sm" data-srcsum="${s.id}">📨 Прислать сводку сейчас</button><button class="btn sm" data-srcclose="${s.id}">Закрыть заявку</button>` : ''}</div></details>`;
   }).join('')}</div>`;
 }
 
@@ -89,7 +89,7 @@ function dealsCardHtml(d) {
 
 function rulesCardHtml(d) {
   const b = { broker: d.broker || {} };
-  return `<div class="card"><h2>📏 Правила подбора</h2><p class="muted small">Бот следует этим правилам и урокам из «Обучения». Меняйте их своими словами.</p>
+  return `<div class="card"><h2>📏 Правила подбора</h2><p class="muted small">Бот следует этим правилам и правилам из «Поведения бота». Меняйте их своими словами.</p>
     ${fieldHtml({ k: 'broker.enabled', label: 'Бот собирает заявки и работает с поставщиками', type: 'check' }, b)}
     ${fieldHtml({ k: 'broker.supplierSend', label: 'Сообщения поставщикам', type: 'select', options: [['approve', 'Только по моей кнопке (черновик мне)'], ['auto', 'Бот пишет в личку сам (не рекомендуется)']] }, b)}
     ${fieldHtml({ k: 'broker.clientRules', label: 'С клиентами', type: 'textarea', rows: 7 }, b)}
