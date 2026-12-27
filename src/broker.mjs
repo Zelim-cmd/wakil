@@ -613,7 +613,8 @@ export async function startSourcing(contact, facts = {}, sr = {}) {
   const p = {
     city, hotel: Array.isArray(facts.hotels) && facts.hotels.length ? facts.hotels.join(', ') : '', check_in: facts.check_in || '', check_out: facts.check_out || '',
     guests: facts.guests ?? null, rooms: [facts.rooms, facts.room_type].filter(Boolean).join(' × '), meals: facts.meals || '', nationality: facts.nationality || '',
-    location: facts.location_pref || '',
+    location: facts.location_pref || '', adults: facts.adults ?? null, children: str(facts.children, 200), distance: str(facts.distance, 100),
+    budget: facts.budget ? `${facts.budget} ${facts.currency || ''} ${facts.budget_note || ''}`.trim() : '', notes: str(facts.notes, 300),
     hotel_ar: str(sr?.hotel_ar, 300), guests_ar: str(sr?.guests_ar, 100), rooms_ar: str(sr?.rooms_ar, 200), meals_ar: str(sr?.meals_ar, 200), nationality_ar: str(sr?.nationality_ar, 80),
   };
   if (!p.check_in || !p.check_out || !city) return null;
@@ -653,6 +654,8 @@ export function sourcingDraftText(s) {
   return [
     `📝 Заявка №${s.id}${c ? ` — ${contactLabel(c)}${c.phone ? `, +${c.phone}` : ''}` : ''}`,
     `${CITY_RU[s.city] || s.city}${p.hotel ? `, ${p.hotel}` : ''}; ${p.check_in} — ${p.check_out}${n > 0 ? ` (${n} ноч.)` : ''}; гостей: ${p.guests ?? '?'}; номера: ${p.rooms || '?'}; питание: ${p.meals || '?'}; гражданство: ${p.nationality || '?'}${p.location ? `; ${p.location}` : ''}`,
+    ...([p.adults && `взрослых: ${p.adults}`, p.children && `дети: ${p.children}`, p.budget && `бюджет: ${p.budget}`, p.distance && `до Харама: ${p.distance}`, p.notes && `пожелания: ${p.notes}`].filter(Boolean).length
+      ? [[p.adults && `взрослых: ${p.adults}`, p.children && `дети: ${p.children}`, p.budget && `бюджет: ${p.budget}`, p.distance && `до Харама: ${p.distance}`, p.notes && `пожелания: ${p.notes}`].filter(Boolean).join('; ')] : []),
     ...(warn.length ? [`⚠️ Необычная заявка: ${warn.join(', ')}. Проверьте, прежде чем отправлять.`] : []),
     `Отправлю поставщикам (${targets.length}): ${targets.map(supLabel).join(', ') || 'некому'}`,
     '',

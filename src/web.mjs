@@ -15,7 +15,13 @@ import { PRESETS, testAi, aiList, aiStatus, aiUsage, saveAiList, resetCooldown, 
 import { tunnelStatus } from './tunnel.mjs';
 import { telegramStatus, unbindTelegram, syncTelegram } from './telegram.mjs';
 import { voiceStatus, VOICE_ENGINES, LOCAL_MODELS, preloadVoice } from './voice.mjs';
-import { sendAsOwner, think, setCounterpart } from './agent.mjs';
+import { sendAsOwner, think, setCounterpart, setChatMode, composeReply } from './agent.mjs';
+import { contactDraft, sendClientDraft, skipClientDraft } from './care.mjs';
+import { getInstruction, getInstructionDraft, approveInstruction, dropInstructionDraft, editInstruction, restoreInstruction, composeInstruction, archiveAbsorbed, unarchiveAbsorbed } from './instruction.mjs';
+import { hotelMedia, addHotelMedia, deleteHotelMedia, mapLink } from './media.mjs';
+import { SCENARIOS, runExam, examRunning, examLast } from './exam.mjs';
+import { replyAfterMs, persona } from './persona.mjs';
+import { splitReply } from './text.mjs';
 import { getContact, recentMessages, openRequest, setStage, deleteContact, STAGES, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
 import { listHotels, saveHotel, listKnowledge, saveKnowledge, deleteKnowledge } from './knowledge.mjs';
 import {
@@ -32,7 +38,7 @@ import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
 
 const WEB = path.join(ROOT, 'web');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ogg': 'audio/ogg', '.mp4': 'video/mp4' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.pdf': 'application/pdf' };
 
 function readBody(req, limit = 3 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -135,7 +141,7 @@ route('GET', '/api/contacts', (q) => {
   const f = q.get('filter') || '';
   const where = ["c.channel != 'test'", f === 'archive' ? 'c.imported = 1' : 'c.imported = 0']; const params = [];
   if (f === 'attention') where.push('c.attention = 1');
-  if (f === 'owner') where.push("(c.mode = 'owner' OR c.paused_until > ?)"), params.push(Date.now());
+  if (f === 'owner') where.push("(c.mode IN ('owner', 'draft') OR c.paused_until > ?)"), params.push(Date.now());
   if (STAGES.includes(f)) where.push('c.stage = ?'), params.push(f);
   const s = (q.get('q') || '').trim();
   if (s) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.username LIKE ? OR c.summary LIKE ? OR c.notes LIKE ?)'); for (let i = 0; i < 5; i++) params.push(`%${s}%`); }
@@ -150,7 +156,7 @@ route('GET', '/api/contacts/:id', (q, p) => {
   if (!c) throw httpError(404, 'Нет такого клиента');
   return {
     contact: { ...c, facts: JSON.parse(c.facts || '{}') },
-    messages: recentMessages(c.id, 300),
+    messages: recentMessages(c.id, 300), draft: contactDraft(c.id),
     request: openRequest(c.id, false) || get('SELECT * FROM requests WHERE contact_id = ? ORDER BY id DESC LIMIT 1', c.id) || null,
     bookings: all('SELECT * FROM bookings WHERE contact_id = ? ORDER BY id DESC', c.id),
     payments: all('SELECT * FROM payments WHERE contact_id = ? ORDER BY id DESC', c.id),
@@ -162,7 +168,7 @@ route('POST', '/api/contacts/:id', (q, p, b) => {
   const c = getContact(id);
   if (!c) throw httpError(404, 'Нет такого клиента');
   const patch = {};
-  if (b.mode === 'bot' || b.mode === 'owner') patch.mode = b.mode;
+  if (['bot', 'draft', 'owner'].includes(b.mode)) setChatMode(id, b.mode);
   if (b.resume) patch.paused_until = 0;
   if (b.notes !== undefined) patch.notes = String(b.notes).slice(0, 3000);
   if (b.name !== undefined) patch.name = String(b.name).slice(0, 100);
@@ -185,7 +191,12 @@ route('POST', '/api/contacts/:id/rethink', (q, p) => {
   think(id).catch((e) => log(e));
   return { ok: true };
 });
-route('POST', '/api/contacts/:id/kind', (q, p, b) => as400(() => setCounterpart(Number(p.id), b?.kind === 'supplier' ? 'supplier' : 'client'))());
+route('POST', '/api/contacts/:id/kind', (q, p, b) => as400(() => setCounterpart(Number(p.id), ['supplier', 'personal'].includes(b?.kind) ? b.kind : 'client'))());
+route('POST', '/api/client-drafts/:id', async (q, p, b) => {
+  const r = b.skip ? skipClientDraft(Number(p.id)) : await sendClientDraft(Number(p.id), b.text === undefined ? null : String(b.text));
+  if (!r.ok) throw httpError(400, r.error);
+  return r;
+});
 route('POST', '/api/contacts/:id/delete', (q, p) => { deleteContact(Number(p.id)); return { ok: true }; });
 
 route('POST', '/api/messages/:id/correct', async (q, p, b) => {
@@ -203,9 +214,25 @@ route('GET', '/api/media/:file', (q, p, b, res) => {
 });
 
 // отели и знания
-route('GET', '/api/hotels', () => listHotels());
-route('POST', '/api/hotels', (q, p, b) => ({ ok: true, id: saveHotel(b) }));
-route('POST', '/api/hotels/:id/delete', (q, p) => { run('DELETE FROM hotels WHERE id = ?', Number(p.id)); return { ok: true }; });
+route('GET', '/api/hotels', () => listHotels().map((h) => ({ ...h, media: hotelMedia(h.id).map((m) => ({ id: m.id, kind: m.kind })) })));
+route('POST', '/api/hotels', (q, p, b) => {
+  if (b.map_url && !mapLink(b.map_url)) throw httpError(400, 'Нужна ссылка Google Maps (maps.app.goo.gl/… или google.com/maps/…)');
+  return { ok: true, id: saveHotel(b) };
+});
+route('GET', '/api/hotel-media/:id', (q, p, b, res) => {
+  const m = get('SELECT * FROM hotel_media WHERE id = ?', Number(p.id));
+  if (!m || !fs.existsSync(m.path)) throw httpError(404, 'Нет файла');
+  send(res, 200, fs.readFileSync(m.path), TYPES[path.extname(m.path)] || 'application/octet-stream');
+  return undefined;
+});
+route('POST', '/api/hotel-media/:id/delete', (q, p) => { deleteHotelMedia(Number(p.id)); return { ok: true }; });
+route('POST', '/api/hotels/:id/media', (q, p, raw) => {
+  const ext = path.extname(String(q.get('name') || '')).toLowerCase();
+  const kind = ext === '.mp4' ? 'video' : ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? 'image' : null;
+  if (!kind) throw httpError(400, 'Подойдут фото JPG, PNG, WebP и видео MP4');
+  return as400(() => ({ ok: true, ...addHotelMedia(Number(p.id), raw, { kind, ext: ext === '.jpeg' ? '.jpg' : ext }) }))();
+}, { raw: true, limit: 30 * 1024 * 1024 });
+route('POST', '/api/hotels/:id/delete', (q, p) => { for (const m of hotelMedia(Number(p.id))) deleteHotelMedia(m.id); run('DELETE FROM hotels WHERE id = ?', Number(p.id)); return { ok: true }; });
 route('GET', '/api/knowledge', () => listKnowledge());
 route('POST', '/api/knowledge', (q, p, b) => {
   if (b.oldName && b.oldName !== b.name) deleteKnowledge(b.oldName);
@@ -215,7 +242,7 @@ route('POST', '/api/knowledge/delete', (q, p, b) => { deleteKnowledge(b.name); r
 
 // обучение
 route('GET', '/api/learning', () => ({
-  lessons: all("SELECT * FROM lessons WHERE status != 'rejected' ORDER BY status = 'proposed' DESC, id DESC"),
+  lessons: all("SELECT * FROM lessons WHERE status NOT IN ('rejected', 'archived') ORDER BY status = 'proposed' DESC, id DESC"),
   questions: all("SELECT q.*, c.name, c.channel FROM questions q LEFT JOIN contacts c ON c.id = q.contact_id WHERE q.status = 'open' ORDER BY q.id DESC LIMIT 100"),
   history: teachHistory(),
   lastReview: kvGet('last_review', null),
@@ -236,6 +263,50 @@ route('POST', '/api/questions/:id', (q, p, b) => {
 route('POST', '/api/teach', async (q, p, b) => ownerChat(String(b.text || ''), { via: 'panel' }));
 route('POST', '/api/teach/clear', () => { clearTeachHistory(); return { ok: true }; });
 route('POST', '/api/review', async (q, p, b) => dailyReview({ hours: Number(b.hours) || 24, force: true }));
+
+// характер бота: настройки, живой пример, единая инструкция, экзамен
+route('GET', '/api/character', () => {
+  const c = config();
+  return {
+    config: { persona: c.persona, care: c.care, behavior: { testPhones: c.behavior.testPhones } }, rollout: c.behavior.rollout,
+    testers: String(c.behavior.testPhones || '').split(/[,;\n]+/).filter((x) => x.replace(/\D/g, '').length >= 7).length,
+    instruction: getInstruction(), draft: getInstructionDraft(), canRestore: kvGet('instruction_history', []).length > 0,
+    exam: examLast(), examRunning: examRunning(), examCount: SCENARIOS.length,
+  };
+});
+/** Живой пример: ответ нового бота с настройками «на пробу». Никуда не отправляется и не сохраняется. */
+route('POST', '/api/character/try', async (q, p, b) => {
+  const text = String(b.text || '').trim().slice(0, 2000);
+  if (!text) throw httpError(400, 'Напишите, что говорит клиент');
+  const over = Object.fromEntries(Object.entries(b.persona || {}).filter(([k]) => k in config().persona));
+  const m = { id: 1, contact_id: 0, dir: 'in', author: 'client', text, media_kind: '', media_path: '', at: Date.now() - 20000 };
+  const c = { id: 0, channel: 'test', name: '', stage: 'new', created_at: Date.now(), facts: '{}', memory: '', notes: '', lang: '', mode: 'bot', kind: '' };
+  const r = await composeReply(c, [m], [m], { purpose: 'exam', over });
+  if (!r.ok) throw httpError(400, `ИИ не ответил: ${r.message}`);
+  const pp = persona(over);
+  return { parts: splitReply(r.text, Math.max(1, Number(pp.maxParts) || 2)), handoff: r.out.handoff?.needed ? r.out.handoff.reason : '', seconds: Math.round(replyAfterMs(r.text, pp) / 1000) };
+});
+route('POST', '/api/character/rollout', (q, p, b) => {
+  if (b.all && !getInstruction()) throw httpError(400, 'Сначала примите единую инструкцию: без неё новый бот не знает ваших условий');
+  patchConfig({ behavior: { rollout: b.all ? 'all' : 'testers' } });
+  const n = b.all ? archiveAbsorbed() : unarchiveAbsorbed();
+  addEvent('rollout', null, { all: !!b.all });
+  return { ok: true, note: b.all ? `Новый бот отвечает всем${n ? `. Уроков в архиве: ${n} — они уже в инструкции` : ''}` : `Новый бот отвечает только номерам для проверки${n ? `. Уроки прежнему боту вернул: ${n}` : ''}` };
+});
+route('POST', '/api/instruction', async (q, p, b) => {
+  const r = b.action === 'approve' ? approveInstruction(String(b.text || '').trim() || null)
+    : b.action === 'drop' ? dropInstructionDraft()
+      : b.action === 'restore' ? restoreInstruction()
+        : b.action === 'compose' ? await composeInstruction(String(b.text || '').trim())
+          : b.action === 'save' ? await as400(() => { editInstruction(b.text); return { ok: true }; })() : { ok: false, error: 'Нет такого действия' };
+  if (!r.ok) throw httpError(400, r.error);
+  return { ok: true };
+});
+route('POST', '/api/exam', () => {
+  if (examRunning()) throw httpError(400, 'Экзамен уже идёт');
+  runExam().catch((e) => log('Экзамен:', e.message));
+  return { ok: true };
+});
 
 // изучение прошлой переписки
 route('GET', '/api/study', () => ({ ...studyStatus(), profile: kvGet('style_profile', null), examples: kvGet('style_examples', []), ownerName: kvGet('export_owner_name', '') }));

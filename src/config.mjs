@@ -46,7 +46,8 @@ export function defaults() {
     },
     behavior: {
       botEnabled: false,        // для новых установок выключен: включите, когда проверите ответы в «Проверить бота»
-      testPhones: '',           // пока бот выключен — отвечать только этим номерам (через запятую), для проверки
+      testPhones: '',           // номера для проверки (через запятую): им отвечает новый бот, даже когда ответы клиентам выключены
+      rollout: 'testers',       // кому отвечает новый бот (src/persona.mjs): testers — только номерам для проверки; all — всем клиентам
       pricing: 'list',          // list — называть цены из прайса, если он свежий; owner — цены называет только человек
       debounceSec: 10,          // ждать столько секунд после последнего сообщения клиента (клиенты пишут несколькими сообщениями)
       ownerPauseHours: 12,      // если владелец ответил сам — бот молчит в этом чате столько часов
@@ -60,6 +61,29 @@ export function defaults() {
       autoApproveLessons: false,// уроки из ежедневного разбора применять без одобрения владельца
       waitForStudy: true,       // пока бот изучает переписку владельца — не отвечать клиентам (не дольше 30 минут)
       style: 'Вежливо, тепло и коротко, как опытный менеджер. Без канцелярита. Уважительно к паломникам.',
+    },
+    // Характер бота — страница «Характер» в панели (src/persona.mjs)
+    persona: {
+      ownerName: 'Муслим',      // чей помощник: «Муслим проверит и ответит вам лично»
+      length: 'short',          // short | normal | detailed
+      emoji: 'few',             // none | few | many
+      insha: 'rare',            // «ин ша Аллах»: never | rare (только обещание или надежда) | free
+      address: 'mirror',        // «брат», «сестра»: never | mirror (если так обращается клиент) | often
+      questions: 2,             // не больше вопросов за раз
+      maxParts: 2,              // не больше сообщений подряд
+      pace: 'human',            // fast | human (20–60 секунд) | slow (1–3 минуты)
+      banned: '',               // слова и фразы, которые бот не пишет (через запятую или с новой строки)
+      wishes: '',               // пожелания своими словами
+      // шаблон при оформлении: бот просит только недостающие строки
+      form: 'Отель:\nЗаезд:\nВыезд:\nВзрослых:\nДетей и их возраст:\nНомера (сколько и какие):\nПитание:',
+    },
+    // Забота о клиентах, которые ждут (src/care.mjs)
+    care: {
+      draftAfterMin: 15,        // вы ведёте чат и молчите столько минут — черновик ответа вам в Telegram
+      remindAfterMin: 30,       // бот обещал «ответит лично», а ответа нет — одно напоминание
+      digestHours: [10, 21],    // список «Ждут вашего ответа»
+      followupHours: 24,        // клиент получил варианты и замолчал — черновик мягкого напоминания (0 — не предлагать)
+      followupPerDay: 8,
     },
     ai: {
       provider: 'claude-code',  // claude-code | codex | anthropic | openai | gemini | openrouter | deepseek | custom
@@ -99,7 +123,7 @@ export function defaults() {
     telegramUser: { apiId: '', apiHash: '', phone: '' },   // личный аккаунт Telegram владельца — читать группы поставщиков
     notify: { whatsappOwner: false },   // дублировать уведомления на личный WhatsApp (с номера бота)
     telegram: { token: '', ownerChatId: '', ownerName: '', botUsername: '', bindCode: crypto.randomBytes(5).toString('hex') },
-    voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '',
+    voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '', cloudModel: 'gemini-3.5-flash-lite', ownerVoices: true,
       languages: ['ru', 'ar', 'en', 'tr', 'kk', 'uz', 'ky', 'tt', 'az', 'tg', 'fr', 'de', 'id', 'ms', 'ur', 'fa', 'uk'] },
     panel: { port: 8790, webhookPort: 8791, allowLan: false, password: '', preventSleep: true, publicUrl: '', autoTunnel: true },
     schedule: { reviewHour: 23, weeklyReport: true },

@@ -44,9 +44,9 @@ export function setMockAi(fn) { mock = fn; }
 // ---------- несколько ИИ: порядок, переключение при лимите ----------
 // Задачи, в которых есть переписка клиентов или их данные. Их получают только ИИ с отметкой «можно переписку клиентов»;
 // ответ клиенту (reply) — и остальные, но только когда у отмеченных кончился лимит (так решил владелец, чтобы клиент не ждал).
-export const CLIENT_PURPOSES = new Set(['reply', 'analyze', 'review', 'study', 'generalize', 'analyst', 'teach']);
+export const CLIENT_PURPOSES = new Set(['reply', 'analyze', 'review', 'study', 'generalize', 'analyst', 'teach', 'exam']);
 export const PURPOSE_LABEL = { reply: 'ответы клиентам', analyze: 'разбор переписки', review: 'разбор дня', study: 'изучение стиля', generalize: 'уроки из исправлений',
-  analyst: 'аналитик', teach: 'чат-учитель', supplier: 'поставщики', status: 'текст статуса', document: 'документы', studio: 'Студия', test: 'проверка связи' };
+  analyst: 'аналитик', teach: 'чат-учитель', exam: 'экзамен и примеры', voice: 'голосовые', supplier: 'поставщики', status: 'текст статуса', document: 'документы', studio: 'Студия', test: 'проверка связи' };
 
 /** Список ИИ по порядку. Старые настройки (один ИИ) — список из одного. */
 export function aiList() {
@@ -59,6 +59,7 @@ export function aiList() {
 const cooldown = new Map();      // id → { until, code } — ИИ временно пропускаем (кончился лимит, не вошли)
 // busy — сервис перегружен (503): ненадолго; limit — кончился лимит; auth — нет входа или неверный ключ
 const COOL_MS = { limit: 30 * 60000, auth: 15 * 60000, missing: 15 * 60000, busy: 3 * 60000 };
+const BRIEF_MS = 2 * 60000;      // «слишком много запросов сразу» — проходит за минуту-две, это не конец лимита
 const WHY = { limit: 'кончился лимит', auth: 'не выполнен вход или неверный ключ', missing: 'программа не найдена' };
 const cooled = (e) => (cooldown.get(e.id)?.until || 0) > Date.now();
 export function aiStatus() {
@@ -355,10 +356,11 @@ export async function ask(o) {
     last = res;
     if (COOL_MS[res.code]) {
       const was = cooldown.get(e.id);
-      cooldown.set(e.id, { until: Date.now() + COOL_MS[res.code], code: res.code });
+      // экзамен упёрся в частоту запросов — подождёт сам, клиентам ИИ из-за него не отключаем
+      if (!(res.brief && o.purpose === 'exam')) cooldown.set(e.id, { until: Date.now() + (res.brief ? BRIEF_MS : COOL_MS[res.code]), code: res.code });
       if (res.code === 'limit') limited.add(e.id);
-      // «перегружен» — дело минут, владельца не беспокоим
-      if (WHY[res.code] && (!was || was.until < Date.now())) {
+      // «перегружен» и «слишком часто» — дело минут, владельца не беспокоим
+      if (WHY[res.code] && !res.brief && (!was || was.until < Date.now())) {
         const next = chain.find((x) => x.e.id !== e.id && !cooled(x.e));
         tellOwner(e.id, `⚠️ ИИ «${e.name}»: ${WHY[res.code]}. ${next ? `Пока работаю через «${next.e.name}», к «${e.name}» вернусь сам.` : 'Других ИИ нет — добавьте запасной в «Подключения → ИИ».'}`);
       }
@@ -448,6 +450,8 @@ function runProcess(bin, args, { input, timeoutMs, env, cwd }) {
   });
 }
 
+/** 429 без слов о лимите подписки: запросов слишком много сразу, скоро пройдёт. */
+export const tooFast = (text) => /too many requests|\b429\b|rate.?limit/i.test(text) && !/usage limit|limit reached|out of (extra )?usage|quota/i.test(text);
 function classify(text) {
   const t = String(text || '');
   if (/usage limit|rate.?limit|limit reached|out of (extra )?usage|quota|429|too many requests|лимит/i.test(t)) return 'limit';
@@ -560,7 +564,7 @@ async function runCodex({ system, prompt, schema, images = [], model, effort = '
     try { text = fs.readFileSync(out, 'utf8').trim(); } catch {}
     if (r.code !== 0 || !text) {
       const err = (r.stderr + '\n' + r.stdout).split('\n').filter((l) => /error|limit|login|auth/i.test(l)).slice(-3).join(' ') || r.stderr.slice(-400);
-      return { ok: false, code: classify(err), message: err.slice(0, 500) || 'нет ответа' };
+      return { ok: false, code: classify(err), brief: tooFast(err), message: err.slice(0, 500) || 'нет ответа' };
     }
     return { ok: true, text };
   } finally {

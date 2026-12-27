@@ -12,12 +12,17 @@ import { listHotels, listKnowledge, mergeHotels, HOTEL_ITEM_SCHEMA, CITY_LABEL }
 import { contactLabel, CHANNEL_LABEL } from './store.mjs';
 import { notifyOwner } from './notify.mjs';
 import { summaryText } from './analytics.mjs';
+import { composeInstruction, instructionText, LONG_TEXT } from './instruction.mjs';
+import { same, pricesIn } from './text.mjs';
+import { redact } from './study.mjs';
 
 export function addLesson({ kind = 'rule', text, why = '', source = 'owner', status = 'active', contactId = null }) {
   const t = String(text || '').trim();
   if (!t) return null;
   const dup = get("SELECT id FROM lessons WHERE text = ? AND status != 'rejected'", t);
   if (dup) return dup.id;
+  // то, что бот предлагает сам: похожее уже есть или владелец уже отказался — второй раз не предлагаем
+  if (status === 'proposed' && kind !== 'example' && all("SELECT text FROM lessons WHERE kind != 'example'").some((x) => same(x.text, t, 0.6))) return null;
   return insert('lessons', { kind, text: t.slice(0, 2000), why: String(why || '').slice(0, 500), source, status, created_at: Date.now(), contact_id: contactId });
 }
 
@@ -92,6 +97,15 @@ async function supplierLines() {
 
 export async function ownerChat(text, { via = 'panel', images = [] } = {}) {
   const history = kvGet('teach_history', []);
+  // длинное указание — это инструкция, а не урок: собираем один текст и ждём одобрения. Прайс так не разбираем.
+  const long = String(text).length > LONG_TEXT && pricesIn(text).length < 4 && !images.length;
+  const compose = async (done = []) => {
+    const r = await composeInstruction(text);
+    const reply = r.ok ? '📘 Собрал из ваших слов новый вариант единой инструкции. Проверьте и примите — до этого бот работает по прежней.' : `Не получилось собрать инструкцию: ${r.error}`;
+    kvSet('teach_history', [...kvGet('teach_history', []), ...(done.length ? [] : [{ who: 'owner', text, at: Date.now() }]), { who: 'bot', text: reply, at: Date.now() }].slice(-30));
+    return { ok: r.ok, reply, done, instruction: r.ok };
+  };
+  if (long && config().behavior.rollout === 'all') return compose();
   const lessons = all("SELECT id, kind, text FROM lessons WHERE status = 'active' AND kind != 'example' ORDER BY id");
   const questions = all("SELECT id, text FROM questions WHERE status = 'open' ORDER BY id DESC LIMIT 30");
   const hotels = listHotels().map((h) => `${h.name} (${CITY_LABEL[h.city] || h.city}${h.stars ? `, ${h.stars}★` : ''}${h.active ? '' : ', скрыт'}): цены ${h.prices ? `до ${h.prices_until || '?'}` : 'нет'}`).join('\n');
@@ -164,6 +178,8 @@ ${summaryText(30)}`;
   const reply = String(d.reply || 'Готово.').trim();
   kvSet('teach_history', [...history, { who: 'owner', text, at: Date.now() }, { who: 'bot', text: reply, at: Date.now() }].slice(-30));
   if (done.length) addEvent('teach', null, { done });
+  // пока остальным клиентам отвечает прежний бот, он учится по урокам, а новый — по инструкции
+  if (long) return compose(done.length ? done : ['прочитал']);
   return { ok: true, reply, done };
 }
 
@@ -190,7 +206,7 @@ const REVIEW_SCHEMA = {
 
 export async function dailyReview({ hours = 24, force = false } = {}) {
   const since = Date.now() - hours * 3600000;
-  const contacts = all("SELECT * FROM contacts WHERE last_at > ? AND channel != 'test' AND imported = 0 ORDER BY last_at DESC LIMIT 60", since);
+  const contacts = all("SELECT * FROM contacts WHERE last_at > ? AND channel != 'test' AND imported = 0 AND kind IN ('', 'client') ORDER BY last_at DESC LIMIT 60", since);
   if (!contacts.length && !force) return { ok: true, skipped: true, report: 'За день переписки не было.' };
   let budget = 70000;
   const blocks = [];
@@ -198,7 +214,7 @@ export async function dailyReview({ hours = 24, force = false } = {}) {
     const msgs = all('SELECT * FROM messages WHERE contact_id = ? AND at > ? ORDER BY at, id', c.id, since - 6 * 3600000).slice(-30);
     if (!msgs.length) continue;
     const t = `### Клиент #${c.id} ${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}), стадия: ${c.stage}${c.lost_reason ? `, отказ: ${c.lost_reason}` : ''}\n` +
-      msgs.map((m) => `${m.author === 'client' ? 'Клиент' : m.author === 'bot' ? 'Бот' : m.author === 'owner' ? 'МЕНЕДЖЕР' : 'Система'}: ${m.media_kind ? `[${m.media_kind}] ` : ''}${m.text}${m.corrected ? `\n  (владелец исправил на: ${m.corrected})` : ''}`).join('\n');
+      msgs.map((m) => `${m.author === 'client' ? 'Клиент' : m.author === 'bot' ? 'Бот' : m.author === 'owner' ? 'МЕНЕДЖЕР' : m.author === 'auto' ? 'Автоприветствие телефона' : 'Система'}: ${m.media_kind ? `[${m.media_kind}] ` : ''}${redact(m.text)}${m.corrected ? `\n  (владелец исправил на: ${redact(m.corrected)})` : ''}`).join('\n');
     if (t.length > budget) break;
     budget -= t.length;
     blocks.push(t);
@@ -209,16 +225,16 @@ export async function dailyReview({ hours = 24, force = false } = {}) {
     purpose: 'review', smart: true, schema: REVIEW_SCHEMA, timeoutMs: 420000,
     system: `Ты — наставник ИИ-консультанта, который продаёт клиентам размещение в отелях Мекки и Медины. Разбери переписку за день и помоги боту стать лучше.
 Ищи: где бот ответил неверно, выдумал, не ответил на вопрос, был слишком длинным или сухим, задал лишние вопросы, упустил клиента, не позвал менеджера вовремя. Особенно ценны места, где вмешался МЕНЕДЖЕР: как он ответил — так и надо было; и исправления владельца.
-Предложи до 8 уроков — только полезные и новые (не повторяй уже существующие). Урок — общее правило, без имён клиентов. Не предлагай уроки с ценами и фактами, которых нет в переписке менеджера.
+Предложи не больше 3 уроков — только важные и новые (не повторяй уроки и инструкцию ниже даже другими словами; нечего добавить — пустой список). Урок — общее правило, без имён клиентов. Не предлагай уроки с ценами и фактами, которых нет в переписке менеджера.
 
 УЖЕ ЕСТЬ УРОКИ:
-${lessons || '(нет)'}`,
+${lessons || '(нет)'}${instructionText() ? `\n\nЕДИНАЯ ИНСТРУКЦИЯ:\n${instructionText()}` : ''}`,
     prompt: `ВОПРОСЫ, НА КОТОРЫЕ БОТ НЕ ЗНАЛ ОТВЕТА:\n${questions || '(нет)'}\n\nПЕРЕПИСКА ЗА ${hours} Ч:\n\n${blocks.join('\n\n') || '(нет)'}`,
   });
   if (!r.ok) return { ok: false, message: r.message };
   const auto = !!config().behavior.autoApproveLessons;
   const ids = [];
-  for (const p of r.data.proposals || []) {
+  for (const p of (r.data.proposals || []).slice(0, 3)) {
     const id = addLesson({ kind: p.kind === 'faq' ? 'faq' : 'rule', text: p.text, why: p.why, source: 'review', status: auto ? 'active' : 'proposed' });
     if (id) ids.push(id);
   }
@@ -230,7 +246,7 @@ ${lessons || '(нет)'}`,
 }
 
 export function setLessonStatus(id, status) {
-  if (!['active', 'proposed', 'rejected'].includes(status)) throw new Error('Неверный статус');
+  if (!['active', 'proposed', 'rejected', 'archived'].includes(status)) throw new Error('Неверный статус');
   run('UPDATE lessons SET status = ? WHERE id = ?', status, id);
 }
 export function editLesson(id, text) { run('UPDATE lessons SET text = ? WHERE id = ?', String(text || '').trim(), id); }

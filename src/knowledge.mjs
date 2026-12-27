@@ -1,7 +1,7 @@
 // Знания бота: текстовые файлы (о компании, оплата, частые вопросы…) + карточки отелей с ценами.
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, paths } from './config.mjs';
+import { ROOT, paths, config } from './config.mjs';
 import { all, get, insert, update } from './db.mjs';
 
 const TEMPLATE = path.join(ROOT, 'knowledge-template');
@@ -51,7 +51,7 @@ export function listHotels({ activeOnly = false } = {}) {
   return all(`SELECT * FROM hotels ${activeOnly ? 'WHERE active = 1' : ''} ORDER BY city, name`);
 }
 
-const HOTEL_FIELDS = ['name', 'city', 'stars', 'distance', 'area', 'description', 'prices', 'prices_until', 'private_note', 'active'];
+const HOTEL_FIELDS = ['name', 'city', 'stars', 'distance', 'area', 'description', 'prices', 'prices_until', 'private_note', 'active', 'map_url'];
 export function saveHotel(h) {
   const row = {};
   for (const k of HOTEL_FIELDS) if (h[k] !== undefined) row[k] = h[k];
@@ -113,21 +113,32 @@ export function canonicalHotel(name) {
   return h ? h.name : String(name || '').trim();
 }
 
-function today() { return new Date().toISOString().slice(0, 10); }
+function today() {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: config().business.timezone || 'Asia/Riyadh' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); }
+}
 
-/** Текст отелей для ИИ: свежие цены — как есть, устаревшие — с пометкой «не называть». */
-export function hotelsText({ pricing = 'list' } = {}) {
+/**
+ * Текст отелей для ИИ: свежие цены — как есть, устаревшие — с пометкой «не называть».
+ * strict (новый бот): цена без срока — тоже «не называть»; у отеля виден номер и есть ли фото и карта.
+ */
+export function hotelsText({ pricing = 'list', strict = false } = {}) {
   const hotels = listHotels({ activeOnly: true });
   if (!hotels.length) return 'Карточек отелей пока нет. Ни один отель и ни одну цену не называй как точные — собери пожелания клиента и передай менеджеру.';
   const t = today();
+  const media = strict ? new Map(all('SELECT hotel_id, COUNT(*) n FROM hotel_media GROUP BY hotel_id').map((m) => [m.hotel_id, m.n])) : new Map();
   return hotels.map((h) => {
-    const lines = [`### ${h.name} — ${CITY_LABEL[h.city] || h.city || 'город не указан'}${h.stars ? `, ${h.stars}★` : ''}`];
+    const lines = [`### ${strict ? `№${h.id} ` : ''}${h.name} — ${CITY_LABEL[h.city] || h.city || 'город не указан'}${h.stars ? `, ${h.stars}★` : ''}`];
+    if (strict) {
+      const has = [media.get(h.id) ? 'есть фото' : '', h.map_url ? 'есть карта' : ''].filter(Boolean);
+      if (has.length) lines.push(`(${has.join(', ')})`);
+    }
     if (h.distance) lines.push(`До Харама: ${h.distance}`);
     if (h.area) lines.push(`Район: ${h.area}`);
     if (h.description) lines.push(h.description.trim());
     if (pricing === 'owner') lines.push('Цены: называет только менеджер.');
     else if (!h.prices) lines.push('Цены: нет в прайсе — уточнит менеджер.');
     else if (h.prices_until && h.prices_until < t) lines.push(`Цены устарели (были актуальны до ${h.prices_until}) — НЕ называй их, скажи, что менеджер уточнит актуальную цену.`);
+    else if (strict && !h.prices_until) lines.push('Цены: срок не указан — НЕ называй, цену проверит владелец.');
     else lines.push(`Цены${h.prices_until ? ` (актуальны до ${h.prices_until})` : ''}:\n${h.prices.trim()}`);
     return lines.join('\n');
   }).join('\n\n');

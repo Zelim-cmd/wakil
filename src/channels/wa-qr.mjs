@@ -26,6 +26,7 @@ let starting = false;
 
 const SKIP_TYPES = new Set(['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'messageContextInfo', 'keepInChatMessage', 'pinInChatMessage']);
 const KIND = { imageMessage: 'image', audioMessage: 'audio', videoMessage: 'video', documentMessage: 'document', documentWithCaptionMessage: 'document', stickerMessage: 'sticker' };
+const DOC_EXT = /\.(pdf|docx|xlsx|xlsm|txt|csv|rtf|odt)$/i;   // файлы клиентов, которые бот умеет читать
 const EXT = { image: '.jpg', audio: '.ogg', video: '.mp4', document: '.bin', sticker: '.webp' };
 
 const num = (jid) => String(jid || '').split('@')[0].split(':')[0];
@@ -147,7 +148,7 @@ export async function onHistory(s, { chats = [], contacts = [], messages = [], l
 }
 
 /** Текст сообщения и вид вложения — общее для новых сообщений и истории. */
-function extract(message) {
+function extract(message, deep = false) {
   const content = normalizeMessageContent(message);
   const ctype = getContentType(content);
   if (!ctype || SKIP_TYPES.has(ctype)) return null;
@@ -158,7 +159,11 @@ function extract(message) {
   if (ctype === 'contactMessage') text = `[контакт: ${c.displayName || ''}]`;
   const kind = KIND[ctype] || '';
   if (!text && kind) text = `[${({ image: 'фото', audio: 'голосовое', video: 'видео', document: 'файл', sticker: 'стикер' })[kind]}]`;
-  return { text, kind, ctype, c };
+  // на какое сообщение отвечают: без этого «да, этот» непонятно
+  let quoted = '';
+  const q = c.contextInfo?.quotedMessage;
+  if (q && !deep) { try { quoted = extract(q, true)?.text || ''; } catch {} }
+  return { text, kind, ctype, c, quoted: quoted.slice(0, 500) };
 }
 
 async function onMessage(s, m, type) {
@@ -186,12 +191,14 @@ async function onMessage(s, m, type) {
   let media = null;
   if (kind) {
     media = { kind, mime: c.mimetype || '' };
-    // фото (чеки, паспорта) и голосовые сохраняем, остальное — только отметка
-    if ((kind === 'image' || kind === 'audio') && Number(c.fileLength || 0) < 15 * 1024 * 1024) {
+    const fileName = kind === 'document' ? String(c.fileName || c.title || '').slice(0, 200) : '';
+    if (fileName) media.name = fileName;
+    // фото (чеки, паспорта), голосовые и файлы клиентов (PDF-чеки, брони) сохраняем, остальное — только отметка
+    if ((kind === 'image' || kind === 'audio' || (kind === 'document' && !key.fromMe && DOC_EXT.test(fileName))) && Number(c.fileLength || 0) < 15 * 1024 * 1024) {
       try {
         const buf = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: s.updateMediaMessage });
         fs.mkdirSync(paths.media, { recursive: true });
-        const file = path.join(paths.media, `wa-${String(key.id).replace(/[^\w-]/g, '')}${EXT[kind]}`);
+        const file = path.join(paths.media, `wa-${String(key.id).replace(/[^\w-]/g, '')}${kind === 'document' ? DOC_EXT.exec(fileName)[0].toLowerCase() : EXT[kind]}`);
         fs.writeFileSync(file, buf);
         media.path = file;
       } catch (e) { log('WhatsApp (QR): не скачалось вложение', e.message); }
@@ -208,7 +215,7 @@ async function onMessage(s, m, type) {
     altId: altJid ? toUserJid(altJid) : '',
     phone: pnJid ? num(pnJid) : '',
     name: key.fromMe ? undefined : m.pushName || '',
-    text, media, extId: key.id, at, fromMe: !!key.fromMe,
+    text, media, quoted: ex.quoted, extId: key.id, at, fromMe: !!key.fromMe,
   });
 }
 
@@ -239,6 +246,7 @@ export const adapter = {
     const mimetype = file.mime || hub.mimeOf(file.name || file.path);
     const content = /^image\/(jpeg|png|webp)$/.test(mimetype)
       ? { image: buf, caption: file.caption || undefined, mimetype }
+      : file.kind === 'video' ? { video: buf, caption: file.caption || undefined, mimetype: 'video/mp4' }
       : { document: buf, fileName: file.name || path.basename(file.path), mimetype, caption: file.caption || undefined };
     const r = await sock.sendMessage(chatId, content);
     return { ok: true, extId: r?.key?.id };

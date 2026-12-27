@@ -500,7 +500,7 @@ const CITY_RU = { makkah: 'Мекка', madinah: 'Медина', both: 'Мекк
 const localDay = () => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: config().business.timezone || 'Asia/Riyadh' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); } };
 
 /** Владелец отметил документ: отправлять клиентам или нет, период, город, когда отправлять. */
-export function setDocumentSend(id, { client_send, period_from, period_to, city, send_hint } = {}) {
+export function setDocumentSend(id, { client_send, period_from, period_to, city, send_hint, title } = {}) {
   const d = get('SELECT id FROM documents WHERE id = ?', id);
   if (!d) throw new Error('Нет такого документа');
   const isDate = (v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(String(v));
@@ -509,6 +509,7 @@ export function setDocumentSend(id, { client_send, period_from, period_to, city,
   if (period_from !== undefined) { if (!isDate(period_from)) throw new Error('Дата начала — в виде ГГГГ-ММ-ДД'); patch.period_from = String(period_from); }
   if (period_to !== undefined) { if (!isDate(period_to)) throw new Error('Дата конца — в виде ГГГГ-ММ-ДД'); patch.period_to = String(period_to); }
   if (city !== undefined) patch.city = ['makkah', 'madinah', 'both'].includes(city) ? city : '';
+  if (String(title || '').trim()) patch.title = String(title).trim().slice(0, 120); // так файл называется у клиента
   if (send_hint !== undefined) patch.send_hint = String(send_hint || '').slice(0, 300);
   update('documents', id, patch);
   return get('SELECT * FROM documents WHERE id = ?', id);

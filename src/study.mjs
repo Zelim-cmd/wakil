@@ -14,6 +14,7 @@ import { get, all, insert, update, kvGet, kvSet, addEvent } from './db.mjs';
 import { ask } from './ai/providers.mjs';
 import { addLesson } from './learning.mjs';
 import { notifyOwner, digits } from './notify.mjs';
+import { norm } from './text.mjs';
 
 const DAY = 86400000;
 const sha = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 16);
@@ -320,14 +321,15 @@ export async function runStudy({ mode = 'full' } = {}) {
     const months = Number(config().study?.months || 12);
     const from = Math.max(since, Date.now() - months * 31 * DAY);
     // чаты, где владелец сам отвечал клиенту
-    const candidates = all(`SELECT c.* FROM contacts c WHERE c.channel != 'test'
+    const candidates = all(`SELECT c.* FROM contacts c WHERE c.channel != 'test' AND c.kind IN ('', 'client')
         AND EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = c.id AND m.author = 'owner' AND m.at >= ?)
         AND EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = c.id AND m.author = 'client')
       ORDER BY c.last_at DESC LIMIT 400`, from);
+    const auto = new Set(kvGet('auto_texts', [])); // автоприветствие телефона — не ваш стиль
     const blocks = [];
     let total = 0, ownerMsgs = 0;
     for (const c of candidates) {
-      const msgs = all('SELECT author, text, at FROM messages WHERE contact_id = ? AND at >= ? ORDER BY at, id', c.id, mode === 'update' ? from - 2 * DAY : from).slice(-80);
+      const msgs = all('SELECT author, text, at FROM messages WHERE contact_id = ? AND at >= ? ORDER BY at, id', c.id, mode === 'update' ? from - 2 * DAY : from).filter((m) => m.author !== 'auto' && !(m.author === 'owner' && auto.has(norm(m.text)))).slice(-80);
       if (!msgs.some((m) => m.author === 'owner')) continue;
       const t = chatTranscript(c, msgs);
       if (total + t.length > maxChars) break;
@@ -408,6 +410,16 @@ export function styleForPrompt() {
   if (!p?.text && !ex.length) return '';
   const exText = ex.slice(0, 20).map((e) => `[${e.situation}]\nКлиент: ${e.client}\nВладелец: ${e.owner}`).join('\n---\n');
   return `${p?.text || ''}${exText ? `\n\nНАСТОЯЩИЕ ОТВЕТЫ ВЛАДЕЛЬЦА — бери из них манеру, слова и длину. Цены, даты, наличие мест и реквизиты в них устарели — их НЕ используй:\n${exText}` : ''}`;
+}
+
+/**
+ * Живые ответы владельца для нового бота: только манера. Автоприветствие, анкеты и ответы целиком на арабском не берём —
+ * из-за них бот здоровался заготовкой и слал шаблон посреди разговора. Профиль тоже не нужен: характер задаёт страница «Характер».
+ */
+export function ownerExamples(max = 8) {
+  return kvGet('style_examples', [])
+    .filter((e) => e.owner && e.client && !/благодарим за обращение|укажите, пожалуйста|заполните шаблон/i.test(e.owner) && !/^[^А-яёЁ]*$/.test(e.owner) && e.owner.length < 300)
+    .slice(0, max).map((e) => `Клиент: ${e.client.slice(0, 200)}\nОтвет: ${e.owner}`).join('\n~~~\n');
 }
 
 export function saveProfile(text) {

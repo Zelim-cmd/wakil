@@ -250,14 +250,17 @@ async function openChat(id) {
           <select id="cStage" style="width:auto">${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${c.stage === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div class="muted small" style="margin-top:2px">${contactLine}</div>
         ${c.kind === 'supplier?' ? `<div class="note" style="margin-top:8px">🤝 Похоже, это поставщик, а не клиент. Бот в этом чате молчит, пока вы не решите.<div class="row" style="margin-top:6px"><button class="btn sm primary" data-kind="supplier">Поставщик</button><button class="btn sm" data-kind="client">Клиент</button></div></div>`
+          : c.kind === 'personal?' ? `<div class="note" style="margin-top:8px">👋 Похоже на личный разговор. Бот в этом чате молчит, пока вы не решите.<div class="row" style="margin-top:6px"><button class="btn sm primary" data-kind="personal">Личный</button><button class="btn sm" data-kind="client">Клиент</button></div></div>`
           : c.attention ? `<div class="note" style="margin-top:8px"><div class="row"><span class="grow">🔔 ${esc(c.attention_reason)}</span><button class="btn sm" id="cDone">Решено</button></div></div>` : ''}
         ${c.kind === 'supplier' ? '<div class="note info" style="margin-top:8px">🤝 Это поставщик: его сообщения разбирает помощник по бронированию (страница «Поставщики»), клиентом бот его не считает.</div>' : ''}
+        ${c.kind === 'personal' ? '<div class="note info" style="margin-top:8px">👋 Личный чат: бот его не читает и не отвечает. <button class="btn sm" data-kind="client">Это клиент</button></div>' : ''}
         <div class="row" style="margin-top:8px">
-          <label class="check" style="margin:0"><input type="checkbox" id="cBot" ${c.mode !== 'owner' ? 'checked' : ''}> Бот отвечает в этом чате</label>
-          ${paused && c.mode !== 'owner' ? `<span class="tag gold">молчит до ${fTime(c.paused_until)}, потому что вы ответили сами</span><button class="btn sm" id="cResume">Вернуть бота сейчас</button>` : ''}
+          <label class="row small" style="margin:0">Кто отвечает: <select id="cBot" style="width:auto">${[['bot', '🤖 Бот сам'], ['draft', '✍️ Черновик мне'], ['owner', '🔇 Бот молчит']].map(([k, v]) => `<option value="${k}" ${(c.mode || 'bot') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          ${paused && c.mode === 'bot' ? `<span class="tag gold">молчит до ${fTime(c.paused_until)}, потому что вы ответили сами</span><button class="btn sm" id="cResume">Вернуть бота сейчас</button>` : ''}
         </div>
       </div>
       <div class="msgs" id="msgs"></div>
+      ${d.draft ? `<div class="note info" style="margin:8px 12px 0"><b>${d.draft.kind === 'followup' ? '💬 Клиент замолчал — черновик напоминания' : '✍️ Черновик ответа'}</b><textarea id="cdText" rows="3" style="margin:6px 0">${esc(d.draft.text)}</textarea><div class="row"><button class="btn sm primary" id="cdSend">Отправить</button><button class="btn sm" id="cdSkip">Не надо</button></div></div>` : ''}
       <div class="composer">
         <textarea id="ownerText" placeholder="Написать клиенту от себя… (Ctrl+Enter — отправить)"></textarea>
         <button class="btn primary" id="ownerSend">Отправить</button>
@@ -271,8 +274,10 @@ async function openChat(id) {
           ${factRow('Даты', r.check_in ? `${fDate(r.check_in)} — ${fDate(r.check_out)}${r.nights ? ` (${r.nights} н.)` : ''}` : r.nights ? `${r.nights} ночей` : '')}
           ${factRow('Гостей / номеров', [r.guests, r.rooms].filter(Boolean).join(' / '))}${factRow('Номер', r.room_type)}${factRow('Питание', r.meals)}
           ${factRow('Бюджет', r.budget ? `${fNum(r.budget)} ${r.currency || ''}` : '')}${factRow('Поездка', { umrah: 'Умра', hajj: 'Хадж', other: 'Другое' }[r.trip_type] || r.trip_type)}
+          ${factRow('Дети', c.facts?.children)}${factRow('До Харама', c.facts?.distance)}
           ${factRow('Пожелания', r.notes)}
         </dl>
+        ${c.memory ? `<h3>Что бот помнит о человеке</h3><p class="pre" style="margin-top:0">${esc(c.memory)}</p>` : ''}
         ${c.summary ? `<h3>Кратко</h3><p class="pre" style="margin-top:0">${esc(c.summary)}</p>` : ''}
         ${c.lost_reason && c.stage === 'lost' ? `<p><span class="tag red">Отказ</span> ${esc(c.lost_reason)}</p>` : ''}
       </div>
@@ -296,7 +301,11 @@ async function openChat(id) {
     if (e.target.value === 'lost') lost_reason = prompt('Почему клиент отказался? (для аналитики)', c.lost_reason || '') ?? '';
     await api(`/api/contacts/${id}`, { stage: e.target.value, lost_reason }); toast('Стадия сохранена');
   };
-  $('#cBot').onchange = async (e) => { await api(`/api/contacts/${id}`, { mode: e.target.checked ? 'bot' : 'owner', resume: e.target.checked }); toast(e.target.checked ? 'Бот снова отвечает этому клиенту' : 'В этом чате бот молчит — отвечаете вы'); openChat(id); };
+  $('#cBot').onchange = async (e) => { await api(`/api/contacts/${id}`, { mode: e.target.value }); toast({ bot: 'Бот снова отвечает этому клиенту', draft: 'Бот готовит ответы вам, отправляете вы', owner: 'В этом чате бот молчит — отвечаете вы' }[e.target.value]); openChat(id); };
+  if (d.draft) {
+    $('#cdSend').onclick = (e) => busy(e.target, async () => { const text = $('#cdText').value.trim(); await api(`/api/client-drafts/${d.draft.id}`, text === d.draft.text ? {} : { text }); toast('Отправлено'); openChat(id); });
+    $('#cdSkip').onclick = (e) => busy(e.target, async () => { await api(`/api/client-drafts/${d.draft.id}`, { skip: true }); openChat(id); });
+  }
   $('#cResume') && ($('#cResume').onclick = async () => { await api(`/api/contacts/${id}`, { resume: true }); openChat(id); });
   $$('[data-kind]').forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/contacts/${id}/kind`, { kind: b.dataset.kind }); toast(r.note); refreshOverview(); openChat(id); loadChatList(id); })));
   $('#cDone') && ($('#cDone').onclick = async () => { await api(`/api/contacts/${id}`, { attention: 0 }); refreshOverview(); openChat(id); loadChatList(id); });
@@ -324,7 +333,8 @@ function mediaHtml(m) {
   if (!m.media_kind) return '';
   const file = m.media_path ? `/api/media/${encodeURIComponent(m.media_path.split(/[\\/]/).pop())}` : '';
   if (m.media_kind === 'image' && file) return `<a href="${file}" target="_blank"><img src="${file}" alt="фото"></a>`;
-  if (m.media_kind === 'audio' && file) return `<audio controls src="${file}" style="max-width:240px"></audio><br>`;
+  if (m.media_kind === 'audio' && file) return `<audio controls src="${file}" style="max-width:240px"></audio><br>${m.unclear ? '<span class="tag gold">бот не разобрал, послушайте</span> ' : ''}`;
+  if (m.media_kind === 'document' && file && m.dir === 'in') return `<a href="${file}" target="_blank">📎 ${esc(m.file_name || 'файл')}</a><br>`;
   return `<span class="muted">[${({ image: 'фото', audio: 'голосовое', video: 'видео', document: 'файл', sticker: 'стикер' })[m.media_kind] || 'вложение'}]</span> `;
 }
 function renderMessages(msgs, el = $('#msgs'), opts = {}) {
@@ -334,9 +344,9 @@ function renderMessages(msgs, el = $('#msgs'), opts = {}) {
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80 || !el.dataset.key;
   el.dataset.key = key;
   el.innerHTML = msgs.map((m) => `<div class="msg ${m.dir === 'out' ? 'out' : ''} ${m.author === 'owner' ? 'owner' : ''}">`
-    + `${mediaHtml(m)}<div class="mt">${esc(m.text)}</div>`
+    + `${m.quoted ? `<div class="muted small" style="border-left:2px solid currentColor;padding-left:6px;margin-bottom:4px">${esc(m.quoted.slice(0, 140))}</div>` : ''}${mediaHtml(m)}<div class="mt">${esc(m.text)}</div>`
     + (m.corrected ? `<div class="corr">✎ Как надо: ${esc(m.corrected)}</div>` : '')
-    + `<div class="meta">${m.author === 'bot' ? '🤖 бот' : m.author === 'owner' ? '👤 вы' : ''} ${fTime(m.at)}`
+    + `<div class="meta">${m.author === 'bot' ? '🤖 бот' : m.author === 'owner' ? '👤 вы' : m.author === 'auto' ? '📱 автоприветствие' : ''} ${fTime(m.at)}`
     + (m.author === 'bot' && !opts.noFix ? ` <span class="fix" data-fix="${m.id}">✎ Исправить</span>` : '') + '</div></div>').join('') + (opts.typing ? '<div class="typing">бот печатает…</div>' : '') || '<div class="empty">Сообщений пока нет</div>';
   $$('[data-fix]', el).forEach((s) => (s.onclick = () => fixModal(msgs.find((m) => String(m.id) === s.dataset.fix))));
   if (atBottom) el.scrollTop = el.scrollHeight;
@@ -618,6 +628,7 @@ function docItemHtml(d) {
       <label class="check"><input type="checkbox" data-f="client_send" ${d.client_send ? 'checked' : ''}> Бот может отправить этот файл клиенту, когда он нужен</label>
       <div class="row"><label class="f">Период с <input type="date" data-f="period_from" value="${esc(d.period_from || '')}"></label><label class="f">по <input type="date" data-f="period_to" value="${esc(d.period_to || '')}"></label>
       <label class="f">Город <select data-f="city">${[['', '—'], ['makkah', 'Мекка'], ['madinah', 'Медина'], ['both', 'Мекка и Медина']].map(([v, l]) => `<option value="${v}" ${d.city === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <label class="f">Название файла для клиента <input data-f="title" value="${esc(d.title || '')}" placeholder="Прайс-лист Рамадан"></label>
       <label class="f">Когда отправлять <input data-f="send_hint" value="${esc(d.send_hint || '')}" placeholder="например: клиентский прайс Мекки на Рамадан"></label>
       <small class="muted">После последнего дня периода бот перестаёт отправлять файл сам.</small><br>
       <button class="btn sm primary" data-docsendsave="${d.id}">Сохранить</button></div></details>`;
@@ -793,7 +804,7 @@ PAGES.knowledge = async () => {
     <div class="card"><div class="row"><h2 class="grow" style="margin:0">Отели и цены</h2><button class="btn primary" id="hNew">＋ Отель</button></div>
       <p class="muted small">Быстрее всего: откройте «Обучение» и вставьте прайс текстом — бот сам разнесёт его по карточкам. Если цены устарели (дата прошла), бот их не называет и зовёт вас.</p>
       ${hotels.length ? `<div class="table-wrap"><table><tr><th>Отель</th><th>Город</th><th>★</th><th>До Харама</th><th>Цены до</th><th></th></tr>
-        ${hotels.map((h) => `<tr class="click" data-h="${h.id}"><td><b>${esc(h.name)}</b>${h.area ? `<br><small class="muted">${esc(h.area)}</small>` : ''}</td><td>${esc(CITY[h.city] || h.city)}</td><td>${h.stars || ''}</td><td>${esc(h.distance)}</td>
+        ${hotels.map((h) => `<tr class="click" data-h="${h.id}"><td><b>${esc(h.name)}</b>${h.area ? `<br><small class="muted">${esc(h.area)}</small>` : ''}${h.media?.length || h.map_url ? `<br><small class="muted">${[h.media?.length ? `🖼 ${h.media.length}` : '', h.map_url ? '📍 карта' : ''].filter(Boolean).join(' · ')}</small>` : ''}</td><td>${esc(CITY[h.city] || h.city)}</td><td>${h.stars || ''}</td><td>${esc(h.distance)}</td>
           <td>${h.prices ? (h.prices_until ? `<span class="tag ${h.prices_until < today ? 'red' : 'green'}">${fDate(h.prices_until)}</span>` : '<span class="tag gold">без даты</span>') : '<span class="tag">нет цен</span>'}</td>
           <td>${h.active ? '' : '<span class="tag">скрыт</span>'}</td></tr>`).join('')}</table></div>` : '<p class="muted">Отелей пока нет.</p>'}
     </div>
@@ -822,6 +833,10 @@ function hotelModal(h) {
       <label class="f"><span>Район</span><input id="h_area" value="${esc(h.area || '')}" placeholder="Ибрагим Халиль, Аджьяд…"></label>
       <label class="f"><span>Цены актуальны до</span><input type="date" id="h_prices_until" value="${esc(h.prices_until || '')}"></label>
     </div>
+    <label class="f"><span>Ссылка на карту (Google Maps) — бот отправит её клиенту</span><input id="h_map_url" value="${esc(h.map_url || '')}" placeholder="https://maps.app.goo.gl/…"></label>
+    ${h.id ? `<div class="f"><span class="small">Фото и видео — бот отправит их клиенту. Удобнее из Telegram: пришлите фото и подпишите название отеля</span>
+      <div class="row" style="margin-top:6px">${(h.media || []).map((m) => `<span style="position:relative;display:inline-block">${m.kind === 'video' ? `<video src="/api/hotel-media/${m.id}" style="height:72px;border-radius:8px"></video>` : `<img src="/api/hotel-media/${m.id}" alt="фото" style="height:72px;border-radius:8px">`}<button class="btn sm danger" data-hmdel="${m.id}" title="Удалить" style="position:absolute;top:2px;right:2px;padding:0 6px">×</button></span>`).join('')}
+      <label class="btn sm">＋ Фото<input type="file" id="h_files" multiple accept=".jpg,.jpeg,.png,.webp,.mp4" hidden></label></div></div>` : ''}
     <label class="f"><span>Описание для клиентов</span><textarea id="h_description" rows="3" placeholder="Завтрак, вид на Каабу, семейные номера, лифты…">${esc(h.description || '')}</textarea></label>
     <label class="f"><span>Цены (как в прайсе)</span><textarea id="h_prices" rows="4" placeholder="Двухместный — 450 SAR/ночь, завтрак&#10;Трёхместный — 520 SAR/ночь&#10;В Рамадан ×2, минимум 5 ночей">${esc(h.prices || '')}</textarea></label>
     <label class="f"><span>Только для вас (бот клиентам не скажет): комиссия, контакты отеля</span><textarea id="h_private_note" rows="2">${esc(h.private_note || '')}</textarea></label>
@@ -829,11 +844,20 @@ function hotelModal(h) {
     <div class="row"><button class="btn primary" id="hSave">Сохранить</button><button class="btn" data-close>Отмена</button>${h.id ? '<button class="btn danger right" id="hDel">Удалить</button>' : ''}</div>`, () => {
     $('#hSave').onclick = () => busy($('#hSave'), async () => {
       const row = { id: h.id };
-      for (const k of ['name', 'city', 'stars', 'distance', 'area', 'prices_until', 'description', 'prices', 'private_note']) row[k] = $('#h_' + k).value;
+      for (const k of ['name', 'city', 'stars', 'distance', 'area', 'prices_until', 'description', 'prices', 'private_note', 'map_url']) row[k] = $('#h_' + k).value;
       row.active = $('#h_active').checked;
       if (!row.name.trim()) throw new Error('Напишите название');
       await api('/api/hotels', row); closeModal(); toast('Сохранено'); route();
     });
+    const reopen = async () => { const l = await api('/api/hotels'); route(); hotelModal(l.find((x) => x.id === h.id)); };
+    $$('[data-hmdel]').forEach((b) => (b.onclick = () => busy(b, async () => { await api(`/api/hotel-media/${b.dataset.hmdel}/delete`, {}); await reopen(); })));
+    if ($('#h_files')) $('#h_files').onchange = async (e) => {
+      for (const f of [...e.target.files]) {
+        const r = await fetch(`/api/hotels/${h.id}/media?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-wakil': '1' }, body: f });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); toast(`${f.name}: ${j.error || 'не загрузилось'}`, true); }
+      }
+      await reopen();
+    };
     $('#hDel') && ($('#hDel').onclick = async () => { if (confirm('Удалить отель?')) { await api(`/api/hotels/${h.id}/delete`, {}); closeModal(); route(); } });
   });
 }
@@ -1149,7 +1173,7 @@ PAGES.connect = async () => {
         ${c.voice?.engine === 'local' ? fieldHtml({ k: 'voice.model', label: 'Модель', type: 'select', options: Object.entries(s.voiceModels) }, c) : ''}
         ${c.voice?.engine === 'groq' || c.voice?.engine === 'openai' ? fieldHtml({ k: 'voice.apiKey', label: 'Ключ', type: 'password', hint: c.voice.engine === 'groq' ? 'Бесплатно: зарегистрируйтесь на <a href="https://console.groq.com/keys" target="_blank">console.groq.com</a> → API Keys' : '<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com/api-keys</a>' }, c) : ''}
       </div>
-      <p class="muted small">${c.voice?.engine === 'local' ? 'На этом компьютере: бесплатно, голос никуда не отправляется. Первый раз скачивается модель (≈250 МБ), потом 10 секунд речи расшифровываются за 2–5 секунд.' : c.voice?.engine === 'groq' ? 'Groq: точнее и быстрее, бесплатного лимита хватает на сотни голосовых в день. Голос отправляется в Groq.' : ''}</p>
+      <p class="muted small">${c.voice?.engine === 'gemini' ? 'Google Gemini: лучше понимает русский и арабский, узнаёт чеченский. Голос отправляется в Google. Не ответит — расшифрую на этом компьютере. Что не разобрал, пришлю вам послушать.' : c.voice?.engine === 'local' ? 'На этом компьютере: бесплатно, голос никуда не отправляется. Первый раз скачивается модель (≈250 МБ), потом 10 секунд речи расшифровываются за 2–5 секунд.' : c.voice?.engine === 'groq' ? 'Groq: точнее и быстрее, бесплатного лимита хватает на сотни голосовых в день. Голос отправляется в Groq.' : ''}</p>
       <button class="btn primary" data-save="voiceCard">Сохранить</button>
     </div>
 

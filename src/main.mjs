@@ -25,6 +25,7 @@ const telegram = await import('./telegram.mjs');
 const { preloadVoice } = await import('./voice.mjs');
 const { resumeDocuments } = await import('./documents.mjs');
 const { brokerTick } = await import('./broker.mjs');
+const { careTick } = await import('./care.mjs');
 const { aiList } = await import('./ai/providers.mjs');
 // Студия (ролики для Instagram): если что-то в ней сломается, Вакиль всё равно отвечает клиентам
 let studio = null, studioBot = null;
@@ -122,6 +123,8 @@ async function tick() {
     await refreshInstagramToken();
     // заявки поставщикам: сводка владельцу, когда вышло время
     await brokerTick();
+    // клиенты, которые ждут: повтор ответа, черновики владельцу, напоминания
+    await careTick();
     // Студия: публикация по расписанию, статистика роликов, уборка
     if (studio && config().studio?.enabled !== false) await studio.studioTick();
     // временные файлы ИИ старше суток

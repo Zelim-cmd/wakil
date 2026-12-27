@@ -30,9 +30,12 @@ export function upsertContact({ channel, chatId, name, phone, username }) {
 }
 
 /** Сохранить сообщение. Возвращает id или null, если такое уже было (повтор от WhatsApp/Meta). */
-export function addMessage({ contactId, dir, author, text = '', mediaKind = '', mediaPath = '', at = Date.now(), extId = null }) {
+export function addMessage({ contactId, dir, author, text = '', mediaKind = '', mediaPath = '', at = Date.now(), extId = null, quoted = '', fileName = '', fileText = '', unclear = 0 }) {
   if (extId && get('SELECT id FROM messages WHERE contact_id = ? AND ext_id = ?', contactId, String(extId))) return null;
-  const id = insert('messages', { contact_id: contactId, dir, author, text, media_kind: mediaKind, media_path: mediaPath, at, ext_id: extId ? String(extId) : null });
+  const id = insert('messages', { contact_id: contactId, dir, author, text, media_kind: mediaKind, media_path: mediaPath, at, ext_id: extId ? String(extId) : null,
+    quoted: String(quoted || '').slice(0, 500), file_name: String(fileName || '').slice(0, 200), file_text: String(fileText || '').slice(0, 3000), unclear: unclear ? 1 : 0 });
+  // автоприветствие телефона — не ответ: «последний ответ» клиенту им не считаем
+  if (author === 'auto') return id;
   const patch = { last_at: Math.max(at, getContact(contactId)?.last_at || 0) };
   if (dir === 'in') patch.last_in_at = at; else patch.last_out_at = at;
   update('contacts', contactId, patch);
@@ -62,6 +65,23 @@ export function openRequest(contactId, create = true) {
   const now = Date.now();
   const id = insert('requests', { contact_id: contactId, created_at: now, updated_at: now, status: 'open' });
   return get('SELECT * FROM requests WHERE id = ?', id);
+}
+
+/** Сообщения клиента, на которые ещё никто не ответил (автоприветствие телефона ответом не считается). */
+export function unanswered(msgs) {
+  const lastOut = [...msgs].reverse().find((m) => m.dir === 'out' && m.author !== 'auto');
+  return msgs.filter((m) => m.dir === 'in' && (!lastOut || m.at > lastOut.at || (m.at === lastOut.at && m.id > lastOut.id)));
+}
+
+/** Клиент заговорил о новой поездке: прошлую заявку закрываем, чтобы её даты и отели не мешались. */
+export function startNewTrip(contactId) {
+  const c = getContact(contactId);
+  const facts = JSON.parse(c?.facts || '{}');
+  if (!Object.keys(facts).length) return;
+  addEvent('new_trip', contactId, { was: facts });
+  const r = openRequest(contactId, false);
+  if (r) update('requests', r.id, { status: 'closed', updated_at: Date.now() });
+  update('contacts', contactId, { facts: '{}' });
 }
 
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -109,7 +129,7 @@ export function contactLabel(c) {
 }
 
 export function deleteContact(id) {
-  for (const t of ['messages', 'requests', 'interests', 'stage_log', 'questions', 'events']) run(`DELETE FROM ${t} WHERE contact_id = ?`, id);
+  for (const t of ['messages', 'requests', 'interests', 'stage_log', 'questions', 'events', 'client_drafts']) run(`DELETE FROM ${t} WHERE contact_id = ?`, id);
   run('DELETE FROM offers WHERE sourcing_id IN (SELECT id FROM sourcings WHERE contact_id = ?)', id);
   run('DELETE FROM sourcings WHERE contact_id = ?', id);
   // неподтверждённые «оплатил» удаляем, а настоящие брони и оплаты остаются в учёте (без привязки к клиенту)

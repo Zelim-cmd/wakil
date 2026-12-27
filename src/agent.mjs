@@ -1,19 +1,23 @@
 // Бот-консультант: входящее сообщение → подождать, пока клиент допишет → ИИ → ответ + разбор для аналитики.
 import { config, log } from './config.mjs';
-import { get, update, insert, addEvent } from './db.mjs';
+import { get, all, update, insert, addEvent, kvGet, kvSet } from './db.mjs';
 import { ask } from './ai/providers.mjs';
 import { transcribeAny } from './voice.mjs';
 import * as hub from './channels/hub.mjs';
 import { knowledgeText, hotelsText } from './knowledge.mjs';
 import { lessonsForPrompt, ownerChat } from './learning.mjs';
-import { styleForPrompt, isStudying } from './study.mjs';
+import { styleForPrompt, isStudying, redact } from './study.mjs';
 import { notifyOwner, digits } from './notify.mjs';
 import { clientDocuments, clientDocumentsText } from './documents.mjs';
 import { brokerOn, findSupplier, getSupplier, addSupplier, onSupplierMessage, startSourcing, contactSourcing, rememberSupplierHistory } from './broker.mjs';
 import {
-  upsertContact, getContact, addMessage, recentMessages, setStage, applyFacts, contactLabel,
+  upsertContact, getContact, addMessage, recentMessages, setStage, applyFacts, contactLabel, unanswered, startNewTrip,
   STAGES, STAGE_LABEL, CHANNEL_LABEL,
 } from './store.mjs';
+import { newBot, isTester, newSchema, buildSystemNew, reviewReply, safeText, ownerName, persona, replyAfterMs, betweenMs } from './persona.mjs';
+import { splitReply, looksGarbled, norm, same, startsWithHello } from './text.mjs';
+import { readClientFile, sendHotelMedia } from './media.mjs';
+import { proposeClientDraft, expireClientDrafts } from './care.mjs';
 
 // ---------- схема ответа ИИ ----------
 const S = (description) => ({ type: 'string', description });
@@ -87,6 +91,8 @@ export const REPLY_SCHEMA = {
   required: ['reply', 'language', 'client_name', 'handoff', 'facts', 'send_documents', 'request_ready', 'supplier_request', 'stage', 'lost_reason', 'payment_claim', 'unanswered', 'summary', 'counterpart'],
 };
 
+export const NEW_SCHEMA = newSchema(REPLY_SCHEMA);
+
 // ---------- время ----------
 export function fmtTime(ms, withDate = true) {
   const tz = config().business.timezone || 'Asia/Riyadh';
@@ -94,7 +100,7 @@ export function fmtTime(ms, withDate = true) {
     return new Intl.DateTimeFormat('ru-RU', { timeZone: tz, ...(withDate ? { day: '2-digit', month: '2-digit' } : {}), hour: '2-digit', minute: '2-digit' }).format(ms);
   } catch { return new Date(ms).toISOString().slice(5, 16).replace('T', ' '); }
 }
-function todayLine() {
+export function todayLine() {
   const tz = config().business.timezone || 'Asia/Riyadh';
   const now = new Date();
   let d;
@@ -104,6 +110,7 @@ function todayLine() {
 }
 
 // ---------- инструкция для ИИ ----------
+// Прежняя инструкция: действует для клиентов, пока новый бот (persona.mjs) включён только для номеров проверки.
 export function buildSystem() {
   const cfg = config();
   const b = cfg.business, be = cfg.behavior;
@@ -216,7 +223,59 @@ export function buildPrompt(contact, msgs, { analyzeOnly = false } = {}) {
   return lines.join('\n');
 }
 
+const MEDIA_RU = { image: 'фото', audio: 'голосовое', video: 'видео', document: 'файл', sticker: 'стикер' };
+function lineNew(m, who) {
+  const by = m.author === 'client' ? 'Клиент' : m.author === 'bot' ? 'Ты' : m.author === 'owner' ? (isAutoText(m.text) ? 'Автоприветствие телефона' : who) : m.author === 'auto' ? 'Автоприветствие телефона' : 'Система';
+  const media = !m.media_kind ? '' : m.media_kind === 'audio' ? (m.unclear || !m.text ? '[голосовое не разобрано] ' : '[голосовое] ')
+    : m.media_kind === 'document' ? `[файл «${m.file_name || 'без названия'}»${m.file_text ? `: ${redact(m.file_text).slice(0, 1200)}` : m.author === 'client' ? ' — открыть не получилось' : ''}] `
+      : `[${MEDIA_RU[m.media_kind] || 'вложение'}] `;
+  return `[${fmtTime(m.at)}] ${by}: ${m.quoted ? `(в ответ на: «${redact(m.quoted).slice(0, 160)}») ` : ''}${media}${redact(m.text)}`.trim();
+}
+/** Запрос к новому боту. draft — черновик за владельца; followup — мягкое напоминание замолчавшему клиенту. */
+export function buildPromptNew(contact, msgs, { pending = [], draft = false, followup = false } = {}) {
+  const who = ownerName();
+  const facts = JSON.parse(contact.facts || '{}');
+  const lines = [`КАНАЛ: ${CHANNEL_LABEL[contact.channel] || contact.channel}. КЛИЕНТ: ${contact.name || 'имя неизвестно'}; первый раз написал ${fmtTime(contact.created_at)}; сейчас: ${STAGE_LABEL[contact.stage] || contact.stage}.`];
+  if (Object.keys(facts).length) lines.push(`ЧТО УЖЕ ИЗВЕСТНО О ПОЕЗДКЕ: ${JSON.stringify(facts)}`);
+  if (contact.memory) lines.push(`ПАМЯТЬ О ЧЕЛОВЕКЕ: ${contact.memory}`);
+  if (contact.notes) lines.push(`ЗАМЕТКИ ВЛАДЕЛЬЦА О КЛИЕНТЕ (не пересказывай): ${redact(contact.notes)}`);
+  const src = brokerOn() && contact.id ? contactSourcing(contact.id) : null;
+  if (src) {
+    const sp = JSON.parse(src.params || '{}');
+    lines.push(`ЗАЯВКА УЖЕ У ВЛАДЕЛЬЦА с ${fmtTime(src.created_at)}: ${sp.city === 'madinah' ? 'Медина' : 'Мекка'}, ${sp.check_in} — ${sp.check_out}${sp.hotel ? ', ' + sp.hotel : ''}. ${who} проверяет наличие и цену. Снова не передавай, если ничего не изменилось.`);
+  }
+  const booked = contact.id ? all("SELECT hotel, check_in, check_out FROM bookings WHERE contact_id = ? AND status != 'cancelled' ORDER BY id DESC LIMIT 3", contact.id) : [];
+  if (booked.length) lines.push(`УЖЕ БРОНИРОВАЛ У НАС: ${booked.map((x) => `${x.hotel || 'отель'} ${x.check_in || ''}`.trim()).join('; ')}. Это знакомый человек — не начинай с нуля.`);
+  if (!hub.canSendFiles(contact.channel)) lines.push('В этом канале файлы и фото отправить нельзя: send_documents = [], send_hotel_media = [].');
+  const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system').at(-1);
+  if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}.`);
+  lines.push('', 'ПЕРЕПИСКА:', ...msgs.map((m) => lineNew(m, who)), '');
+  if (followup) lines.push(`Клиент получил ответ и молчит ${ago(Date.now() - (contact.last_in_at || Date.now()))}. Напиши за ${who} одно короткое мягкое сообщение от первого лица: о чём говорили и чем помочь дальше. Без давления, спешки, скидок и новых цен. Напоминать неуместно (отказался, уже купил, ждёт ответа от нас) — reply = "".`);
+  else if (pending.length) lines.push(`ОТВЕТЬ НА ЭТО (всё вместе, одним ответом):\n${pending.map((m) => lineNew(m, who)).join('\n')}`);
+  if (draft) lines.push('', `Этот чат ${who} ведёт лично и пока не ответил. Подготовь ответ ЗА него, от первого лица («проверю», «отвечу») — он прочитает и сам решит, отправлять ли. Продолжай то, о чём он договорился в переписке. То, что решить может только он (цена, наличие, скидка), не решай: напиши, что проверяешь. Если отвечать не нужно — reply = "".`);
+  return lines.join('\n');
+}
+const ago = (ms) => (ms < 3600000 ? `${Math.max(1, Math.round(ms / 60000))} мин` : ms < 86400000 * 2 ? `${Math.round(ms / 3600000)} ч` : `${Math.round(ms / 86400000)} дн.`);
+
 // ---------- входящие ----------
+const lastIn = new Map();      // чат → когда клиент написал (до расшифровки голосового): чтобы узнать автоприветствие телефона
+
+/**
+ * Автоприветствие WhatsApp Business: длинный готовый текст, который телефон сам шлёт через секунды после клиента,
+ * один и тот же разным людям. Это не ответ владельца — бот из-за него замолкать не должен.
+ */
+function isAutoReply(c, msg, at) {
+  const t = norm(msg.text);
+  if (t.length < 40 || msg.media) return false;
+  const inAt = Math.max(lastIn.get(`${msg.channel}:${msg.chatId}`) || 0, c.last_in_at || 0);
+  if (!inAt || at - inAt > 10000 || inAt - at > 5000) return false;
+  if (isAutoText(msg.text)) return true;
+  const twin = all("SELECT text FROM messages WHERE author IN ('owner', 'auto') AND contact_id != ? AND length(text) BETWEEN ? AND ? ORDER BY id DESC LIMIT 300", c.id, msg.text.length - 10, msg.text.length + 10).some((m) => norm(m.text) === t);
+  if (twin) kvSet('auto_texts', [...kvGet('auto_texts', []), t].slice(-10));
+  return twin;
+}
+const isAutoText = (text) => { const t = norm(text); return t.length >= 40 && kvGet('auto_texts', []).includes(t); };
+
 const timers = new Map();      // contactId → таймер «ждём, пока допишет»
 const busy = new Set();        // contactId, по которым сейчас думает ИИ
 const again = new Set();       // пришло новое, пока думали — повторить
@@ -232,7 +291,8 @@ function isBotEcho(msg) {
   if (msg.extId && sentIds.has(String(msg.extId))) return true;
   const t = String(msg.text || '').trim();
   const cutoff = Date.now() - 60000;
-  return echoes.some((e) => e.at > cutoff && e.channel === msg.channel && e.chatId === String(msg.chatId) && t && (e.text === t || e.text.includes(t)));
+  // кусок нашего текста — эхо, только если он длинный (канал делит длинные сообщения); короткое «Ок» владельца — это владелец
+  return echoes.some((e) => e.at > cutoff && e.channel === msg.channel && e.chatId === String(msg.chatId) && t && (e.text === t || (t.length >= 60 && e.text.includes(t))));
 }
 
 /** Главный вход: каналы зовут это для каждого сообщения. */
@@ -248,7 +308,11 @@ export async function handleInbound(msg) {
   if (msg.fromMe) {
     if (isBotEcho(msg)) return;
     const c = upsertContact(msg);
-    const id = addMessage({ contactId: c.id, dir: 'out', author: 'owner', text: msg.text || '', mediaKind: msg.media?.kind || '', mediaPath: msg.media?.path || '', at, extId: msg.extId });
+    const auto = newBot(c) && isAutoReply(c, msg, at);
+    const id = addMessage({ contactId: c.id, dir: 'out', author: auto ? 'auto' : 'owner', text: msg.text || '', mediaKind: msg.media?.kind || '', mediaPath: msg.media?.path || '', at, extId: msg.extId, quoted: msg.quoted, fileName: msg.media?.name });
+    if (auto) return;
+    // голосовые владельца бот тоже слушает: иначе не знает, о чём вы договорились с клиентом
+    if (id && msg.media?.kind === 'audio' && msg.media.path && newBot(c) && cfg.voice?.ownerVoices !== false && c.kind !== 'personal') hearOwner(id, msg.media);
     // старые сообщения (досинхронизация после перерыва) бота не останавливают и разбор не запускают
     if (id && Date.now() - at < 3600000) ownerTookOver(c.id, 'ответ с телефона');
     return;
@@ -269,17 +333,38 @@ export async function handleInbound(msg) {
   // владелец убрал этот чат из поставщиков — снова обычный чат (ИИ может снова спросить, кто это)
   if (c.kind === 'supplier') { update('contacts', c.id, { kind: '' }); c = getContact(c.id); }
   // клиент из архива прошлой переписки написал снова — теперь это живой разговор
-  if (c.imported) { update('contacts', c.id, { imported: 0 }); c = getContact(c.id); }
-  let text = msg.text || '';
-  if (msg.media?.kind === 'audio' && msg.media.path) {
+  if (c.imported && c.kind !== 'personal') { update('contacts', c.id, { imported: 0 }); c = getContact(c.id); }
+  lastIn.set(`${msg.channel}:${msg.chatId}`, at);
+  if (lastIn.size > 2000) lastIn.delete(lastIn.keys().next().value);
+  let text = msg.text || '', unclear = 0, fileText = '';
+  // личный чат: бот его не слушает, не разбирает и не отвечает
+  if (msg.media?.kind === 'audio' && msg.media.path && c.kind !== 'personal') {
     const t = await transcribeAny(msg.media.path, msg.media.mime);
-    if (t.ok && t.text) text = [text, t.text].filter(Boolean).join('\n');
-  }
-  const id = addMessage({ contactId: c.id, dir: 'in', author: 'client', text, mediaKind: msg.media?.kind || '', mediaPath: msg.media?.path || '', at, extId: msg.extId });
+    if (newBot(c) && !(t.ok && t.text && t.understood !== false && !looksGarbled(t.text, c.lang))) { unclear = 1; fileText = t.ok ? String(t.meaning || t.text || '') : ''; }
+    else if (t.ok && t.text) text = [text, t.text].filter(Boolean).join('\n');
+  } else if (msg.media?.kind === 'audio' && newBot(c)) unclear = 1;
+  if (msg.media?.kind === 'document' && msg.media.path && newBot(c) && c.kind !== 'personal') fileText = await readClientFile(msg.media.path, msg.media.name);
+  const id = addMessage({ contactId: c.id, dir: 'in', author: 'client', text, mediaKind: msg.media?.kind || '', mediaPath: msg.media?.path || '', at, extId: msg.extId, quoted: msg.quoted, fileName: msg.media?.name, fileText, unclear });
   if (!id) return; // повтор
+  if (c.kind === 'personal') return;
+  // клиент написал ещё — прежний черновик ответа уже не про то
+  if (newBot(c)) expireClientDrafts(c.id, 'клиент написал ещё');
   const fresh = Date.now() - at < (cfg.behavior.answerOldHours || 12) * 3600000;
   if (!fresh) return;
+  // не разобрали голосовое — сразу пересылаем владельцу: пусть послушает сам
+  if (unclear && newBot(c) && c.channel !== 'test' && !c.kind.endsWith('?')) {
+    notifyOwner('voice', `🎤 Не разобрал голосовое, послушайте сами.\nКлиент: ${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}${c.phone ? ', +' + c.phone : ''})${fileText ? `\nПримерно, могу ошибаться: «${fileText.slice(0, 300)}»` : ''}`, c.id, { audio: msg.media?.path || '' });
+  }
   schedule(c.id);
+}
+
+/** Голосовое владельца → текст в историю чата (в фоне, на ответы не влияет). */
+function hearOwner(messageId, media) {
+  transcribeAny(media.path, media.mime).then((t) => {
+    if (!t.ok || !t.text) return;
+    const bad = t.understood === false || looksGarbled(t.text);
+    update('messages', messageId, bad ? { unclear: 1, file_text: String(t.meaning || t.text).slice(0, 1000) } : { text: String(t.text).slice(0, 4000) });
+  }).catch((e) => log('Голосовое владельца:', e.message));
 }
 
 export function schedule(contactId, delayMs) {
@@ -291,7 +376,8 @@ export function schedule(contactId, delayMs) {
 /** Владелец ответил сам — бот замолкает в этом чате на время. */
 export function ownerTookOver(contactId, why = '') {
   const hours = Number(config().behavior.ownerPauseHours ?? 12);
-  update('contacts', contactId, { paused_until: Date.now() + hours * 3600000, attention: 0, attention_reason: '' });
+  update('contacts', contactId, { paused_until: Date.now() + hours * 3600000, attention: 0, attention_reason: '', promised_at: 0, reminded_at: 0 });
+  expireClientDrafts(contactId, 'вы ответили сами');
   addEvent('owner_reply', contactId, { why });
   clearTimeout(timers.get(contactId));
   timers.delete(contactId);
@@ -310,30 +396,37 @@ export function botActiveFor(c) {
   const cfg = config();
   // проверочный чат в панели работает и при выключенном боте — чтобы проверять, не отвечая настоящим клиентам
   // номера для проверки: бот отвечает им, даже когда выключен для остальных клиентов
-  const testers = String(cfg.behavior.testPhones || '').split(/[,;\n]+/).map(digits).filter((d) => d.length >= 7);
-  const isTester = !!c.phone && testers.some((t) => digits(c.phone).endsWith(t.slice(-10)));
-  // ИИ решил, что пишет поставщик, — молчим, пока владелец не ответит кнопкой «Поставщик» / «Клиент»
-  if (c.kind === 'supplier?' || c.kind === 'supplier') return false;
-  return (cfg.behavior.botEnabled || c.channel === 'test' || isTester) && c.mode !== 'owner' && !(c.paused_until > Date.now());
+  // ИИ решил, что пишет поставщик или личный знакомый, — молчим, пока владелец не ответит кнопкой
+  if (QUIET.has(c.kind)) return false;
+  return (cfg.behavior.botEnabled || c.channel === 'test' || isTester(c)) && c.mode !== 'owner' && c.mode !== 'draft' && !(c.paused_until > Date.now());
 }
+export const QUIET = new Set(['supplier?', 'supplier', 'personal?', 'personal']);
+/** Можно ли готовить владельцу черновик: чат ведёт он сам или выбран режим «Черновик мне». */
+export function draftAllowed(c) {
+  return newBot(c) && !QUIET.has(c.kind) && c.mode !== 'owner' && (config().behavior.botEnabled || c.channel === 'test' || isTester(c));
+}
+export const isBusy = (id) => timers.has(id) || busy.has(id);
 
 /** Подумать и ответить клиенту (или только разобрать переписку для аналитики). */
-export async function think(contactId, { analyzeOnly = false } = {}) {
+export async function think(contactId, { analyzeOnly = false, draft = false } = {}) {
   if (busy.has(contactId)) { again.add(contactId); return; }
   let c = getContact(contactId);
   if (!c) return;
   const active = botActiveFor(c);
-  if (!active && !analyzeOnly) { scheduleAnalyze(contactId); return; }
+  // «Черновик мне» — готовим сразу; чат ведёт владелец — черновик попросит care.mjs, если он долго не отвечает
+  if (!active && !analyzeOnly && c.mode === 'draft') draft = true;
+  if (!active && !analyzeOnly && !(draft && draftAllowed(c))) { if (!QUIET.has(c.kind)) scheduleAnalyze(contactId); return; }
+  if (active) draft = false;
+  if (!analyzeOnly && newBot(c)) return thinkNew(c, { draft });
   const msgs = recentMessages(contactId, 40);
   const lastMsgId = msgs.reduce((a, m) => Math.max(a, m.id), 0);
   if (analyzeOnly) {
     // нового с прошлого разбора нет — не тратим лимит; разбирали недавно — отложим до конца паузы
-    if (!lastMsgId || lastMsgId <= (c.analyzed_id || 0) || c.kind === 'supplier' || c.kind === 'supplier?') return;
+    if (!lastMsgId || lastMsgId <= (c.analyzed_id || 0) || QUIET.has(c.kind)) return;
     const wait = (c.analyzed_at || 0) + Number(config().behavior.analyzeGapHours ?? 3) * 3600000 - Date.now();
     if (wait > 0) { scheduleAnalyze(contactId, wait + 1000); return; }
   }
-  const lastOut = [...msgs].reverse().find((m) => m.dir === 'out');
-  const pending = msgs.filter((m) => m.dir === 'in' && (!lastOut || m.at > lastOut.at || (m.at === lastOut.at && m.id > lastOut.id)));
+  const pending = unanswered(msgs);
   if (!analyzeOnly && !pending.length) return;
   // бот ещё изучает переписку владельца — подождём, чтобы ответить его голосом (но не дольше 30 минут)
   if (!analyzeOnly && isStudying() && config().behavior.waitForStudy !== false && c.channel !== 'test' && Date.now() - pending[0].at < 30 * 60000) {
@@ -377,7 +470,127 @@ export async function think(contactId, { analyzeOnly = false } = {}) {
   }
 }
 
+const known = (f) => Object.fromEntries(Object.entries(f || {}).filter(([, v]) => v != null));
+/**
+ * Составить ответ новым ботом и проверить его (persona.reviewReply): есть что исправить — одна просьба к ИИ;
+ * выдуманная цена осталась — вместо неё безопасный текст и вызов владельца. Ничего не отправляет и в базу не пишет.
+ */
+export async function composeReply(c, msgs, pending, { draft = false, purpose = 'reply', over = null } = {}) {
+  const images = pending.filter((m) => m.media_kind === 'image' && m.media_path).slice(-3).map((m) => ({ path: m.media_path, mime: 'image/jpeg' }));
+  const system = buildSystemNew({ now: todayLine(), broker: brokerOn(), over });
+  const prompt = buildPromptNew(c, msgs, { pending, draft });
+  let r = await ask({ purpose, system, prompt, schema: NEW_SCHEMA, images });
+  if (!r.ok) return r;
+  let out = r.data || {};
+  const review = () => reviewReply(out.reply, { msgs, pending, over, facts: { ...JSON.parse(c.facts || '{}'), ...known(out.facts) } });
+  let check = review();
+  const problems = check.problems;
+  if (check.text && problems.length) {
+    log('Ответ клиенту', c.id || '(проба)', 'переписываю:', problems.join('; '));
+    r = await ask({ purpose, system, schema: NEW_SCHEMA, images, prompt: `${prompt}\n\nТВОЙ ЧЕРНОВИК ОТВЕТА:\n${check.text}\n\nИСПРАВЬ В НЁМ: ${problems.join('; ')}. Остальное сохрани. Верни весь JSON заново.` });
+    if (r.ok && r.data) { out = r.data; check = review(); }
+    if (check.strange.length) {
+      check.text = safeText(out.language || c.lang);
+      out.handoff = { needed: true, reason: 'Клиент спрашивает цену, которой нет в карточках', urgency: 'normal' };
+    }
+  }
+  return { ok: true, out, text: check.text, problems, strange: check.strange };
+}
+
+/**
+ * Новый бот: ответ → проверка (persona.reviewReply) → при ошибках одна просьба исправить → отправка в живом темпе
+ * или черновик владельцу (draft).
+ */
+async function thinkNew(c, { draft = false } = {}) {
+  const id = c.id;
+  const msgs = recentMessages(id, 40);
+  const pending = unanswered(msgs);
+  if (!pending.length) return;
+  const lastInId = Math.max(...pending.map((m) => m.id));
+  busy.add(id);
+  try {
+    const r = await composeReply(c, msgs, pending, { draft });
+    c = getContact(id);
+    if (!c) return;
+    if (!r.ok) { if (!draft) await onAiFailure(c, r); return; }
+    const { out, text } = r;
+    const facts = () => ({ ...JSON.parse(c.facts || '{}'), ...known(out.facts) });
+    update('contacts', id, { analyzed_id: Math.max(...msgs.map((m) => m.id)), analyzed_at: Date.now() });
+    // клиент дописал, пока ИИ думал, — ответим на всё вместе
+    if (get("SELECT id FROM messages WHERE contact_id = ? AND dir = 'in' AND id > ? LIMIT 1", id, lastInId)) { again.add(id); return; }
+    if (out.counterpart === 'personal' && await suspectPersonal(c, out)) return;
+    // заявку подтвердили — дальше владелец, даже если ИИ забыл его позвать
+    if (out.request_ready && !out.handoff?.needed) out.handoff = { needed: true, reason: 'Клиент подтвердил заявку', urgency: 'normal' };
+    // заявка уйдёт владельцу отдельной карточкой (startSourcing) — второе уведомление о том же не нужно
+    const f0 = facts();
+    if (out.request_ready && brokerOn() && out.handoff.urgency !== 'high' && f0.check_in && f0.check_out && ['makkah', 'madinah'].includes(f0.city)) out.handoff.quiet = true;
+    // черновик владельцу сам по себе уведомление; но если писать нечего, а владелец нужен — зовём
+    applyAnalysis(c, draft && text ? { ...out, handoff: { needed: false } } : out, pending);
+    if (out.counterpart === 'supplier' && await suspectSupplier(getContact(id), out)) return;
+    c = getContact(id);
+    if (draft) {
+      update('contacts', id, { handled_id: lastInId });
+      if (c.channel === 'test') { if (text) addMessage({ contactId: id, dir: 'out', author: 'system', text: `✍️ Черновик вам в Telegram:\n${text}`, at: Date.now() }); return; }
+      await proposeClientDraft(c, { text: splitReply(text).join('\n\n'), about: out.summary || '', lastInId });
+      return;
+    }
+    if (!botActiveFor(c)) return;
+    if (text) {
+      const s = await sendPaced(c, text, { lastInAt: pending.at(-1).at, lastInId });
+      if (s.stopped) { again.add(id); return; }
+      if (s.taken) return;
+      if (!s.ok) return; // не ушло (WhatsApp отключён) — care.mjs попробует снова
+    }
+    update('contacts', id, { handled_id: lastInId });
+    await sendDocuments(c, out.send_documents);
+    await sendHotelMedia(c, out.send_hotel_media, (cc, t, file) => deliver(cc, t, { file }));
+    if (brokerOn() && out.request_ready) await startSourcing(getContact(id), facts(), out.supplier_request || {}).catch((e) => log('Заявка поставщикам:', e));
+  } finally {
+    busy.delete(id);
+    if (again.delete(id)) schedule(id, 1500);
+  }
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** «Печатает…» столько, сколько нужно: WhatsApp гасит отметку через несколько секунд, поэтому обновляем. */
+async function typeFor(c, ms) {
+  for (let left = ms; left > 0; left -= 8000) { await hub.typing(c.channel, c.chat_id); await pause(Math.min(left, 8000)); }
+}
+/** Отправить ответ в темпе живого человека. stopped — клиент успел дописать: ответ надо обдумать заново. */
+async function sendPaced(c, text, { lastInAt, lastInId }) {
+  const parts = splitReply(text, Math.max(1, Number(persona().maxParts) || 2));
+  const human = config().behavior.humanDelay && c.channel !== 'test';
+  const wrote = () => !!get("SELECT id FROM messages WHERE contact_id = ? AND dir = 'in' AND id > ? LIMIT 1", c.id, lastInId);
+  let r = { ok: true };
+  for (const [i, p] of parts.entries()) {
+    if (human) {
+      if (!i) {
+        const wait = lastInAt + replyAfterMs(p) - Date.now();
+        if (wait > 6000) await pause(wait - 6000); // сначала «прочитал», потом «печатает»
+        await typeFor(c, Math.max(1200, Math.min(wait, 6000)));
+      } else await typeFor(c, betweenMs(p));
+      if (!i && wrote()) return { ok: true, stopped: true };
+      if (!botActiveFor(getContact(c.id) || {})) return { ok: true, taken: true }; // владелец вмешался — дальше он сам
+    }
+    r = await deliver(c, p);
+    if (!r.ok) break;
+  }
+  return r;
+}
+/** Отправить клиенту и записать в историю. author: bot | owner. file — { path, name, kind, caption }. */
+export async function deliver(c, text, { author = 'bot', file = null } = {}) {
+  rememberEcho(c.channel, c.chat_id, file ? file.caption || '' : text);
+  const r = file ? await hub.sendFile(c.channel, c.chat_id, file) : await hub.send(c.channel, c.chat_id, text);
+  if (!r.ok) { addEvent('send_error', c.id, { error: r.error }); log('Не удалось отправить клиенту', c.id, r.error); return r; }
+  rememberEcho(c.channel, c.chat_id, file ? file.caption || '' : text, r.extIds || [r.extId]);
+  addMessage({ contactId: c.id, dir: 'out', author, text, mediaKind: file?.kind || '', mediaPath: file?.path || '', fileName: file?.name || '', at: Date.now(), extId: r.extId || null });
+  return r;
+}
+
 function applyAnalysis(c, out, pending) {
+  const fresh = newBot(c);
+  if (fresh && out.new_trip) startNewTrip(c.id);
+  if (fresh && String(out.memory || '').trim()) update('contacts', c.id, { memory: redact(out.memory).slice(0, 400) });
   const patch = {};
   if (out.language) patch.lang = String(out.language).slice(0, 10);
   if (out.summary) patch.summary = String(out.summary).slice(0, 600);
@@ -388,7 +601,8 @@ function applyAnalysis(c, out, pending) {
   // вопросы без ответа — владельцу на обучение
   for (const q of Array.isArray(out.unanswered) ? out.unanswered.slice(0, 5) : []) {
     const text = String(q || '').trim().slice(0, 300);
-    if (text && !get("SELECT id FROM questions WHERE contact_id = ? AND text = ?", c.id, text)) insert('questions', { contact_id: c.id, text, at: Date.now() });
+    // тот же вопрос другими словами уже есть у владельца — второй раз не добавляем
+    if (text && !all("SELECT text FROM questions WHERE status != 'ignored' OR contact_id = ? ORDER BY id DESC LIMIT 300", c.id).some((q2) => q2.text === text || same(q2.text, text, 0.75))) insert('questions', { contact_id: c.id, text, at: Date.now() });
   }
   // проверочный чат в панели: владельцу на телефон не пишем и оплат не создаём — только показываем в панели
   const isTest = c.channel === 'test';
@@ -396,24 +610,29 @@ function applyAnalysis(c, out, pending) {
   if (out.payment_claim?.claimed && !isTest) {
     const recent = get("SELECT id FROM payments WHERE contact_id = ? AND status = 'claimed' AND at > ?", c.id, Date.now() - 24 * 3600000);
     if (!recent) {
-      const img = [...pending].reverse().find((m) => m.media_kind === 'image');
+      const img = [...pending].reverse().find((m) => m.media_kind === 'image') || (fresh && [...pending].reverse().find((m) => m.media_kind === 'document' && m.media_path)) || null;
       const booking = get("SELECT id FROM bookings WHERE contact_id = ? AND status IN ('pending','confirmed') ORDER BY id DESC LIMIT 1", c.id);
       const paymentId = insert('payments', {
         contact_id: c.id, booking_id: booking?.id ?? null, amount: Number(out.payment_claim.amount) || 0,
         currency: out.payment_claim.currency || config().business.currency, at: Date.now(), status: 'claimed', media_path: img?.media_path || '',
       });
-      notifyOwner('payment', `💰 Клиент сообщил об оплате${out.payment_claim.amount ? `: ${out.payment_claim.amount} ${out.payment_claim.currency || ''}` : ''}\n${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}${c.phone ? ', +' + c.phone : ''})\nПроверьте поступление.`, c.id, { paymentId, photo: img?.media_path || '' });
+      notifyOwner('payment', `💰 Клиент сообщил об оплате${out.payment_claim.amount ? `: ${out.payment_claim.amount} ${out.payment_claim.currency || ''}` : ''}${out.payment_claim.paid_on ? `, дата в чеке: ${String(out.payment_claim.paid_on).slice(0, 40)}` : ''}\n${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}${c.phone ? ', +' + c.phone : ''})\nПроверьте поступление.`, c.id, { paymentId, photo: img?.media_path || '', isFile: img?.media_kind === 'document', fileName: img?.file_name || '' });
     }
   }
   if (out.handoff?.needed) {
     const reason = String(out.handoff.reason || 'нужен менеджер').slice(0, 300);
-    const fresh = getContact(c.id);
-    // одно и то же не дёргаем повторно, пока владелец не посмотрел
-    if (!(fresh.attention && fresh.attention_reason === reason)) {
+    const now = getContact(c.id);
+    // клиенту обещан ответ владельца — от этого времени считаем напоминание (care.mjs)
+    if (fresh && !now.promised_at) update('contacts', c.id, { promised_at: Date.now(), reminded_at: 0 });
+    // одно и то же (даже другими словами) не дёргаем повторно, пока владелец не посмотрел
+    const known = now.attention && (now.attention_reason === reason || (fresh && out.handoff.urgency !== 'high' && same(now.attention_reason, reason, 0.7)));
+    if (!known) {
       update('contacts', c.id, { attention: 1, attention_reason: reason });
-      if (isTest) return;
+      // голосовое уже переслали владельцу отдельным сообщением
+      if (fresh && pending.some((m) => m.unclear) && out.handoff.urgency !== 'high') return;
+      if (isTest || out.handoff.quiet) return;
       addEvent('handoff', c.id, { reason, urgency: out.handoff.urgency });
-      notifyOwner('handoff', `${out.handoff.urgency === 'high' ? '🔴' : '🔔'} ${reason}\nКлиент: ${contactLabel(fresh)} (${CHANNEL_LABEL[c.channel]}${fresh.phone ? ', +' + fresh.phone : ''})\n${out.summary || ''}`, c.id);
+      notifyOwner('handoff', `${out.handoff.urgency === 'high' ? '🔴' : '🔔'} ${reason}\nКлиент: ${contactLabel(now)} (${CHANNEL_LABEL[c.channel]}${now.phone ? ', +' + now.phone : ''})\n${out.summary || ''}`, c.id);
     }
   }
 }
@@ -437,6 +656,19 @@ async function suspectSupplier(c, out, { analyzeOnly = false } = {}) {
   return true;
 }
 
+/** Похоже на личный разговор: бот замолкает и один раз спрашивает владельца «Личный» или «Клиент». */
+async function suspectPersonal(c, out) {
+  if (c.kind || Object.values(JSON.parse(c.facts || '{}')).some((v) => v && (!Array.isArray(v) || v.length))) return false; // решено раньше или уже говорили о поездке
+  if (c.channel === 'test') {
+    addMessage({ contactId: c.id, dir: 'out', author: 'system', text: '⚙️ Похоже на личный разговор. В настоящем чате бот замолчал бы и спросил вас в Telegram: «Личный» или «Клиент».', at: Date.now() });
+    return true;
+  }
+  update('contacts', c.id, { kind: 'personal?', attention: 1, attention_reason: 'Похоже на личный чат — подтвердите', summary: String(out.summary || '').slice(0, 600) });
+  addEvent('counterpart_guess', c.id, { personal: true });
+  notifyOwner('personal', `👋 Похоже, это личный разговор, а не клиент: ${contactLabel(c)}${c.phone ? ', +' + c.phone : ''}.\nБот в этом чате молчит. Кто это?`, c.id);
+  return true;
+}
+
 /** Ответ владельца: kind = 'supplier' — работать как с поставщиком; 'client' — снова отвечать как клиенту. */
 export async function setCounterpart(contactId, kind) {
   const c = getContact(contactId);
@@ -449,7 +681,12 @@ export async function setCounterpart(contactId, kind) {
     if (last && last.dir === 'in' && Date.now() - last.at < (config().behavior.answerOldHours || 12) * 3600000) schedule(c.id, 1000);
     return { ok: true, note: 'Хорошо, это клиент — бот снова отвечает ему' };
   }
-  if (kind !== 'supplier') throw new Error('Не понял: поставщик или клиент?');
+  if (kind === 'personal') {
+    update('contacts', c.id, { kind: 'personal', attention: 0, attention_reason: '', promised_at: 0, imported: 1 });
+    expireClientDrafts(c.id, 'личный чат');
+    return { ok: true, note: 'Запомнил: личный чат. Бот его не читает и не отвечает' };
+  }
+  if (kind !== 'supplier') throw new Error('Не понял: поставщик, клиент или личный?');
   if (!['waqr', 'tguser'].includes(c.channel)) throw new Error('Поставщиков бот читает только в WhatsApp и личном Telegram');
   // бот этот чат только читает: владелец уже ведёт разговор сам — черновиков не предлагаем, пока он не вернёт бота
   const id = addSupplier({ channel: c.channel, chatId: c.chat_id, name: c.name || (c.phone ? '+' + c.phone : ''), hold: true });
@@ -473,8 +710,8 @@ async function onAiFailure(c, r) {
   const cfg = config();
   // один вежливый ответ раз в 6 часов, чтобы клиент не остался без ответа, и сразу — владельцу
   if (cfg.behavior.fallbackText && !(c.fallback_at > Date.now() - 6 * 3600000)) {
-    update('contacts', c.id, { fallback_at: Date.now() });
-    await sendBot(c, cfg.behavior.fallbackText);
+    update('contacts', c.id, { fallback_at: Date.now(), ...(newBot(c) ? { attention: 1, attention_reason: 'Бот не смог ответить — ответьте сами', promised_at: Date.now(), reminded_at: 0 } : {}) });
+    await sendBot(c, newBot(c) ? `Сообщение получили, спасибо. ${ownerName()} ответит вам лично, как освободится.` : cfg.behavior.fallbackText);
   }
   const why = { limit: 'закончился лимит подписки ИИ', auth: 'ИИ не подключён (нужно войти в аккаунт)', missing: 'программа ИИ не установлена', timeout: 'ИИ долго не отвечал' }[r.code] || 'ошибка ИИ';
   notifyOwner('ai_error', `⚠️ Бот не смог ответить клиенту: ${why}.\nКлиент: ${contactLabel(c)} — ответьте сами.`, c.id);
@@ -482,7 +719,7 @@ async function onAiFailure(c, r) {
 
 /** Отправить ответ бота клиенту: если ИИ разделил ответ строкой ---, это несколько сообщений подряд, как пишет владелец. */
 export async function sendBot(c, text) {
-  const parts = String(text).split(/\n\s*-{3,}\s*\n|^\s*-{3,}\s*\n|\n\s*-{3,}\s*$/).map((p) => p.trim()).filter(Boolean).slice(0, 6);
+  const parts = splitReply(text);
   let r = { ok: false, error: 'пустой ответ' };
   for (const p of parts.length ? parts : [String(text).trim()]) {
     r = await sendOne(c, p);
@@ -518,12 +755,25 @@ export async function sendDocuments(c, ids) {
     const label = `[файл] ${d.title || d.name}`;
     if (get('SELECT id FROM messages WHERE contact_id = ? AND author = ? AND media_kind = ? AND text = ? AND at > ?', c.id, 'bot', 'document', label, Date.now() - 86400000)) continue;
     const ext = (d.name.split('.').pop() || 'pdf').toLowerCase();
-    const name = d.name.includes('.') ? d.name : `${d.title || 'документ'}.${ext}`;
+    // клиент видит понятное название («Прайс-лист Рамадан»), а не имя исходного файла
+    const name = newBot(c) && d.title ? `${d.title.replace(/[\\/:*?"<>|]+/g, ' ').trim()}.${ext}` : d.name.includes('.') ? d.name : `${d.title || 'документ'}.${ext}`;
     const r = await hub.sendFile(c.channel, c.chat_id, { path: d.file, name, mime: hub.mimeOf(name) });
     if (!r.ok) { addEvent('send_error', c.id, { error: r.error, doc: d.id }); log('Не отправился файл клиенту', c.id, r.error); continue; }
     if (r.extId) rememberEcho(c.channel, c.chat_id, '', [r.extId]);
     addMessage({ contactId: c.id, dir: 'out', author: 'bot', text: label, mediaKind: 'document', mediaPath: d.file, at: Date.now(), extId: r.extId || null });
   }
+}
+
+/** Кто отвечает в чате: bot — бот сам, draft — черновик владельцу, owner — бот молчит. */
+export function setChatMode(contactId, mode) {
+  const c = getContact(contactId);
+  if (!c) return { ok: false, note: 'Клиента уже нет' };
+  if (!['bot', 'draft', 'owner'].includes(mode)) throw new Error('Неверный режим чата');
+  update('contacts', c.id, { mode, ...(mode === 'bot' ? { paused_until: 0 } : {}) });
+  if (mode !== 'draft') expireClientDrafts(c.id, mode === 'bot' ? 'бот отвечает сам' : 'бот в чате молчит');
+  // клиент уже ждёт — не заставляем ждать его следующего сообщения
+  if (mode === 'draft' && c.last_in_at > Date.now() - 24 * 3600000) schedule(c.id, 0);
+  return { ok: true, note: { bot: 'В этом чате бот отвечает сам', draft: 'Бот готовит ответы вам — отправляете вы кнопкой', owner: 'Бот в этом чате молчит' }[mode] };
 }
 
 /** Владелец пишет клиенту из панели. */

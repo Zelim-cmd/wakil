@@ -11,9 +11,10 @@ import { config, patchConfig, paths, log } from './config.mjs';
 import { get, all, run, update, kvGet, kvSet, addEvent } from './db.mjs';
 import { getContact, recentMessages, openRequest, setStage, contactLabel, STAGE_LABEL, CHANNEL_LABEL } from './store.mjs';
 import { aiStatus, aiLimitsShort } from './ai/providers.mjs';
+import { pricesIn } from './text.mjs';
 
 // поздние импорты (чтобы не было круговых зависимостей при запуске)
-const lazy = { broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
+const lazy = { care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
 
 let api = null;                 // для проверок можно подменить
 let running = false, stopFlag = false, abort = null, offset = 0;
@@ -83,6 +84,22 @@ async function sendPhoto(file, caption, { buttons = null, contactId = null } = {
   return m;
 }
 
+/** Файл владельцу: голосовое клиента, чек в PDF. */
+async function sendMedia(method, field, file, caption, { buttons = null, contactId = null, fileName = '' } = {}) {
+  let m;
+  if (api) m = await api(method, { file, caption, buttons, fileName });
+  else {
+    const fd = new FormData();
+    fd.append('chat_id', owner());
+    fd.append('caption', String(caption).slice(0, 1000));
+    if (buttons) fd.append('reply_markup', JSON.stringify(kb(buttons)));
+    fd.append(field, new Blob([fs.readFileSync(file)]), fileName || path.basename(file));
+    m = await call(method, {}, { form: fd, timeoutMs: 60000 });
+  }
+  if (contactId && m?.message_id) link(m.message_id, { c: contactId });
+  return m;
+}
+
 const contactButtons = (id, extra = []) => [[{ text: '📖 Переписка', callback_data: `c:${id}:open` }, { text: '✋ Отвечу сам', callback_data: `c:${id}:mine` }], [...extra, { text: '✅ Решено', callback_data: `c:${id}:done` }]];
 const REPLY_HINT = '\n\n↩️ Ответьте на это сообщение — текст уйдёт клиенту.';
 const NOTIFY_EDIT_MIN = 15;     // о том же клиенте чаще — не новым сообщением, а правкой прошлого (без звука)
@@ -93,7 +110,8 @@ async function sendAboutContact(contactId, text, buttons) {
   const map = kvGet('tg_notify_last', {});
   const last = map[contactId];
   const body = text + REPLY_HINT;
-  if (last && Date.now() - last.at < NOTIFY_EDIT_MIN * 60000 && body.length < 3800) {
+  // срочное (🔴) — всегда новым сообщением со звуком
+  if (last && !text.startsWith('🔴') && Date.now() - last.at < NOTIFY_EDIT_MIN * 60000 && body.length < 3800) {
     try {
       await call('editMessageText', { chat_id: owner(), message_id: last.msg, text: `${body}\n\n🔄 обновлено ${hhmm()}`, disable_web_page_preview: true, reply_markup: kb(buttons) });
       return;
@@ -104,6 +122,123 @@ async function sendAboutContact(contactId, text, buttons) {
   map[contactId] = { msg: m.message_id, at: Date.now() };
   for (const k of Object.keys(map)) if (Date.now() - map[k].at > 86400000) delete map[k];
   kvSet('tg_notify_last', map);
+}
+
+// ---------- черновики клиентам ----------
+const clientDraftButtons = (d) => [[{ text: '📤 Отправить', callback_data: `e:${d.id}:ok` }, { text: '✏️ Изменить', callback_data: `e:${d.id}:edit` }, { text: '✖️ Не надо', callback_data: `e:${d.id}:no` }], [{ text: '📖 Переписка', callback_data: `c:${d.contact_id}:open` }]];
+/** Показать черновик клиенту; изменился или закрыт — правим то же сообщение; fresh — заново внизу чата. */
+export async function showClientDraft(id, { fresh = false } = {}) {
+  if (!owner() || !cfgT().token) return null;
+  const { getClientDraft, clientDraftCard } = await lazy.care();
+  const d = getClientDraft(id);
+  if (!d) return null;
+  const waits = d.status === 'pending';
+  if (d.tg_msg && !fresh) {
+    try {
+      await call('editMessageText', { chat_id: owner(), message_id: d.tg_msg, text: clientDraftCard(d).slice(0, 4000), disable_web_page_preview: true, reply_markup: kb(waits ? clientDraftButtons(d) : []) });
+      return d.tg_msg;
+    } catch (e) { if (/not modified/i.test(e.message)) return d.tg_msg; }
+  } else if (d.tg_msg) await call('editMessageReplyMarkup', { chat_id: owner(), message_id: d.tg_msg, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+  if (!waits) return null;
+  const m = await send(clientDraftCard(d).slice(0, 3900), { buttons: clientDraftButtons(d) });
+  if (!m) return null;
+  update('client_drafts', id, { tg_msg: m.message_id });
+  link(m.message_id, { e: id });
+  return m.message_id;
+}
+async function sendDraftToClient(id, text, replyTo) {
+  const r = await (await lazy.care()).sendClientDraft(id, text);
+  return send(r.ok ? `✅ Отправлено: ${r.name}` : `❌ Не отправилось: ${r.error}`, { replyTo });
+}
+async function reviseForOwner(id, words, replyTo) {
+  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+  const r = await (await lazy.care()).reviseClientDraft(id, words);
+  if (!r.ok) return send(`Не получилось переписать: ${r.error}`, { replyTo });
+  return showClientDraft(id, { fresh: true });
+}
+
+// ---------- исправить ответ бота ----------
+async function showFix(contactId, before = 1e12) {
+  const m = get("SELECT * FROM messages WHERE contact_id = ? AND author = 'bot' AND media_kind = '' AND id < ? ORDER BY id DESC LIMIT 1", contactId, before);
+  if (!m) return send(before === 1e12 ? 'В этом чате бот ещё не отвечал.' : 'Раньше бот здесь не отвечал.');
+  const sent = await send(`✏️ Бот ответил:\n«${m.text.slice(0, 1500)}»\n\n↩️ Ответьте на это сообщение, как надо было написать, — запомню. Клиенту ничего не уйдёт.`, { buttons: [[{ text: '⬆️ Предыдущий ответ', callback_data: `f:${contactId}:${m.id}` }]] });
+  if (sent) link(sent.message_id, { f: m.id });
+  return sent;
+}
+
+// ---------- единая инструкция ----------
+export async function showInstruction() {
+  const i = await lazy.instruction();
+  const d = i.getInstructionDraft();
+  const cur = i.getInstruction();
+  if (!d) return send(cur ? `📘 Единая инструкция бота:\n\n${cur.text}\n\nЧтобы поменять, просто напишите мне, что изменить. Править текст целиком удобнее в панели: «Характер».` : 'Единой инструкции пока нет. Пришлите мне длинным сообщением, как бот должен работать, — соберу её и покажу вам.');
+  return send(`📘 Новый вариант единой инструкции${d.notes ? `\n\n${d.notes}` : ''}\n\n———\n${d.text}\n———\n\nПринять? До этого бот работает по прежней.`, { buttons: [[{ text: '✅ Принять', callback_data: 'i:ok' }, { text: '✖️ Не надо', callback_data: 'i:no' }]] });
+}
+
+// ---------- фото, видео и карта отелей ----------
+const RECENT_HOTEL_MS = 10 * 60000;
+let recentHotel = { id: 0, at: 0 };
+const albums = new Map();        // media_group_id → отель
+const batches = new Map();       // отель → сколько добавили (одним сообщением на весь альбом)
+const mediaAsk = new Map();      // ждём, к какому отелю: ключ → [{ fileId, kind }]
+const hotelNow = () => (Date.now() - recentHotel.at < RECENT_HOTEL_MS ? recentHotel.id : 0);
+
+async function saveHotelFile(hotelId, { fileId, kind }, replyTo) {
+  const media = await lazy.media();
+  const file = await download(fileId, kind === 'video' ? '.mp4' : '.jpg');
+  let r, error = '';
+  try { r = media.addHotelMedia(hotelId, fs.readFileSync(file), { kind }); } catch (e) { error = e.message; } finally { fs.rm(file, { force: true }, () => {}); }
+  const b = batches.get(hotelId) || { ids: [], dup: 0, error: '', replyTo };
+  if (r?.duplicate) b.dup++; else if (r) b.ids.push(r.id);
+  b.error = b.error || error;
+  clearTimeout(b.timer);
+  b.timer = setTimeout(() => { batches.delete(hotelId); reportHotelFiles(hotelId, b, media).catch((e) => log('Telegram:', e.message)); }, api ? 0 : 2500);
+  batches.set(hotelId, b);
+}
+async function reportHotelFiles(hotelId, b, media) {
+  const h = get('SELECT * FROM hotels WHERE id = ?', hotelId);
+  const total = media.hotelMedia(hotelId).length;
+  const what = b.ids.length ? `🖼 Добавил к «${h.name}»: ${b.ids.length}. Всего фото и видео: ${total}.${h.map_url ? '' : ' Карты ещё нет — пришлите ссылку Google Maps и название отеля.'}` : b.dup ? `Эти фото у «${h.name}» уже есть.` : '';
+  await send([what, b.error].filter(Boolean).join('\n'), { replyTo: b.replyTo, buttons: b.ids.length ? [[{ text: '↩️ Это не фото отеля, убрать', callback_data: `x:${b.ids.slice(0, 12).join('.')}:del` }]] : null });
+}
+/** Фото или видео отеля от владельца. false — это не оно (прайс, чек): пусть разбирает помощник. */
+async function hotelPhoto(m, caption) {
+  const video = m.video || (m.document && /^video\//.test(m.document.mime_type || '') ? m.document : null);
+  const media = await lazy.media();
+  const item = { fileId: video ? video.file_id : m.photo?.[m.photo.length - 1]?.file_id || m.document?.file_id, kind: video ? 'video' : 'image' };
+  const other = pricesIn(caption).length || /прайс|цен[аы]|чек|оплат|перевод|запомни/i.test(caption) || caption.length > 120;
+  let hotelId = 0;
+  if (caption && !other) hotelId = media.hotelFromText(caption)?.id || 0;
+  else if (!caption) hotelId = albums.get(m.media_group_id) || hotelNow();
+  if (hotelId) {
+    if (video && (video.file_size || 0) > 20 * 1024 * 1024) { await send('Видео больше 20 МБ — Telegram не даёт боту его скачать. Пришлите короче или в меньшем качестве.', { replyTo: m.message_id }); return true; }
+    recentHotel = { id: hotelId, at: Date.now() };
+    if (m.media_group_id) { albums.set(m.media_group_id, hotelId); if (albums.size > 50) albums.delete(albums.keys().next().value); }
+    await saveHotelFile(hotelId, item, m.message_id);
+    return true;
+  }
+  // подписано как фото отеля, но отель не узнали — спросим кнопками
+  if (video || (caption && !other && /фото|видео|отел/i.test(caption))) {
+    const like = media.similarHotels(caption);
+    const key = crypto.randomBytes(4).toString('hex');
+    mediaAsk.set(key, item);
+    if (mediaAsk.size > 50) mediaAsk.delete(mediaAsk.keys().next().value);
+    await send(`К какому отелю это ${video ? 'видео' : 'фото'}? ${like.length ? 'Выберите или пришлите' : 'Пришлите'} ещё раз с точным названием из списка отелей в подписи.`, { replyTo: m.message_id, buttons: like.map((h) => [{ text: h.name.slice(0, 60), callback_data: `v:${key}:${h.id}` }]) });
+    return true;
+  }
+  return false;
+}
+/** «Hilton Suites https://maps.app.goo.gl/…» → карта отеля. */
+async function hotelMapFromText(text, replyTo) {
+  const media = await lazy.media();
+  const url = media.mapLink(text);
+  if (!url || text.length > 400) return false;
+  const h = media.hotelFromText(text.replace(url, ' ')) || (text.replace(url, '').trim() ? null : hotelNow() && get('SELECT * FROM hotels WHERE id = ?', hotelNow()));
+  if (!h) { await send('Вижу ссылку на карту, но не понял, какой это отель. Пришлите одним сообщением: название отеля и ссылку.', { replyTo }); return true; }
+  media.setHotelMap(h.id, url);
+  recentHotel = { id: h.id, at: Date.now() };
+  await send(`📍 Карта «${h.name}» сохранена — бот будет отправлять её клиентам.`, { replyTo });
+  return true;
 }
 
 // ---------- черновики поставщикам ----------
@@ -168,7 +303,8 @@ export async function notify(type, text, contactId = null, extra = {}) {
   try {
     if (type === 'payment' && extra.paymentId) {
       const buttons = [[{ text: '✅ Деньги пришли', callback_data: `p:${extra.paymentId}:ok` }, { text: '❌ Не пришли', callback_data: `p:${extra.paymentId}:no` }], [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]];
-      if (extra.photo && fs.existsSync(extra.photo)) await sendPhoto(extra.photo, text, { buttons, contactId });
+      if (extra.isFile && extra.photo && fs.existsSync(extra.photo)) await sendMedia('sendDocument', 'document', extra.photo, text, { buttons, contactId, fileName: extra.fileName });
+      else if (extra.photo && fs.existsSync(extra.photo)) await sendPhoto(extra.photo, text, { buttons, contactId });
       else await send(text + REPLY_HINT, { buttons, contactId });
     } else if (type === 'sourcing' && contactId) {
       // сводка предложений по заявке: ответ на неё уходит клиенту (итоговую цену называет владелец)
@@ -187,6 +323,19 @@ export async function notify(type, text, contactId = null, extra = {}) {
     } else if (type === 'deal' && extra.offerId) {
       const m = await send(`${text}\n\n↩️ Подходит? Ответьте на это сообщение итоговой ценой для клиента — подготовлю текст для статуса.`, { buttons: [[{ text: '❌ Не подходит', callback_data: `d:${extra.offerId}:no` }]] });
       if (m) link(m.message_id, { d: extra.offerId });
+    } else if (type === 'voice' && contactId) {
+      // голосовое, которое бот не разобрал: владелец слушает прямо здесь
+      const buttons = [[{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }, { text: '✋ Отвечу сам', callback_data: `c:${contactId}:mine` }]];
+      if (extra.audio && fs.existsSync(extra.audio)) await sendMedia('sendVoice', 'voice', extra.audio, text + REPLY_HINT, { buttons, contactId, fileName: 'voice.ogg' });
+      else await send(text + REPLY_HINT, { buttons, contactId });
+    } else if (type === 'personal' && contactId) {
+      await send(text, { buttons: [[{ text: '👋 Личный', callback_data: `k:${contactId}:p` }, { text: '👤 Клиент', callback_data: `k:${contactId}:c` }], [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]], contactId });
+    } else if (type === 'remind' && contactId) {
+      await send(text + REPLY_HINT, { buttons: contactButtons(contactId), contactId });
+    } else if (type === 'waiting') {
+      await send(text, { buttons: (extra.contactIds || []).map((cid, i) => { const c = getContact(cid); return c ? [{ text: `📖 ${i + 1}. ${contactLabel(c)}`.slice(0, 60), callback_data: `c:${cid}:open` }] : []; }) });
+    } else if (type === 'instruction') {
+      await showInstruction();
     } else if (type === 'counterpart' && contactId) {
       // ИИ думает, что пишет поставщик: владелец решает кнопкой
       await send(text, { buttons: [[{ text: '🤝 Поставщик', callback_data: `k:${contactId}:s` }, { text: '👤 Клиент', callback_data: `k:${contactId}:c` }], [{ text: '📖 Переписка', callback_data: `c:${contactId}:open` }]], contactId });
@@ -208,14 +357,17 @@ async function showChat(id) {
   if (!c) return send('Такого клиента уже нет.');
   const msgs = recentMessages(id, 14);
   const r = openRequest(id, false) || {};
-  const who = { client: '👤', bot: '🤖', owner: '🧑‍💼', system: '⚙️' };
+  const who = { client: '👤', bot: '🤖', owner: '🧑‍💼', auto: '📱', system: '⚙️' };
   const facts = [r.city && `город: ${{ makkah: 'Мекка', madinah: 'Медина', both: 'Мекка и Медина' }[r.city] || r.city}`, r.check_in && `даты: ${r.check_in} — ${r.check_out || '?'}`, r.guests && `гостей: ${r.guests}`, r.budget && `бюджет: ${r.budget} ${r.currency || ''}`].filter(Boolean).join(', ');
   const paused = c.mode === 'owner' || c.paused_until > Date.now();
-  const text = `${contactLabel(c)} · ${CHANNEL_LABEL[c.channel] || c.channel}${c.phone ? ` · +${c.phone}` : ''}\nСтадия: ${STAGE_LABEL[c.stage] || c.stage}${facts ? `\n${facts}` : ''}${c.summary ? `\n${c.summary}` : ''}${c.attention ? `\n🔔 ${c.attention_reason}` : ''}\n${paused ? '✋ Бот в этом чате молчит\n' : ''}\n` +
-    msgs.map((m) => `${who[m.author] || ''} ${m.media_kind === 'audio' ? '🎤 ' : m.media_kind === 'image' ? '🖼 ' : ''}${m.text || (m.media_kind ? '[вложение]' : '')}`).join('\n') + REPLY_HINT;
+  const text = `${contactLabel(c)} · ${CHANNEL_LABEL[c.channel] || c.channel}${c.phone ? ` · +${c.phone}` : ''}\nСтадия: ${STAGE_LABEL[c.stage] || c.stage}${facts ? `\n${facts}` : ''}${c.summary ? `\n${c.summary}` : ''}${c.attention ? `\n🔔 ${c.attention_reason}` : ''}\n${c.mode === 'draft' ? '✍️ Бот готовит ответы вам, сам не пишет\n' : paused ? '✋ Бот в этом чате молчит\n' : ''}\n` +
+    msgs.map((m) => `${who[m.author] || ''} ${m.media_kind === 'audio' ? '🎤 ' : m.media_kind === 'image' ? '🖼 ' : m.media_kind === 'document' ? '📎 ' : ''}${m.text || (m.unclear ? '[не разобрал]' : m.file_name || (m.media_kind ? '[вложение]' : ''))}`).join('\n') + REPLY_HINT;
   const extra = paused ? [{ text: '🤖 Вернуть бота', callback_data: `c:${id}:bot` }] : [{ text: '🤖 Пусть бот ответит', callback_data: `c:${id}:think` }];
-  return send(text, { buttons: [[{ text: '✋ Отвечу сам', callback_data: `c:${id}:mine` }, ...extra], [{ text: '✅ Решено', callback_data: `c:${id}:done` }]], contactId: id });
+  return send(text, { buttons: [[{ text: '✋ Отвечу сам', callback_data: `c:${id}:mine` }, ...extra], [{ text: '✏️ Исправить ответ', callback_data: `c:${id}:fix` }, { text: '✅ Решено', callback_data: `c:${id}:done` }], modeRow(c)], contactId: id });
 }
+/** Кто отвечает в этом чате: бот сам, черновик владельцу или бот молчит. */
+const MODES = { bot: '🤖 Сам', draft: '✍️ Черновик мне', owner: '🔇 Молчит' };
+const modeRow = (c) => Object.entries(MODES).map(([k, v]) => ({ text: `${(c.mode || 'bot') === k ? '✓ ' : ''}${v}`, callback_data: `m:${c.id}:${k}` }));
 
 async function sendToClient(contactId, text, replyTo) {
   const { sendAsOwner } = await lazy.agent();
@@ -228,6 +380,9 @@ async function sendToClient(contactId, text, replyTo) {
 const HELP = `Я ваш помощник Вакиль. Что я умею:
 • присылаю важное: клиент готов бронировать, сообщил об оплате, я не знаю ответа, отчёты;
 • ответьте (reply) на моё сообщение о клиенте — текст уйдёт клиенту;
+• если вы ведёте чат сами и клиент ждёт — пришлю готовый черновик: «Отправить», «Изменить», «Не надо»;
+• в «📖 Переписка» выбираете для каждого чата: бот отвечает сам, готовит черновик вам или молчит; там же «Исправить ответ»;
+• фото или видео отеля с его названием в подписи — сохраню и буду отправлять клиентам; ссылку Google Maps — вместе с названием отеля;
 • пишите или говорите голосом: «запомни: в Рамадан минимум 5 ночей», «сколько броней за неделю?», «выключи бота»;
 • пришлите фото или текст прайса — разнесу по отелям;
 • пришлите документ (PDF, Word, Excel, текст) — прайс, условия, описание отелей, инструкцию: цены разнесу по отелям, остальное запомню. Подпись к файлу тоже прочитаю: «цены до 31 марта»;
@@ -239,12 +394,14 @@ const HELP = `Я ваш помощник Вакиль. Что я умею:
 /chats — кто ждёт вашего ответа
 /suppliers — поставщики: черновики, стоп, кого ведёте сами
 /learn — уроки и вопросы без ответа
+/instruction — единая инструкция бота
+/exam — экзамен: как бот отвечает типичным клиентам
 /report — сводка за 7 дней
 /pause — бот не отвечает клиентам · /resume — снова отвечает
 /study — изучить вашу переписку заново`;
 
 const COMMANDS = [
-  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Уроки и вопросы без ответа'],
+  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Уроки и вопросы без ответа'], ['instruction', 'Единая инструкция бота'], ['exam', 'Экзамен бота'],
   ['report', 'Сводка за 7 дней'], ['pause', 'Не отвечать клиентам'], ['resume', 'Снова отвечать клиентам'], ['study', 'Изучить мою переписку'], ['help', 'Что я умею'],
 ];
 
@@ -330,6 +487,7 @@ async function ownerText(text, { images = [], replyTo } = {}) {
   const { ownerChat } = await lazy.learning();
   await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
   const r = await ownerChat(text, { via: 'telegram', images });
+  if (r.instruction) { await send(r.reply, { replyTo }); return showInstruction(); }
   // что сделано на самом деле — отдельной строкой, чтобы слова помощника не расходились с делом
   return send(`${r.reply || 'Готово.'}${r.done?.length ? `\n\n✔️ Сделал: ${r.done.join('; ')}` : ''}`, { replyTo });
 }
@@ -370,6 +528,12 @@ export async function handleUpdate(u) {
       text = t.text;
       // голосовой ответ на черновик поставщику — сначала покажем, что поняли
       if (replyLink?.w) return replyToDraft(replyLink.w, text, { voice: true, replyTo: m.message_id });
+      if (replyLink?.ee) return reviseForOwner(replyLink.ee, text, m.message_id);
+      if (replyLink?.e) {
+        const key = crypto.randomBytes(4).toString('hex');
+        pending.set(key, { draftId: replyLink.e, text });
+        return send(`🎤 Понял так:\n«${text}»\n\nОтправить клиенту?`, { replyTo: m.message_id, buttons: [[{ text: '✅ Отправить', callback_data: `s:${key}:ok` }, { text: '✖️ Отмена', callback_data: `s:${key}:no` }]] });
+      }
       // голосовой ответ клиенту — сначала покажем, что поняли
       if (replyLink?.c) {
         const key = crypto.randomBytes(4).toString('hex');
@@ -380,6 +544,15 @@ export async function handleUpdate(u) {
     }
     // ответ на уведомление о клиенте → клиенту
     if (replyLink?.c && text && !m.photo && !m.document) return sendToClient(replyLink.c, text, m.message_id);
+    if (text && !m.photo && !m.document) {
+      if (replyLink?.e) return sendDraftToClient(replyLink.e, text, m.message_id);
+      if (replyLink?.ee) return reviseForOwner(replyLink.ee, text, m.message_id);
+      if (replyLink?.f) {
+        await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+        await (await lazy.learning()).correctMessage(replyLink.f, text);
+        return send('Запомнил: в похожих случаях отвечу так 👍', { replyTo: m.message_id });
+      }
+    }
     // ответ на черновик поставщику → свой текст или «перепиши так»
     if (replyLink?.w && text && !m.photo && !m.document) return replyToDraft(replyLink.w, text, { replyTo: m.message_id });
     // ответ на акцию → итоговая цена → текст для статуса
@@ -403,6 +576,8 @@ export async function handleUpdate(u) {
       if (cmd === 'chats') return cmdChats();
       if (cmd === 'learn') return cmdLearn();
       if (cmd === 'report') return cmdReport();
+      if (cmd === 'instruction') return showInstruction();
+      if (cmd === 'exam') return cmdExam();
       if (cmd === 'suppliers') return cmdSuppliers();
       if (cmd === 'pause') { patchConfig({ behavior: { botEnabled: false } }); return send(`⏸ Бот не отвечает клиентам — отвечаете вы. Включить: /resume\n\nПоставщикам бот и так сам не пишет — только черновики вам. Остановить и черновики: /suppliers`); }
       if (cmd === 'resume') { patchConfig({ behavior: { botEnabled: true } }); return send('▶️ Бот снова отвечает клиентам.'); }
@@ -413,6 +588,9 @@ export async function handleUpdate(u) {
       }
       return send('Не знаю такой команды. /help — что я умею.');
     }
+    // фото и видео отеля (название в подписи) и ссылка на карту
+    if ((m.photo || m.video || (m.document && /^(image|video)\//.test(m.document.mime_type || ''))) && await hotelPhoto(m, text)) return;
+    if (text && !m.photo && !m.document && /https:\/\/\S*(maps|goo\.gl)/i.test(text) && await hotelMapFromText(text, m.message_id)) return;
     // фото (прайс, чек) → ассистенту с картинкой
     if (m.photo || (m.document && /^image\//.test(m.document.mime_type || '') && !/heic|heif/i.test(m.document.mime_type || ''))) {
       const id = m.photo ? m.photo[m.photo.length - 1].file_id : m.document.file_id;
@@ -437,6 +615,13 @@ export async function handleUpdate(u) {
     log('Telegram: ошибка обработки —', e.message);
     await send(`⚠️ Не получилось: ${e.message}`).catch(() => {});
   }
+}
+
+async function cmdExam() {
+  const exam = await lazy.exam();
+  if (exam.examRunning()) return send('Экзамен уже идёт — пришлю итог, когда закончу.');
+  exam.runExam().then((r) => send(exam.examText(r))).catch((e) => send(`⚠️ Экзамен не получился: ${e.message}`)).catch(() => {});
+  return send(`🎓 Начал экзамен: ${exam.SCENARIOS.length} типичных клиентов. Это займёт несколько минут, клиентам ничего не уходит. Пришлю итог сюда.`);
 }
 
 async function learnDocument(name, buf, note, replyTo) {
@@ -471,6 +656,7 @@ async function onCallback(q) {
       const c = getContact(cid);
       if (!c) note = 'Клиента уже нет';
       else if (action === 'open') await showChat(cid);
+      else if (action === 'fix') await showFix(cid);
       else if (action === 'mine') { update('contacts', cid, { paused_until: Date.now() + Number(config().behavior.ownerPauseHours || 12) * 3600000, attention: 0 }); note = `Бот молчит в этом чате ${config().behavior.ownerPauseHours} ч`; }
       else if (action === 'bot') { update('contacts', cid, { paused_until: 0, mode: 'bot' }); note = 'Бот снова отвечает этому клиенту'; }
       else if (action === 'done') { update('contacts', cid, { attention: 0, attention_reason: '' }); note = 'Отмечено: решено'; }
@@ -494,6 +680,7 @@ async function onCallback(q) {
       const pnd = pending.get(id);
       pending.delete(id);
       if (!pnd) note = 'Уже неактуально';
+      else if (action === 'ok' && pnd.draftId) await sendDraftToClient(pnd.draftId, pnd.text, q.message?.message_id);
       else if (action === 'ok') await sendToClient(pnd.contactId, pnd.text, q.message?.message_id);
       else note = 'Не отправляю';
     } else if (kind === 'd') {
@@ -544,8 +731,39 @@ async function onCallback(q) {
       else if (id === 'drafts') { for (const d of all("SELECT id FROM supplier_drafts WHERE status = 'pending' ORDER BY id LIMIT 10")) await showDraft(d.id, { fresh: true }); }
       else if (id === 'requests') { for (const s of all("SELECT * FROM sourcings WHERE status = 'draft' ORDER BY id LIMIT 10")) await showSourcingDraft(s); }
     } else if (kind === 'k') {
-      const r = await (await lazy.agent()).setCounterpart(Number(id), action === 's' ? 'supplier' : 'client');
+      const r = await (await lazy.agent()).setCounterpart(Number(id), { s: 'supplier', p: 'personal' }[action] || 'client');
       note = r.note;
+    } else if (kind === 'e') {
+      // черновик клиенту: карточка сама покажет итог
+      const care = await lazy.care();
+      const d = care.getClientDraft(Number(id));
+      if (!d || d.status !== 'pending') note = 'Черновик уже неактуален';
+      else if (action === 'ok') { const r = await care.sendClientDraft(d.id); note = r.ok ? `Отправлено: ${r.name}` : r.error; if (!r.ok) await send(`❌ Не отправилось: ${r.error}`, { replyTo: q.message?.message_id }).catch(() => {}); }
+      else if (action === 'no') { care.skipClientDraft(d.id); note = 'Не отправляю'; }
+      else {
+        const m = await send('✏️ Ответьте на это сообщение, что поправить: «короче», «спроси про даты», «скажи, что цена 900». Перепишу и покажу снова.', { replyTo: q.message?.message_id });
+        if (m) link(m.message_id, { ee: d.id });
+      }
+    } else if (kind === 'm') {
+      const a = await lazy.agent();
+      const r = a.setChatMode(Number(id), action);
+      note = r.note;
+    } else if (kind === 'f') {
+      await showFix(Number(id), Number(action));
+    } else if (kind === 'i') {
+      const ins = await lazy.instruction();
+      const r = id === 'ok' ? ins.approveInstruction() : ins.dropInstructionDraft();
+      note = !r.ok ? r.error : id === 'ok' ? 'Инструкция принята — бот работает по ней' : 'Хорошо, оставил прежнюю';
+    } else if (kind === 'v') {
+      const it = mediaAsk.get(id);
+      mediaAsk.delete(id);
+      if (!it) note = 'Пришлите файл ещё раз';
+      else { recentHotel = { id: Number(action), at: Date.now() }; await saveHotelFile(Number(action), it, q.message?.message_id); }
+    } else if (kind === 'x') {
+      const media = await lazy.media();
+      for (const mid of id.split('.')) media.deleteHotelMedia(Number(mid));
+      recentHotel = { id: 0, at: 0 };
+      note = 'Убрал';
     } else if (kind === 'b') {
       patchConfig({ behavior: { botEnabled: id === 'on' } }); note = id === 'on' ? 'Бот снова отвечает клиентам' : 'Бот не отвечает клиентам';
     } else if (kind === 'chats') await cmdChats();
@@ -553,7 +771,7 @@ async function onCallback(q) {
   } catch (e) { note = 'Ошибка: ' + e.message; }
   await call('answerCallbackQuery', { callback_query_id: q.id, text: note.slice(0, 190) }).catch(() => {});
   // у сообщений с решением (оплата, урок, отправка) убираем кнопки и дописываем итог; остальное — короткой подсказкой
-  const final = ['p', 's', 'q', 'd', 'k', 'r'].includes(kind) || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
+  const final = ['p', 's', 'q', 'd', 'k', 'r', 'i', 'v', 'x'].includes(kind) || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
   if (final && q.message) {
     await call('editMessageReplyMarkup', { chat_id: owner(), message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     if (note) await send(`✔️ ${note}`, { replyTo: q.message.message_id }).catch(() => {});

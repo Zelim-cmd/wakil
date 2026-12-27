@@ -1,0 +1,112 @@
+// Работа с текстом без ИИ: деление ответа на сообщения, «похоже / не похоже», испорченная расшифровка, «ин ша Аллах».
+
+/** Ответ ИИ → отдельные сообщения. Разделитель --- клиент видеть не должен, где бы ИИ его ни поставил. */
+export function splitReply(text, max = 6) {
+  const parts = String(text || '').split(/\s*-{3,}\s*/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length <= max) return parts;
+  return [...parts.slice(0, max - 1), parts.slice(max - 1).join('\n')];
+}
+
+/** Убрать разметку, которой в мессенджере не место. */
+export function plain(text) {
+  return String(text || '').replace(/\*\*(.+?)\*\*/gs, '$1').replace(/^#{1,6}\s+/gm, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export const norm = (t) => String(t || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+// ---------- похожие тексты (уроки, вопросы, причины «позвать владельца») ----------
+const STOP = new Set('и в во на с со к по за из от для не ли что это как или а но же бы у о об the a an of to in'.split(' '));
+const stems = (t) => new Set(norm(t).split(' ').filter((w) => w && !STOP.has(w)).map((w) => (/^\d+$/.test(w) ? w : w.slice(0, 5))));
+/** Насколько два текста об одном: 0…1. Окончания слов не важны. */
+export function similarity(a, b) {
+  const x = stems(a), y = stems(b);
+  if (!x.size || !y.size) return 0;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return Math.max(both / (x.size + y.size - both), Math.min(x.size, y.size) >= 5 ? (both / Math.min(x.size, y.size)) * 0.8 : 0);
+}
+/** Одно и то же другими словами. Разные числа (цены, даты, номера) — уже не одно и то же. */
+export function same(a, b, min = 0.55) {
+  const nums = (t) => (norm(t).match(/\d+/g) || []).sort().join(',');
+  return nums(a) === nums(b) && similarity(a, b) >= min;
+}
+
+// ---------- расшифровка голосового: понятная или мусор ----------
+const HALLUCINATION = /субтитры (сделал|создавал|подогнал)|редактор субтитров|продолжение следует|dimatorzok|спасибо за просмотр|thanks? for watching|подписывайтесь на канал|اشتركوا في القناة|ترجمة نانسي/i;
+/**
+ * Whisper на незнакомом языке (чеченский и др.) не молчит, а выдумывает: зацикливается, уходит в английский или мешает алфавиты.
+ * clientLang — язык, на котором человек обычно пишет текстом (если известен).
+ */
+export function looksGarbled(text, clientLang = '') {
+  const t = String(text || '').trim();
+  if ((t.match(/\p{L}/gu) || []).length < 2) return true;
+  if (HALLUCINATION.test(t)) return true;
+  if (/(\p{L})\1{6,}/u.test(t)) return true;
+  const words = norm(t).split(' ').filter(Boolean);
+  if (words.length >= 12 && new Set(words).size / words.length < 0.4) return true;
+  // одна и та же фраза (1–8 слов) четыре раза подряд или длинная — три раза
+  for (let n = 1; n <= 8; n++) {
+    for (let i = 0; i + n * 3 <= words.length; i++) {
+      const piece = words.slice(i, i + n).join(' ');
+      let k = 1;
+      while (words.slice(i + n * k, i + n * (k + 1)).join(' ') === piece) k++;
+      if (k >= 4 || (k >= 3 && n >= 3)) return true;
+    }
+  }
+  const count = (re) => (t.match(re) || []).length;
+  const cyr = count(/\p{Script=Cyrillic}/gu), lat = count(/\p{Script=Latin}/gu), ara = count(/\p{Script=Arabic}/gu), all = cyr + lat + ara || 1;
+  if ([cyr, lat, ara].filter((n) => n / all > 0.12).length === 3) return true;
+  // человек пишет по-русски, а расшифровка целиком английская, урду или с казахскими буквами — это выдумка
+  const ru = !clientLang || ['ru', 'ce', 'inh', 'av'].includes(clientLang);
+  if (ru && lat / all > 0.85 && words.length >= 4) return true;
+  if (ru && /[ٹڈڑےھگچپ]/.test(t)) return true;
+  if (ru && (t.match(/[әғқңөұүһі]/gi) || []).length >= 3) return true;
+  return false;
+}
+
+// ---------- «ин ша Аллах» ----------
+const INSHA = /(?<![\p{L}])(?:ин\s*[-–]?\s*ш[аa]+\s*[-–]?\s*а?лл?[аa]х[ауъ]?|in\s*sha+\s*a?ll?ah|إن\s*شاء\s*الله|ان\s*شاء\s*الله)(?![\p{L}])/giu;
+export const hasInsha = (t) => new RegExp(INSHA.source, 'iu').test(String(t || ''));
+/** Убрать фразу, не оставив лишних запятых. keep — сколько первых упоминаний оставить. */
+export function dropInsha(text, keep = 0) {
+  let n = 0;
+  return String(text || '').replace(new RegExp(`[ \\t]*[,(]?[ \\t]*${INSHA.source}[ \\t]*\\)?`, 'giu'), (m) => (n++ < keep ? m : ''))
+    .replace(/^[ \t]*[,.!)]+[ \t]*/gm, '').replace(/[ \t]+([,.!?])/g, '$1').replace(/,(\s*[.!?])/g, '$1').replace(/([.!?])\s*,/g, '$1').replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+// ---------- приветствие ----------
+const HELLO = /^\s*(?:ас+[ао]?л+[аяе]м[ую]?\s*(?:у\s+)?[ау]?[ао]?л[аея][йи]кум|[ву][ау]\s*[ао]л[аея][йи]кум|с[ао]л[ая]м(?![\p{L}])|здравствуйте|добр(?:ый|ое|ой)\s+(?:день|утро|вечер|ночи)|привет|мир вам|السلام\s+عليكم|و\s*عليكم\s+السلام|hello|hi\b)/iu;
+export const startsWithHello = (t) => HELLO.test(String(t || ''));
+/** Снять приветствие в начале ответа: «Ва алейкум ассалам! Отель есть» → «Отель есть». */
+export function dropHello(text) {
+  const t = String(text || '').trim();
+  if (!startsWithHello(t)) return t;
+  const rest = t.replace(/^[^\n.!?؟]*[\n.!?؟]+\s*(?:[🤍👋🌙]\s*)?/u, '').replace(/^\s*(?:благодарим|спасибо) за обращение[^\n.!?]*[\n.!?]*\s*/iu, '').trim();
+  return rest || t;
+}
+
+// ---------- цены в ответе ----------
+const MONEY = /(?:(\d[\d\s.,  ]*\d|\d)\s*(?:sar\b|сар(?![\p{L}])|риал\p{L}*|ريال|﷼|usd\b|\$|доллар\p{L}*|руб\p{L}*|₽|usdt\b))|(?:(?:sar|\$|₽|﷼)\s*(\d[\d\s.,  ]*\d|\d))/giu;
+const toNum = (s) => { const d = String(s).replace(/[\s  ]/g, '').replace(/[.,](?=\d{3}(?!\d))/g, '').replace(',', '.'); return Number(d) || 0; };
+export function pricesIn(text) {
+  return [...String(text || '').matchAll(MONEY)].map((m) => toNum(m[1] || m[2])).filter((n) => n > 0);
+}
+/** Все числа в тексте (для сверки цен с карточками). */
+export function numbersIn(text) {
+  return new Set((String(text || '').match(/\d[\d  ]*(?:[.,]\d+)?/g) || []).flatMap((s) => [toNum(s), ...s.split(/[\s  ]+/).map(toNum)]).filter((n) => n > 0));
+}
+/**
+ * Цены из ответа, которых нет ни в карточках, ни в переписке. Посчитанный итог — не выдумка, если он сходится:
+ * известная цена × число ночей или номеров (mult — из заявки; или числа из самого ответа), сумма таких частей.
+ */
+export function unknownPrices(reply, sources, mult = []) {
+  const known = new Set();
+  for (const s of sources) for (const n of numbersIn(s)) known.add(n);
+  const inReply = numbersIn(reply);
+  const small = [...new Set([...mult, ...inReply].map(Number).filter((k) => Number.isInteger(k) && k >= 2 && k <= 62))];
+  const ks = [...new Set([1, ...small, ...small.flatMap((x) => small.map((y) => x * y)).filter((k) => k <= 300)])];
+  const single = (v) => ks.some((k) => v % k === 0 && known.has(v / k) && (k === 1 || v / k >= 20));
+  const parts = [...inReply].filter((n) => n >= 20 && single(n));
+  const ok = (v) => single(v) || parts.some((a) => a !== v && ks.some((i) => parts.some((b) => ks.some((j) => a * i + b * j === v))));
+  return [...new Set(pricesIn(reply))].filter((v) => !ok(v));
+}

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   name TEXT DEFAULT '', phone TEXT DEFAULT '', username TEXT DEFAULT '', lang TEXT DEFAULT '',
   created_at INTEGER NOT NULL, last_at INTEGER, last_in_at INTEGER, last_out_at INTEGER,
   stage TEXT DEFAULT 'new',           -- new | consulting | offer | deciding | booking | paid | lost
-  mode TEXT DEFAULT 'bot',            -- bot | owner (в этом чате бот выключен)
+  mode TEXT DEFAULT 'bot',            -- bot (отвечает сам) | draft (черновик владельцу) | owner (молчит)
   paused_until INTEGER DEFAULT 0,     -- владелец ответил сам — бот молчит до этого времени
   attention INTEGER DEFAULT 0, attention_reason TEXT DEFAULT '',
   facts TEXT DEFAULT '{}', summary TEXT DEFAULT '', notes TEXT DEFAULT '', lost_reason TEXT DEFAULT '',
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   contact_id INTEGER NOT NULL,
   dir TEXT NOT NULL,                  -- in | out
-  author TEXT NOT NULL,               -- client | bot | owner | system
+  author TEXT NOT NULL,               -- client | bot | owner | auto (автоприветствие WhatsApp) | system
   text TEXT DEFAULT '',
   media_kind TEXT DEFAULT '', media_path TEXT DEFAULT '',
   at INTEGER NOT NULL,
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   kind TEXT DEFAULT 'rule',           -- rule | example | faq
   text TEXT NOT NULL, why TEXT DEFAULT '',
   source TEXT DEFAULT 'owner',        -- owner | correction | review | teach
-  status TEXT DEFAULT 'active',       -- active | proposed | rejected
+  status TEXT DEFAULT 'active',       -- active | proposed | rejected | archived (вошёл в единую инструкцию)
   created_at INTEGER NOT NULL, contact_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS questions (
@@ -138,6 +138,20 @@ CREATE TABLE IF NOT EXISTS supplier_drafts (     -- черновики сооб�
   created_at INTEGER NOT NULL, updated_at INTEGER, decided_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS supplier_drafts_chat ON supplier_drafts(channel, chat_id, status);
+CREATE TABLE IF NOT EXISTS client_drafts (       -- черновики ответов клиентам: владелец ведёт чат сам или выбрал «Черновик мне»; уходят по его кнопке
+  id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL,
+  kind TEXT DEFAULT 'reply',                      -- reply | followup (мягкое напоминание, если клиент замолчал)
+  text TEXT NOT NULL, about TEXT DEFAULT '',
+  last_in_id INTEGER DEFAULT 0,                   -- на какое сообщение клиента отвечаем
+  status TEXT DEFAULT 'pending',                  -- pending | sent | skipped | expired | failed
+  note TEXT DEFAULT '', tg_msg INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS client_drafts_c ON client_drafts(contact_id, status);
+CREATE TABLE IF NOT EXISTS hotel_media (          -- фото и видео отелей, которые бот отправляет клиентам
+  id INTEGER PRIMARY KEY, hotel_id INTEGER NOT NULL, kind TEXT DEFAULT 'image', path TEXT NOT NULL,
+  sha TEXT DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hotel_media_h ON hotel_media(hotel_id);
 CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
   id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
   status TEXT DEFAULT 'open',                     -- draft (ждёт «да» владельца) | open (собираем предложения) | summarized (сводка у владельца) | closed
@@ -181,11 +195,24 @@ export function openDb(file) {
   ensureColumn('documents', 'period_to', "TEXT DEFAULT ''");
   ensureColumn('documents', 'city', "TEXT DEFAULT ''");
   ensureColumn('documents', 'send_hint', "TEXT DEFAULT ''");
-  // кто пишет: '' — не проверяли, client — владелец подтвердил клиента, supplier? — ИИ думает, что поставщик (ждём владельца), supplier — поставщик
+  // кто пишет: '' — не проверяли, client — владелец подтвердил клиента, supplier? — ИИ думает, что поставщик (ждём владельца), supplier — поставщик,
+  // personal? — похоже на личный разговор (ждём владельца), personal — личный чат: бот молчит
   ensureColumn('contacts', 'kind', "TEXT DEFAULT ''");
   // до какого сообщения переписка уже разобрана ИИ (чтобы не разбирать одно и то же повторно и не тратить лимит)
   ensureColumn('contacts', 'analyzed_id', 'INTEGER DEFAULT 0');
   ensureColumn('contacts', 'analyzed_at', 'INTEGER DEFAULT 0');
+  // общение с клиентами: сообщение, на которое клиент отвечает; текст из файла; голосовое не разобрали
+  ensureColumn('messages', 'quoted', "TEXT DEFAULT ''");
+  ensureColumn('messages', 'file_name', "TEXT DEFAULT ''");
+  ensureColumn('messages', 'file_text', "TEXT DEFAULT ''");
+  ensureColumn('messages', 'unclear', 'INTEGER DEFAULT 0');
+  // обещали ответ владельца (когда), напомнили ли ему, когда предлагали напомнить клиенту, что помнить о человеке
+  ensureColumn('contacts', 'promised_at', 'INTEGER DEFAULT 0');
+  ensureColumn('contacts', 'reminded_at', 'INTEGER DEFAULT 0');
+  ensureColumn('contacts', 'followup_at', 'INTEGER DEFAULT 0');
+  ensureColumn('contacts', 'handled_id', 'INTEGER DEFAULT 0');
+  ensureColumn('contacts', 'memory', "TEXT DEFAULT ''");
+  ensureColumn('hotels', 'map_url', "TEXT DEFAULT ''");
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

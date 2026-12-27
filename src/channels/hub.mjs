@@ -10,7 +10,7 @@ export function unregister(name) { delete adapters[name]; }
 export function adapter(name) { return adapters[name] || null; }
 
 /** Каналы передают сюда входящие: { channel, chatId, name?, phone?, username?, text, media?, extId, at, fromMe?,
- *  group? (сообщение в группе: chatId — группа), senderId?, senderName?, link? } */
+ *  quoted? (текст сообщения, на которое отвечают), group? (сообщение в группе: chatId — группа), senderId?, senderName?, link? } */
 export function onInbound(fn) { inboundHandler = fn; }
 export function inbound(msg) {
   if (!inboundHandler) return;
@@ -60,7 +60,7 @@ export async function sendFile(channel, chatId, file) {
   try { return await a.sendFile(chatId, file); } catch (e) { return { ok: false, error: e.message }; }
 }
 
-export const MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+export const MIME = { mp4: 'video/mp4', mov: 'video/quicktime', pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12', doc: 'application/msword', txt: 'text/plain', csv: 'text/csv', rtf: 'application/rtf', odt: 'application/vnd.oasis.opendocument.text',
   heic: 'image/heic', heif: 'image/heif', html: 'text/html', htm: 'text/html', md: 'text/markdown', tsv: 'text/tab-separated-values' };

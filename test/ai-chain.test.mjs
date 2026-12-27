@@ -31,6 +31,7 @@ before(() => {
     calls.push({ id: e.id, purpose: o.purpose });
     const b = behave[e.id] || 'ok';
     if (b === 'ok') return { ok: true, text: `ответ от ${e.id}` };
+    if (b === 'fast') return { ok: false, code: 'limit', brief: true, message: 'exceeded retry limit, last status: 429 Too Many Requests' };
     return { ok: false, code: b, message: b === 'limit' ? "You've hit your usage limit" : b };
   });
 });
@@ -87,6 +88,19 @@ test('кончился лимит подписки: ответ клиенту п
   const st = ai.aiStatus().find((x) => x.id === 'gpt');
   assert.equal(st.reason, 'limit');
   assert.ok(st.pausedUntil > Date.now());
+});
+
+test('слишком много запросов сразу: клиенту отвечает запасной, владельца не тревожим, ChatGPT вернётся через пару минут', async () => {
+  assert.ok(ai.tooFast('ERROR: exceeded retry limit, last status: 429 Too Many Requests'));
+  assert.ok(!ai.tooFast("You've hit your usage limit. 429"));
+  behave.gpt = 'fast';
+  assert.equal((await ask('exam')).ok, false);
+  assert.equal(ai.aiStatus().find((x) => x.id === 'gpt').pausedUntil, 0, 'экзамен не отключает ИИ клиентам');
+  assert.equal((await ask('reply')).provider, 'Gemini');
+  const until = ai.aiStatus().find((x) => x.id === 'gpt').pausedUntil;
+  assert.ok(until > Date.now() && until < Date.now() + 3 * 60000);
+  await sleep(50);
+  assert.equal(ownerNotes().length, 0);
 });
 
 test('разбор переписки клиента бесплатному ИИ не уходит даже при лимите подписки', async () => {
