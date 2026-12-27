@@ -141,6 +141,25 @@ test('проверка ответа: второй раз не здоровает
   assert.equal(contact(p).attention, 1);
 });
 
+test('салам посреди переписки: отвечаем всегда, но сами второй раз не здороваемся', async () => {
+  const p = newTester(20);
+  aiReply = REPLY({ reply: 'Да, есть' });
+  await say(p, 'Есть отель на март?'); await until(() => toClient.length);
+  aiReply = REPLY({ reply: 'Я на связи. Чем могу помочь?' });
+  await say(p, 'Ассаламу Алейкум'); await until(() => toClient.length > 1);
+  assert.equal(toClient[1].text, 'Ва алейкум ассалам! Я на связи. Чем могу помочь?');
+  assert.match(aiCalls.at(-1).prompt, /сначала ответь на приветствие/);
+  aiReply = REPLY({ reply: 'Ва алейкум ассалам! На какие даты?' });
+  await say(p, 'Нужен отель'); await until(() => toClient.length > 2);
+  assert.equal(toClient[2].text, 'На какие даты?', 'салама не было — не здороваемся');
+  const owe = (say) => T.owedHello([{ dir: 'in', text: say, at: 1, id: 1 }], []);
+  assert.equal(owe('السلام عليكم ورحمة الله'), 'salam'); assert.equal(owe('Салам, есть отель?'), 'salam');
+  assert.equal(owe('Здравствуйте'), 'hello'); assert.equal(owe('Салат есть?'), '');
+  assert.match(T.giveSalam('كيف أساعدكم؟'), /^وعليكم السلام/);
+  assert.equal(T.giveSalam('Ва алейкум ассалам, слушаю'), 'Ва алейкум ассалам, слушаю');
+  assert.equal(T.giveSalam(''), '');
+});
+
 test('на что отвечает клиент, видно ИИ; прошлая карта и телефон скрыты', async () => {
   const p = newTester(3);
   await say(p, 'да, этот. Моя карта 4276 1234 5678 9012', { quoted: 'Hilton Suites, 5 минут до Харама' });
@@ -393,7 +412,7 @@ test('экзамен: ИИ попросил подождать — ждём и �
   let n = 0;
   setMockAi(async (o) => (++n === 1 ? { ok: false, code: 'limit', brief: true, message: '429' } : { ok: true, data: o.schema.properties.marks ? { marks: [] } : REPLY({ reply: 'На какие даты?' }) }));
   const r = await exam.runExam({ only: ['hello'] });
-  assert.equal(r.total, 1); assert.equal(r.rows[0].answer, 'На какие даты?');
+  assert.equal(r.total, 1); assert.equal(r.rows[0].answer, 'Ва алейкум ассалам! На какие даты?');
   db.kvSet('exam_history', []);
   setMockAi(async (o) => { aiCalls.push(o); const x = typeof aiReply === 'function' ? await aiReply(o) : aiReply; return { ok: true, data: x || REPLY() }; });
 });

@@ -77,6 +77,20 @@ export function dropInsha(text, keep = 0) {
 // ---------- приветствие ----------
 const HELLO = /^\s*(?:ас+[ао]?л+[аяе]м[ую]?\s*(?:у\s+)?[ау]?[ао]?л[аея][йи]кум|[ву][ау]\s*[ао]л[аея][йи]кум|с[ао]л[ая]м(?![\p{L}])|здравствуйте|добр(?:ый|ое|ой)\s+(?:день|утро|вечер|ночи)|привет|мир вам|السلام\s+عليكم|و\s*عليكم\s+السلام|hello|hi\b)/iu;
 export const startsWithHello = (t) => HELLO.test(String(t || ''));
+const SALAM = /^\s*(?:ас+[ао]?л+[аяе]м[ую]?\s*(?:у\s+)?[ау]?[ао]?л[аея][йи]кум|с[ао]л[ая]м(?![\p{L}])|السلام\s+عليكم|سلام\s+عليكم|as+al[ao]mu?\s*(?:u\s+)?[ao]?l[ae][iy]kum|salam(?![\p{L}]))/iu;
+/** Человек поздоровался, а мы на это ещё не ответили: '' — нет, 'salam' — дал салам, 'hello' — другое приветствие. */
+export function owedHello(pending, msgs) {
+  const g = pending.filter((m) => m.dir !== 'out' && (startsWithHello(m.text) || SALAM.test(m.text || ''))).at(-1);
+  if (!g) return '';
+  const answered = msgs.some((m) => m.dir === 'out' && m.author !== 'system' && (m.at > g.at || (m.at === g.at && m.id > g.id)) && startsWithHello(m.text));
+  return answered ? '' : SALAM.test(g.text) ? 'salam' : 'hello';
+}
+/** Ответ на салам — на языке ответа. */
+export function giveSalam(text) {
+  if (!text || startsWithHello(text) || /^\s*wa\s*[ao']?l/i.test(text)) return text;
+  if (/[\u0600-\u06FF]/.test(text) && !/[а-яё]/i.test(text)) return `وعليكم السلام! ${text}`;
+  return (/[а-яё]/i.test(text) ? 'Ва алейкум ассалам! ' : 'Wa alaykum assalam! ') + text;
+}
 /** Снять приветствие в начале ответа: «Ва алейкум ассалам! Отель есть» → «Отель есть». */
 export function dropHello(text) {
   const t = String(text || '').trim();

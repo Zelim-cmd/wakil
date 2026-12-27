@@ -15,7 +15,7 @@ import {
   STAGES, STAGE_LABEL, CHANNEL_LABEL,
 } from './store.mjs';
 import { newBot, isTester, newSchema, buildSystemNew, reviewReply, safeText, ownerName, persona, replyAfterMs, betweenMs } from './persona.mjs';
-import { splitReply, looksGarbled, norm, same, startsWithHello } from './text.mjs';
+import { splitReply, looksGarbled, norm, same, startsWithHello, owedHello } from './text.mjs';
 import { readClientFile, sendHotelMedia } from './media.mjs';
 import { proposeClientDraft, expireClientDrafts } from './care.mjs';
 
@@ -248,7 +248,7 @@ export function buildPromptNew(contact, msgs, { pending = [], draft = false, fol
   if (booked.length) lines.push(`УЖЕ БРОНИРОВАЛ У НАС: ${booked.map((x) => `${x.hotel || 'отель'} ${x.check_in || ''}`.trim()).join('; ')}. Это знакомый человек — не начинай с нуля.`);
   if (!hub.canSendFiles(contact.channel)) lines.push('В этом канале файлы и фото отправить нельзя: send_documents = [], send_hotel_media = [].');
   const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system').at(-1);
-  if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}.`);
+  if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${owedHello(pending, msgs) ? '. Сейчас человек поздоровался — сначала ответь на приветствие' : out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}.`);
   lines.push('', 'ПЕРЕПИСКА:', ...msgs.map((m) => lineNew(m, who)), '');
   if (followup) lines.push(`Клиент получил ответ и молчит ${ago(Date.now() - (contact.last_in_at || Date.now()))}. Напиши за ${who} одно короткое мягкое сообщение от первого лица: о чём говорили и чем помочь дальше. Без давления, спешки, скидок и новых цен. Напоминать неуместно (отказался, уже купил, ждёт ответа от нас) — reply = "".`);
   else if (pending.length) lines.push(`ОТВЕТЬ НА ЭТО (всё вместе, одним ответом):\n${pending.map((m) => lineNew(m, who)).join('\n')}`);

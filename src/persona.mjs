@@ -8,7 +8,7 @@ import { knowledgeText, hotelsText } from './knowledge.mjs';
 import { instructionText, lessonsAfterInstruction } from './instruction.mjs';
 import { ownerExamples } from './study.mjs';
 import { clientDocumentsText } from './documents.mjs';
-import { plain, startsWithHello, dropHello, dropInsha, hasInsha, unknownPrices, norm, similarity } from './text.mjs';
+import { plain, owedHello, giveSalam, dropHello, dropInsha, hasInsha, unknownPrices, norm, similarity } from './text.mjs';
 
 const digits = (s) => String(s || '').replace(/\D/g, '');
 export const persona = (over = null) => ({ ...config().persona, ...(over || {}) });
@@ -104,7 +104,7 @@ export function buildSystemNew({ now, broker = true, over = null, instruction = 
 • Срочно («сегодня», «сейчас», «уже в аэропорту»): не расспрашивай. Город и число людей неизвестны — спроси только это, и сразу handoff с urgency = high.
 • Человек сердится или говорит, что отвечает робот: не оправдывайся и не повторяй заготовку. Коротко признай ошибку (спросил «вы робот?» — скажи честно, что ты ИИ-помощник), скажи, что делаешь, и позови ${who}.
 • «Спасибо», «ок», «хорошо, подумаю» — ответь двумя-тремя словами или верни пустой reply. Не тяни разговор вопросами.
-• Приветствие — только в начале разговора. Дальше сразу к делу.
+• Сам здоровайся только в начале разговора, дальше сразу к делу. Но если человек поздоровался — ответь на приветствие, даже посреди переписки; на салам — всегда «Ва алейкум ассалам!».
 • Язык — тот, на котором пишет человек. Смотри на буквы: «Ассаламу алейкум» русскими буквами — отвечай по-русски («Ва алейкум ассалам!»), по-арабски — только если человек пишет арабскими буквами. Не мешай языки: русскоязычному не вставляй арабские фразы, кроме обычного приветствия. Если непонятно, на каком языке, — по-русски.
 • Спросят прямо, человек ты или программа, — честно: ты ИИ-помощник, а ${who} на связи и отвечает лично. Сам об этом не напоминай.
 ${characterText(p)}
@@ -184,10 +184,11 @@ export function reviewReply(raw, { msgs = [], pending = [], facts = {}, over = n
   const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system');
   const last = out.at(-1);
   let text = nameOwner(plain(raw), ownerName(p));
-  // уже здоровались (бот, владелец или автоприветствие) в этом разговоре — второй раз не нужно
+  // уже здоровались (бот, владелец или автоприветствие) в этом разговоре — второй раз не нужно; но на салам отвечаем всегда
   const talking = last && Date.now() - last.at < 12 * HOUR;
-  const greetedNow = pending.some((m) => startsWithHello(m.text));
-  if (talking && !(greetedNow && Date.now() - last.at > 3 * HOUR)) text = dropHello(text);
+  const owed = owedHello(pending, msgs);
+  if (talking && !owed) text = dropHello(text);
+  if (owed === 'salam') text = giveSalam(text);
   text = fitInsha(text, p.insha, out);
   const problems = [];
   const low = norm(text);
