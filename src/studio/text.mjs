@@ -24,9 +24,9 @@ export function stripTags(s) { return String(s || '').replace(TAG_RE, ' ').repla
 
 /**
  * @param {string[]} parts текст по сценам
- * @param {{tags?:'keep'|'break'|'say'|'drop', dict?:{from:string,to:string}[]}} o
+ * @param {{tags?:'keep'|'break'|'say'|'angle'|'drop', dict?:{from:string,to:string}[]}} o
  *   keep — оставить теги (ElevenLabs v3/v4 понимают их); break — паузы как <break time>, остальные теги убрать (ElevenLabs v2);
- *   say — паузы командой [[slnc]] (голос Mac); drop — паузы многоточием, теги убрать (OpenAI и др.)
+ *   angle — паузы как <short pause> (Gemini); say — паузы командой [[slnc]] (голос Mac); drop — паузы многоточием, теги убрать (OpenAI и др.)
  * @returns {{ttsText:string, words:{text:string, part:number, a:number, b:number}[]}} a..b — позиция слова в ttsText
  */
 export function prepareSpeech(parts, { tags = 'drop', dict = [] } = {}) {
@@ -79,7 +79,7 @@ export function prepareSpeech(parts, { tags = 'drop', dict = [] } = {}) {
       if (tags === 'keep') append(m[0]);
       else if (isPauseTag(tag)) {
         const sec = PAUSE[tag.toLowerCase()];
-        append(tags === 'break' ? ` <break time="${sec}s" /> ` : tags === 'say' ? ` [[slnc ${Math.round(sec * 1000)}]] ` : ' … ');
+        append(tags === 'break' ? ` <break time="${sec}s" /> ` : tags === 'say' ? ` [[slnc ${Math.round(sec * 1000)}]] ` : tags === 'angle' ? (sec > 1 ? ' <long pause> ' : ' <short pause> ') : ' … ');
       }
       last = m.index + m[0].length;
     }
@@ -137,8 +137,8 @@ export function estimateAlignment(ttsText, duration, silences = []) {
     weight[i] = WORD_CH.test(c) ? 1 : c === ' ' ? 0.6 : /[,;:—–]/.test(c) ? 3 : /[.!?…]/.test(c) ? 6 : 0.3;
   }
   // теги и команды пауз внутри текста — тоже паузы
-  for (const m of ttsText.matchAll(/<break time="([\d.]+)s" \/>|\[\[slnc (\d+)\]\]|\[[^\]]+\]/g)) {
-    const sec = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) / 1000 : 0.3;
+  for (const m of ttsText.matchAll(/<break time="([\d.]+)s" \/>|\[\[slnc (\d+)\]\]|<(short|long) pause>|\[[^\]]+\]/g)) {
+    const sec = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) / 1000 : m[3] ? (m[3] === 'long' ? 1.1 : 0.5) : 0.3;
     for (let i = m.index; i < m.index + m[0].length; i++) weight[i] = 0;
     weight[m.index] = sec * 14;
   }

@@ -176,14 +176,17 @@ export async function contactSheet(file, duration, out, { n = 6, tile = 320 } = 
   const inputs = [], parts = [];
   const label = ffmpegHas('drawtext'); // без drawtext (ffmpeg-static на Linux) — кадры без подписи времени
   times.forEach((t, i) => {
-    inputs.push('-skip_frame', 'nokey', '-ss', t.toFixed(2), '-i', file); // только опорные кадры: в 10 раз быстрее на видео с iPhone (4K HEVC)
+    // точный кадр, а не ближайший опорный: в пережатых видео опорный бывает раз в 8 секунд, и лист получался не о том времени или не получался вовсе
+    inputs.push('-ss', t.toFixed(2), '-i', file);
     parts.push(`[${i}:v]scale=${tile}:${tile}:force_original_aspect_ratio=decrease,pad=${tile}:${tile}:(ow-iw)/2:(oh-ih)/2:color=black,` +
       (label ? `drawtext=fontfile='${font}':text='${fmtT(t).replace(':', '\\:')}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6,` : '') + `setsar=1[t${i}]`);
   });
   const cols = 3;
+  fs.rmSync(out, { force: true });
   const layout = times.map((_, i) => `${(i % cols) * tile}_${Math.floor(i / cols) * tile}`).join('|');
   const fc = `${parts.join(';')};${times.map((_, i) => `[t${i}]`).join('')}xstack=inputs=${n}:layout=${layout}:fill=black[o]`;
   await runFf(['-y', ...inputs, '-filter_complex', fc, '-map', '[o]', '-frames:v', '1', '-q:v', '4', out], { timeoutMs: 180000 });
+  if (!fs.existsSync(out)) throw new Error('кадры видео не читаются, пришлите его ещё раз');
   return { file: out, times };
 }
 

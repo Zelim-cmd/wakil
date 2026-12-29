@@ -130,7 +130,7 @@ route('GET', '/api/overview', () => {
       lessons: get("SELECT COUNT(*) n FROM lessons WHERE status = 'active'").n,
       contacts: get("SELECT COUNT(*) n FROM contacts WHERE channel != 'test' AND imported = 0").n,
       archive: get('SELECT COUNT(*) n FROM contacts WHERE imported = 1').n,
-      studioReady: get("SELECT COUNT(*) n FROM studio_projects WHERE status = 'ready'").n,
+      studioReady: get("SELECT COUNT(*) n FROM studio_projects WHERE status = 'ready' AND target != 'channel'").n,
     },
     events: all("SELECT * FROM events WHERE type IN ('notify','ai_limit','send_error') ORDER BY id DESC LIMIT 40").map((e) => ({ ...e, data: JSON.parse(e.data || '{}') })),
     lastReview: kvGet('last_review', null),

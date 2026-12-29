@@ -7,7 +7,9 @@ import { hotelsText } from '../knowledge.mjs';
 import { stripTags } from './text.mjs';
 import { CONTENT_DEFAULTS, VIDEO_DEFAULTS } from './defaults.mjs';
 
-const MOTION = ['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pan_down', 'none'];
+export const MOTION = ['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pan_down', 'none'];
+/** Почему ИИ не ответил — словами для владельца. */
+export const PLAN_FAIL = { limit: 'кончился лимит подписки ИИ — попробуйте позже', auth: 'ИИ не подключён (Подключения → ИИ)', missing: 'программа ИИ не установлена (Подключения → ИИ)', timeout: 'ИИ долго не отвечал — попробуйте ещё раз' };
 export const PLAN_SCHEMA = {
   type: 'object',
   properties: {
@@ -109,7 +111,7 @@ export async function writePlan(o) {
   }
   const r = await ask({ purpose: 'studio', system: buildSystem({ tagsOk: o.tagsOk }) + (o.past || ''), prompt: parts.join('\n\n'), schema: PLAN_SCHEMA, images: o.images, smart: true, timeoutMs: 600000, maxTokens: 8000 });
   if (!r.ok) {
-    const e = new Error({ limit: 'кончился лимит подписки ИИ — попробуйте позже', auth: 'ИИ не подключён (Подключения → ИИ)', missing: 'программа ИИ не установлена (Подключения → ИИ)', timeout: 'ИИ долго не отвечал — попробуйте ещё раз' }[r.code] || `ИИ: ${r.message}`);
+    const e = new Error(PLAN_FAIL[r.code] || `ИИ: ${r.message}`);
     e.code = r.code; throw e;
   }
   return normalizePlan(r.data, o.assets.length, o.tagsOk);

@@ -199,6 +199,10 @@ function studioVoice(el, c, d) {
   el.innerHTML = `<div class="grid c2" id="vForm">
     <div class="card"><h2>🎙 Кто озвучивает</h2>
       ${fieldHtml({ k: 'studio.voice.provider', label: 'Сервис озвучки', type: 'select', options: Object.entries(d.providers) }, c)}
+      ${pr === 'gemini' ? `
+        ${fieldHtml({ k: 'studio.voice.gemini.voice', label: 'Голос', type: 'select', options: d.geminiVoices }, c)}
+        ${d.voice.ready || d.voice.provider !== 'gemini' ? '' : `<div class="note">${esc(d.voice.error)}</div>`}
+        <p class="muted small">Ключ тот же, что в «Подключения → ИИ», отдельный не нужен. Голос бесплатный, но с дневным лимитом. Google может использовать присланный текст, поэтому сюда уходит только текст ролика. Интонацию Gemini берёт из поля «Как говорить» справа. Голос для роликов канала выбирают на странице <a href="#channel">«Канал»</a>.</p>` : ''}
       ${pr === 'elevenlabs' ? `
         ${fieldHtml({ k: 'studio.voice.elevenlabs.apiKey', label: 'Ключ ElevenLabs', type: 'password', hint: 'Возьмите на <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank">elevenlabs.io → Settings → API Keys</a>. Тариф Starter ($6/мес) — 30 000 знаков ≈ 40 роликов, с правом коммерческого использования и своим голосом.' }, c)}
         <p class="small" id="elUsage"></p>
@@ -218,7 +222,7 @@ function studioVoice(el, c, d) {
       ${pr === 'system' ? `
         <label class="f"><span>Голос компьютера</span><select data-k="studio.voice.system.voice" id="sysVoice"><option value="">по умолчанию</option></select></label>
         ${rangeHtml('studio.voice.system.rate', 'Скорость (слов в минуту)', c, { min: 120, max: 260, step: 5 })}
-        <div class="note">Бесплатно, но звучит как робот — для пробы. Для настоящих роликов выберите ElevenLabs.</div>` : ''}
+        <div class="note">Бесплатно, но звучит как робот — для пробы. Для настоящих роликов выберите Gemini или ElevenLabs.</div>` : ''}
     </div>
     <div class="card"><h2>🎭 Как говорить</h2>
       <div class="chips">${TONES.map((t, i) => `<button class="btn sm" data-tone="${i}">${t[0]}</button>`).join('')}</div>
@@ -230,7 +234,7 @@ function studioVoice(el, c, d) {
       <audio id="vtAudio" controls style="width:100%;margin-top:8px" class="hidden"></audio>
       <h3 style="margin-top:14px">💾 Наборы голоса</h3>
       <p class="muted small">Сохраните удачные настройки под именем — в Telegram-боте ролик можно будет переозвучить другим набором одной кнопкой.</p>
-      <div id="vPresets">${(v.presets || []).map((p, i) => `<div class="row lesson"><span class="grow">🎙 ${esc(p.name)} <span class="muted small">${esc(p.voice?.provider === 'elevenlabs' ? p.voice.elevenlabs?.voiceName || '' : p.voice?.provider || '')}</span></span><button class="btn sm" data-papply="${i}">Применить</button><button class="btn sm danger" data-pdel="${i}">✕</button></div>`).join('') || '<p class="muted small">Пока нет.</p>'}</div>
+      <div id="vPresets">${(v.presets || []).map((p, i) => `<div class="row lesson"><span class="grow">🎙 ${esc(p.name)} <span class="muted small">${esc(p.voice?.provider === 'gemini' ? `Gemini, ${p.voice.gemini?.voice || ''}` : p.voice?.provider === 'elevenlabs' ? p.voice.elevenlabs?.voiceName || '' : p.voice?.provider || '')}</span></span><button class="btn sm" data-papply="${i}">Применить</button><button class="btn sm danger" data-pdel="${i}">✕</button></div>`).join('') || '<p class="muted small">Пока нет.</p>'}</div>
       <div class="row"><input id="pName" placeholder="Название, например «Тёплый гид»" class="grow"><button class="btn" id="pSave">Сохранить текущие</button></div>
     </div></div>
     <div class="row" style="margin-top:14px"><button class="btn primary" id="vSave">Сохранить</button></div>`;

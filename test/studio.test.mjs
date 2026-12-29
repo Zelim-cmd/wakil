@@ -166,6 +166,75 @@ test('ElevenLabs: модель с русским, настройки голос�
   } finally { fetchMock = null; }
 });
 
+test('ElevenLabs v4: свой адрес «диалога», иначе модель не отвечает', { skip: !HAS_FF && 'нет ffmpeg' }, async () => {
+  const wav = path.join(DIR, 'el4.wav'), calls = [];
+  await ff.runFf(['-y', '-f', 'lavfi', '-i', 'sine=f=220:d=1.5', '-ac', '1', wav]);
+  fetchMock = async (url, opts) => {
+    if (!url.startsWith('https://api.elevenlabs.io')) return null;
+    calls.push({ url, body: JSON.parse(opts.body) });
+    const chars = [...JSON.parse(opts.body).inputs[0].text];
+    return json({ audio_base64: fs.readFileSync(wav).toString('base64'), alignment: { characters: chars, character_start_times_seconds: chars.map((_, i) => i * 0.05), character_end_times_seconds: chars.map((_, i) => i * 0.05 + 0.05) } });
+  };
+  try {
+    const r = await tts.synthesize(['Привет, мир.'], path.join(DIR, 'el4test'), { provider: 'elevenlabs', elevenlabs: { apiKey: 'k-el', voiceId: 'v1', model: 'eleven_v4' } });
+    assert.match(calls[0].url, /\/v1\/text-to-dialogue\/with-timestamps/);
+    assert.deepEqual(calls[0].body.inputs, [{ text: 'Привет, мир.', voice_id: 'v1' }]);
+    assert.equal(r.timed, true);
+  } finally { fetchMock = null; }
+});
+
+test('Gemini: запрос и ответ, интонация отдельно от текста, лимиты, запасная модель, без ключа', { skip: !HAS_FF && 'нет ffmpeg' }, async () => {
+  const wav = path.join(DIR, 'gem.wav'), calls = [];
+  await ff.runFf(['-y', '-f', 'lavfi', '-i', 'sine=f=220:d=2', '-ac', '1', wav]);
+  const sound = () => json({ steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/wav', data: fs.readFileSync(wav).toString('base64') }] }] });
+  let answers = [sound];
+  fetchMock = async (url, opts) => {
+    if (!url.startsWith('https://generativelanguage.googleapis.com')) return null;
+    calls.push({ url, key: opts.headers['x-goog-api-key'], body: JSON.parse(opts.body) });
+    return (answers.length > 1 ? answers.shift() : answers[0])();
+  };
+  const go = () => tts.synthesize(['Привет, мир.', '[pause] Идём в Харам.'], path.join(DIR, 'gemtest'), { provider: 'gemini', tone: 'Спокойно', gemini: { voice: 'Kore' } });
+  const limit = (message) => () => json({ error: { message } }, 429);
+  tts.setVoiceWait(0);
+  const before = config().ai;
+  try {
+    patchConfig({ ai: { list: [] } });
+    await assert.rejects(go(), (e) => e.code === 'voice_key' && /Подключения/.test(e.message));
+    assert.equal(calls.length, 0, 'без ключа никуда не ходим');
+    patchConfig({ ai: { list: [{ id: 'g', type: 'gemini', name: 'Gemini', apiKey: 'TEST-KEY', enabled: true }] } });
+    const r = await go(), c = calls[0], part = c.body.input[0].content[0];
+    assert.equal(c.key, 'TEST-KEY'); assert.ok(!c.url.includes('TEST-KEY'), 'ключ не в адресе');
+    assert.equal(c.body.store, false, 'просим не хранить');
+    assert.equal(part.text, 'Привет, мир. <short pause> Идём в Харам.');
+    assert.match(part.annotations[0].style, /Спокойно/);
+    assert.equal(c.body.generation_config.speech_config[0].voice, 'Kore');
+    assert.equal(r.voice, 'Kore'); assert.equal(r.provider, 'gemini');
+    assert.deepEqual(r.words.map((w) => w.text), ['Привет,', 'мир.', 'Идём', 'в', 'Харам.']);
+    // лимит на день: повторять бесполезно
+    calls.length = 0; answers = [limit('Quota exceeded: requests per day')];
+    await assert.rejects(go(), (e) => e.code === 'voice_day' && /завтра/.test(e.message));
+    assert.equal(calls.length, 1);
+    // просят подождать: ждём и повторяем сами
+    calls.length = 0; answers = [limit('Please retry in 12.5s'), sound];
+    assert.equal((await go()).provider, 'gemini'); assert.equal(calls.length, 2);
+    calls.length = 0; answers = [limit('Please retry in 12.5s')];
+    await assert.rejects(go(), (e) => e.code === 'voice_wait'); assert.equal(calls.length, 3);
+    // модели больше нет — тот же голос у запасной
+    calls.length = 0; answers = [() => json({ error: { message: 'model not found' } }, 404), sound];
+    assert.match((await go()).model, /lite/); assert.equal(calls[1].body.generation_config.speech_config[0].voice, 'Kore');
+    calls.length = 0; answers = [() => json({ error: { message: 'API key not valid: TEST-KEY' } }, 400)];
+    await assert.rejects(go(), (e) => e.code === 'voice_key' && !/TEST-KEY/.test(e.message));
+    assert.ok(db.get("SELECT COUNT(*) c FROM ai_calls WHERE purpose = 'tts'").c >= 8, 'расход виден в панели');
+    // пробы голосов: шесть, второй раз не записываем
+    calls.length = 0; answers = [sound];
+    const got = [], list = await tts.makeVoiceSamples((v) => got.push(v.id));
+    assert.equal(list.length, 6); assert.equal(got.length, 6); assert.equal(calls.length, 6);
+    assert.equal(list.filter((v) => v.sex === 'f').length, 3);
+    assert.ok(list.every((v) => fs.existsSync(v.file)));
+    await tts.makeVoiceSamples(); assert.equal(calls.length, 6);
+  } finally { fetchMock = null; tts.setVoiceWait(1); patchConfig({ ai: before }); }
+});
+
 // ======================= монтаж целиком =======================
 async function makeMedia() {
   const dir = path.join(DIR, 'src');

@@ -14,6 +14,10 @@ import { plural } from '../calendar.mjs';
 import * as ch from './posts.mjs';
 import { TG_DOWNLOAD, materialFile, kindOfFile, itemLabel, dropFiles, fixHaram } from './material.mjs';
 import { docProblem } from '../documents.mjs';
+import * as reels from './reels.mjs';
+import { onStudioEvent } from '../studio/index.mjs';
+import { parseBrief } from '../studio/channelplan.mjs';
+import { voiceSamples, makeVoiceSamples, geminiVoiceLabel } from '../studio/tts.mjs';
 
 let api = null;
 let running = false, abort = null, offset = 0, me = null, startedToken = '';
@@ -60,7 +64,8 @@ async function upload(method, params, files) {
   if (!list.length) return call(method, params, { timeoutMs: 90000 });
   const form = new FormData();
   for (const [k, v] of Object.entries(params)) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
-  for (const [k, f] of list) form.append(k, new Blob([fs.readFileSync(f.file)], { type: f.type === 'video' ? 'video/mp4' : 'image/jpeg' }), f.type === 'video' ? 'post.mp4' : 'post.jpg');
+  const KIND = { video: ['video/mp4', 'post.mp4'], audio: ['audio/mpeg', 'voice.mp3'], photo: ['image/jpeg', 'post.jpg'] };
+  for (const [k, f] of list) form.append(k, new Blob([fs.readFileSync(f.file)], { type: KIND[f.type][0] }), KIND[f.type][1]);
   return call(method, {}, { form, timeoutMs: list.some(([, f]) => f.type === 'video') ? 300000 : 90000 });
 }
 /** Пост целиком одним богатым сообщением: обложка или видео, заголовок, таблица, списки, вывод, остальные фото и кнопки. Telegram его не принял — фото или видео с подписью. */
@@ -112,20 +117,26 @@ const HELP = `📣 Я веду ваш канал об отелях.
 📎 Пост из вашего материала. Пришлите текст, фото, видео, PDF, Word или голосовое и скажите, какой пост хотите. Я покажу готовый пост, поправлю по вашим словам и выпущу, когда нажмёте «Опубликовать сейчас».
 Готовый текст начните со слова «Текст:», первая строка станет заголовком, слова я не поменяю.
 
+🎬 Ролик. Пришлите видео и фото, напишите «Смонтируй ролик» и о чём он. Я сам соберу его, озвучу и поставлю в пост.
+Есть свой текст для диктора - начните его со слова «Озвучка:», прочитаю слово в слово. Есть сценарий - начните со слова «Сценарий:».
+Видео больше 20 МБ загрузите в панели, на странице «Канал»: Telegram мне их не отдаёт.
+
 /week - собрать пачку сейчас
 /post - один пост на выбор
 /queue - что и когда выйдет
+/voice - голос для роликов
 /people - кто работает с ботом
 /stop - остановить канал
 /go - включить снова`;
-const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['voice', 'Голос для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
 
 // ---------- черновик владельцу ----------
-const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0]; return [
+const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], reel = ch.reelOf(p), sound = reel && reels.otherSound(p); return [
   blocked ? null : [{ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${v}` }],
   blocked || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
-  [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }],
-  [ch.leadVideo(p) ? null : { text: '🖼 Другая обложка', callback_data: `f:${p.id}` }, ch.extraMedia(p).length ? { text: '➖ Без остальных фото', callback_data: `g:${p.id}` } : p.material.extras === false ? { text: '➕ Вернуть фото', callback_data: `g:${p.id}` } : null, { text: '✖️ Не надо', callback_data: `x:${p.id}` }].filter(Boolean),
+  ...(reel ? [[{ text: '✏️ Ролик', callback_data: `er:${p.id}` }, { text: '✏️ Текст поста', callback_data: `e:${p.id}` }], sound ? [{ text: sound === 'place' ? '🔊 Живой звук вместо диктора' : '🎙 Озвучить диктором', callback_data: `S:${p.id}:${sound}` }] : null, reels.spareVoice(p) ? [{ text: '🎙 Вернуть голос канала', callback_data: `Rv:${reel.reel}` }] : null]
+    : [[{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }]]),
+  [reel ? { text: '🔁 Другой текст', callback_data: `n:${p.id}` } : ch.leadVideo(p) ? null : { text: '🖼 Другая обложка', callback_data: `f:${p.id}` }, ch.extraMedia(p).length ? { text: '➖ Без остальных фото', callback_data: `g:${p.id}` } : p.material.extras === false ? { text: '➕ Вернуть фото', callback_data: `g:${p.id}` } : null, { text: '✖️ Не надо', callback_data: `x:${p.id}` }].filter(Boolean),
 ]; };
 const postButtons = (p, blocked) => (p.rubric === ch.OWN ? ownButtons(p, blocked) : [
   blocked ? null : [{ text: `✅ Одобрить${p.slot ? ` (${ch.whenText(p.slot).split(',')[0]})` : ''}`, callback_data: `a:${p.id}:${ch.versionOf(p)}` }],
@@ -142,7 +153,7 @@ async function showPost(id, head = '', { focus = true } = {}) {
   setSt((s) => { (s.seen ||= {})[id] = ch.versionOf(p); if (focus) { s.last = own ? id : null; s.lastAt = Date.now(); } });
   if (ch.leadVideo(p) || (p.cover && fs.existsSync(p.cover))) link(await sendPost(chat(), p, [ch.readerButtons(p)]), id);
   else link(await send(ch.fullText(p)), id);
-  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? `Выйдет, только когда вы подтвердите.\n${focus ? '✏️ Что поправить? Просто напишите или скажите голосом.' : '✏️ Поправить: кнопка «Изменить» или ответ на это сообщение.'}` : '📅 День выхода не выбран';
+  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? `Выйдет, только когда вы подтвердите.\n${focus ? `✏️ Что поправить${ch.reelOf(p) ? ' в ролике или в тексте' : ''}? Просто напишите или скажите голосом.` : '✏️ Поправить: кнопка «Изменить» или ответ на это сообщение.'}` : '📅 День выхода не выбран';
   link(await send([`${head}${byOther(p) ? `Готовит: ${byOther(p)}` : ch.rubricLabel(p.rubric)}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
 }
 /** Посты из пачки, которые ждут решения. Посты из материала владельца подтверждаются только по одному. */
@@ -212,11 +223,11 @@ const boxes = new Map();
 const box = () => { const id = chat(); if (!boxes.has(id)) boxes.set(id, { gate: null, loading: 0, album: '' }); return boxes.get(id); };
 /** Для проверок: сколько ждать остальные файлы альбома и слова к ним. */
 export function setIntakeDelay(ms) { settleMs = ms; }
-const NEW_POST = /^\s*(?:новый пост|(?:сделай|напиши|составь|собери)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+пост|пост\s+(?:про|о|об|из|для|на тему|по)(?!\p{L})))/iu;
+const NEW_POST = /^\s*(?:новый пост|новый ролик|(?:смонтируй|собери|сделай)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+(?:видео)?ролик|(?:видео)?ролик\s+(?:про|о|об|из|для|на тему|по)(?!\p{L}))|(?:сделай|напиши|составь|собери)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+пост|пост\s+(?:про|о|об|из|для|на тему|по)(?!\p{L})))/iu;
 const WAITS_FILE = /(?:из|по|в)\s+(?:эт(?:ого|ому|их|им|ом)\s+)?(?:файл|видео|ролик|фото|снимк|pdf|пдф|документ|материал)/iu;
 /** «Да», «публикуй»: выпускаем только кнопкой под постом, чтобы не ошибиться постом. */
 const YES = /^\s*(?:(?:да|ок(?:ей)?|хорошо|отлично|супер|спасибо|класс|подходит|годится|можно|пост|его|сейчас|(?:о)?публикуй(?:те)?|выпускай(?:те)?|подтверждаю|одобряю|👍)[\s,!.]*)+$/iu;
-const ABOUT_POST = /пост|напиши|сделай|составь|расскаж|(?<!\p{L})(?:про|об|о)\s/iu;
+const ABOUT_POST = /пост|ролик|монтир|озвуч|сценари|напиши|сделай|составь|расскаж|(?<!\p{L})(?:про|об|о)\s/iu;
 /** Файл из сообщения → часть материала. null — в сообщении нет файла. */
 async function itemOf(m) {
   const d = m.document, f = m.photo?.at(-1) || m.video || m.animation || m.video_note || d;
@@ -265,6 +276,7 @@ async function settle() {
   if (!d || !(d.items.length || d.words.length)) return;
   if (d.target) {                                                // добавляют к готовому посту
     takeDraft();
+    if (ch.reelOf(ch.getPost(d.target))) return fixReel(d.target, { words: d.words.join('\n'), items: d.items });
     if (d.items.length) { await send('📎 Добавляю к посту.'); const r = await ch.addMaterial(d.target, d.items); if (!r.ok) { dropFiles(d.items); return send(`⚠️ ${r.error}`); } }
     return d.words.length ? revise(d.target, d.words.join('\n')) : showPost(d.target);
   }
@@ -272,8 +284,114 @@ async function settle() {
   if (!d.items.length) {
     if (WAITS_FILE.test(words) && words.length < 300) return send('📎 Понял. Теперь пришлите сам материал: файл, фото, видео или текст.');
     if (/https?:\/\/\S+/.test(words) && words.replace(/https?:\/\/\S+/g, '').trim().length < 40) { takeDraft(); return send('Ссылки я не открываю. Пришлите сам текст, фото, видео или файл и скажите, какой пост хотите.'); }
-  } else if (!d.words.length) return send(`📎 Принял: ${d.items.map(itemLabel).join(', ')}.\n\nКакой пост сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы.`, { buttons: DRAFT_KB });
+  }
+  const way = d.way || wayOf(words, d.items);
+  if (way === 'files') return send('📎 Понял. Теперь пришлите видео и фото для ролика.');
+  if (way === 'reel') return makeReelFromDraft();
+  const cut = d.items.some(reels.canCut), got = `📎 Принял: ${d.items.map(itemLabel).join(', ')}.`;
+  if (d.items.length && !d.words.length && !d.way) return send(cut ? `${got}\n\nЧто из этого сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы, свой текст («Озвучка: …») или сценарий («Сценарий: …»).` : `${got}\n\nКакой пост сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы.`, { buttons: cut ? WAY_KB : DRAFT_KB });
+  if (way === 'ask') return send(`${got}\n\nСмонтировать из этого ролик или поставить в пост как есть?`, { buttons: WAY_KB });
   return makeFromDraft();
+}
+const WAY_KB = [[{ text: '🎬 Смонтировать ролик', callback_data: 'm:reel' }], [{ text: '📝 Пост как есть', callback_data: 'm:post' }, { text: '🗑 Убрать', callback_data: 'd:no' }]];
+const AS_IS = /без монтажа|не монтируй|как есть/iu, CUT = /монтир|монтаж|озвуч|сценари|закадров|рилс|(?<!\p{L})reels?(?!\p{L})/iu, MAKE_REEL = /(?:сделай|собери|создай|подготовь|нужен|хочу|новый)(?:те)?\s+(?:\p{L}+\s+){0,3}(?:видео)?ролик/iu, SAYS_POST = /(?<!\p{L})пост(?:а|у|ом|ы|ик)?(?!\p{L})/iu;
+/** Ролик или пост: слова владельца решают сами. Спрашиваем, только если есть видео: фото с подписью — обычный пост. */
+function wayOf(words, items) {
+  const reel = !AS_IS.test(words) && (CUT.test(words) || MAKE_REEL.test(words));
+  if (reel) return items.some((i) => i.kind === 'video' || i.kind === 'photo') ? 'reel' : 'files';
+  if (!items.length) return 'post';
+  return AS_IS.test(words) || SAYS_POST.test(words) || !items.some((i) => i.kind === 'video' && reels.canCut(i)) ? 'post' : 'ask';
+}
+
+// ---------- ролик ----------
+const LONG = 250;
+/** Текст, про который непонятно, что это: читать его диктору, монтировать по нему или просто учесть. */
+function unknownText(d) {
+  const known = d.known || [];
+  for (const [i, w] of d.words.entries()) {
+    const b = parseBrief([w]);
+    if (!known.includes(`w${i}`) && (ch.READY.test(w) || (!b.speech && !b.script && w.length > LONG))) return { key: `w${i}`, text: w.replace(/^\s*текст\s*:\s*/i, ''), mine: true };
+  }
+  for (const [i, x] of d.items.entries()) if (!known.includes(`i${i}`) && !x.role && ((x.kind === 'text' && x.text.length > 60) || x.kind === 'doc')) return { key: `i${i}`, text: x.kind === 'text' ? x.text : '', name: x.name };
+  return null;
+}
+async function makeReelFromDraft() {
+  setSt((s) => { if (s.draft) s.draft.way = 'reel'; });
+  const d = st().draft;
+  if (!d) return send('Материала уже нет, пришлите его ещё раз.');
+  const q = unknownText(d);
+  if (q) return send(`${q.text ? `Текст «${q.text.replace(/\s+/g, ' ').slice(0, 90)}${q.text.length > 90 ? '…' : ''}»` : `Файл «${q.name}»`}: что это для ролика?`, { buttons: [[{ text: '🎙 Прочитать слово в слово', callback_data: `t:speech:${q.key}` }], [{ text: '🎬 Сценарий ролика', callback_data: `t:script:${q.key}` }], [q.mine && { text: '📝 Текст поста', callback_data: `t:post:${q.key}` }, { text: q.mine ? '💬 Просто пожелание' : '📄 Просто факты', callback_data: `t:wish:${q.key}` }].filter(Boolean)] });
+  takeDraft();
+  const r = await withProgress((onStart) => reels.makeReel({ items: d.items, words: d.words, author: chat() === owner() ? '' : chat(), onStart }));
+  if (!r.ok && !r.reel && r.items?.length) {                     // до монтажа не дошло: материал возвращаем в черновик
+    setSt((s) => { s.draft ||= { ...d, items: r.items, at: Date.now() }; });
+    return send(`⚠️ Ролик не получился: ${r.error}.`, { buttons: [[{ text: '🔁 Попробовать ещё раз', callback_data: 'm:reel' }, { text: '🗑 Убрать', callback_data: 'd:no' }]] });
+  }
+  return reelDone(r);
+}
+/** Владелец ответил, что это за текст: помечаем и идём дальше. */
+function nameText(what, key) {
+  setSt((s) => {
+    const d = s.draft, i = Number(String(key).slice(1));
+    if (!d) return;
+    if (key[0] === 'w' && d.words[i] !== undefined) d.words[i] = `${{ speech: 'Озвучка', script: 'Сценарий', post: 'Текст', wish: 'Пожелание' }[what]}: ${d.words[i].replace(/^\s*текст\s*:\s*/i, '')}`;
+    else if (key[0] === 'i' && d.items[i]) d.items[i].role = what;
+    (d.known ||= []).push(key);
+    d.at = Date.now();
+  });
+  return makeReelFromDraft();
+}
+// ход сборки — одно сообщение, которое меняется
+const watching = new Map();
+const stepText = (s) => `🎬 Делаю ролик. Обычно это несколько минут, можно закрыть чат.\n\nСейчас: ${String(s || 'начинаю').replace(/^монтирую: /, 'монтирую, ')}`;
+async function withProgress(job) {
+  let id = 0;
+  const r = await job(async (pid) => { id = pid; const text = stepText(''), m = await send(text); watching.set(pid, { chat: chat(), msg: m?.message_id, text, at: 0 }); });
+  const w = watching.get(id);
+  watching.delete(id);
+  if (w?.msg) { clearTimeout(w.timer); await editText(w, r.ok ? '🎬 Ролик готов.' : '🎬 Ролик не собрался.'); }
+  return r;
+}
+const editText = (w, text) => as(w.chat, () => call('editMessageText', { chat_id: w.chat, message_id: w.msg, text })).catch(() => {});
+onStudioEvent(({ type, project: p }) => {
+  const w = watching.get(p?.id);
+  if (!w?.msg || !['progress', 'ready'].includes(type)) return;
+  const text = stepText(type === 'ready' ? 'пишу текст поста' : p.step);
+  clearTimeout(w.timer);
+  // Telegram не любит частых правок: не чаще раза в две с половиной секунды, последний шаг не теряем
+  const go = () => { if (watching.get(p.id) !== w || w.text === text) return; w.text = text; w.at = Date.now(); editText(w, text); };
+  const left = 2500 - (Date.now() - w.at);
+  if (left <= 0) go(); else { w.timer = setTimeout(go, left); w.timer.unref?.(); }
+});
+const reelButtons = (id, code = '') => { const w = reels.reelWays(id, code); return [w.retry && [{ text: '🔁 Собрать ещё раз', callback_data: `R:${id}` }], w.system && [{ text: '🤖 Голосом компьютера', callback_data: `Rs:${id}` }], w.place && [{ text: '🔊 С живым звуком, без диктора', callback_data: `Rp:${id}` }], w.drop && [{ text: '🗑 Убрать', callback_data: `Rx:${id}` }]].filter(Boolean); };
+async function reelDone(r) {
+  if (r.ok) return showPost(r.id);
+  if (r.busy) return send('⏳ Этот ролик сейчас собирается. Дождитесь его, потом поправим.');
+  return send(`⚠️ ${r.post ? 'Новая версия ролика не собралась' : 'Не получилось'}: ${r.error}.${r.post ? ' Прежняя осталась.' : r.reel ? ' Материал цел.' : ''}`, r.reel ? { buttons: reelButtons(r.reel, r.code) } : {});
+}
+const rebuild = async (id, o = {}) => reelDone(await withProgress(async (onStart) => { await onStart(id); return reels.buildReel(id, o); }));
+async function fixReel(id, o) {
+  const r = await withProgress((onStart) => reels.reviseReel(id, { ...o, onStart }));
+  if (!r.ok && !r.reel && r.items?.length) dropFiles(r.items);
+  return reelDone(r);
+}
+const REEL_FIX = /ролик|видео|кадр|сцен|монтаж|голос|диктор|озвуч|субтитр|надпис|звук|музык|секунд|быстрее|медленнее|начни с|в начале покаж|сначала покаж|покажи|вставь|сценари/iu, TEXT_FIX = /текст|пост|заголов|абзац|строк|списк|список|таблиц|под роликом|под видео/iu;
+/** Правка к посту. У поста с роликом сначала понимаем, о чём она: о ролике или о тексте под ним. */
+async function fix(id, said, part = '', hello) {
+  if (!ch.reelOf(ch.getPost(id))) return revise(id, said, hello);
+  const b = parseBrief([said]), way = part || (ch.READY.test(said) ? 'text' : b.speech || b.script ? 'reel' : REEL_FIX.test(said) === TEXT_FIX.test(said) ? '' : REEL_FIX.test(said) ? 'reel' : 'text');
+  if (way === 'text') return revise(id, said, '✏️ Переписываю текст поста, ролик не трогаю.');
+  if (way === 'reel') return fixReel(id, { words: said });
+  setSt((s) => { s.doubt = { id, words: said }; });
+  return send('Это поправить в ролике или в тексте под ним?', { buttons: [[{ text: '🎬 В ролике', callback_data: `w:reel:${id}` }, { text: '📝 В тексте', callback_data: `w:text:${id}` }]] });
+}
+/** Пробы голосов: слушают и выбирают один на все ролики. */
+async function sendVoices() {
+  const now = reels.voiceChosen() ? `Сейчас ролики читает: ${reels.voiceName()}.` : 'Голос для роликов ещё не выбран.', list = voiceSamples(), n = list.filter((v) => !v.file).length;
+  await send(`🎙 ${now}\n\n${n ? `Записываю ${list.length} ${plural(list.length, 'голос', 'голоса', 'голосов')}, это минута-две.` : 'Послушайте и выберите.'} Все читают один и тот же текст. Выбранный будет читать все новые ролики.`);
+  try {
+    await makeVoiceSamples((v) => upload('sendAudio', { chat_id: chat(), title: v.id, performer: v.about, reply_markup: kb([[{ text: '✅ Сделать голосом канала', callback_data: `V:${v.id}` }]]) }, { audio: { file: v.file, type: 'audio' } }));
+  } catch (e) { return send(`⚠️ Голоса записать не вышло: ${e.message}.`, { buttons: [[{ text: '🔁 Попробовать ещё раз', callback_data: 'V:' }]] }); }
 }
 async function makeFromDraft() {
   const d = takeDraft();
@@ -395,13 +513,13 @@ async function onMessage(m, text) {
     const cmd = /^\/(\w+)/.exec(said)?.[1];
     if (cmd) { setSt((s) => { s.await = null; }); return command(cmd); }
     if (alien) return toDraft({ item: { kind: 'text', text: said } });
-    if (target) { setSt((s) => { s.await = null; }); return revise(target, said); }
+    if (target) { setSt((s) => { s.await = null; }); return fix(target, said, aw?.id === target ? aw.part || '' : ''); }
     if (st().draft?.items.length || b.gate) return toDraft({ words: said });
     // правка к последнему своему посту: отвечать на сообщение не нужно. Длинный текст — уже новый материал
     const s0 = st(), ago = Date.now() - (s0.lastAt || 0), lastOwn = ago < 12 * HOUR ? ch.getPost(s0.last || 0) : null;
     if (lastOwn?.status === 'pending' && YES.test(said)) return send('Чтобы пост вышел, подтвердите кнопкой.', { buttons: ownButtons(lastOwn, ch.postNotes(lastOwn).blocked).slice(0, 2) });
     if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said)) return send(`Пост «${lastOwn.title}» уже стоит в очереди. Чтобы поправить, сначала снимите его. Чтобы сделать новый, начните со слов «Новый пост».`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${lastOwn.id}` }]] });
-    if (lastOwn?.status === 'pending' && !NEW_POST.test(said) && (said.length <= 500 || /^\s*текст\s*:/i.test(said))) return revise(lastOwn.id, said, `✏️ Правлю «${lastOwn.title}». Хотели новый пост - начните со слов «Новый пост».`);
+    if (lastOwn?.status === 'pending' && !NEW_POST.test(said) && (said.length <= 500 || /^\s*(?:текст|озвучка|сценарий)\s*:/i.test(said))) return fix(lastOwn.id, said, '', `✏️ Правлю «${lastOwn.title}». Хотели новый пост - начните со слов «Новый пост».`);
     if (said.length < 25 && !ABOUT_POST.test(said) && !hotelFromText(said)) return send('Чтобы сделать пост, пришлите материал (текст, фото, видео, PDF) и скажите, чего хотите. Чтобы поправить пост, ответьте на него. Все команды: /help');
     return toDraft({ words: said });
   } catch (e) {
@@ -412,6 +530,7 @@ async function onMessage(m, text) {
 
 async function command(cmd) {
   if (cmd === 'people') return sendPeople();
+  if (cmd === 'voice') return sendVoices();
   if (cmd === 'start' || cmd === 'help') { await send(HELP); if (!cfg().chatId) await send(CONNECT); return; }
   if (cmd === 'week') { sendBatch().then((r) => { if (!r.ok) return send(r.error); }).catch((e) => log('Канал, пачка:', e.message)); return; }
   if (cmd === 'post') return send('Какой пост сделать?', { buttons: Object.entries(ch.RUBRICS).map(([k, r]) => [{ text: r.label, callback_data: `r:${k}` }]) });
@@ -463,6 +582,24 @@ async function onCallback(q) {
       await tellOthers(`🗑 ${myName()}: закрыт доступ к боту, ${name}`);
       return send(`🗑 Доступ закрыт: ${name}. Готовые посты остались.`);
     }
+    if (kind === 'm') {
+      await done(); await off();
+      if (!st().draft) return send('Материала уже нет, пришлите его ещё раз.');
+      return a === 'reel' ? makeReelFromDraft() : makeFromDraft();
+    }
+    if (kind === 't') { await done(); await off(); return nameText(a, v); }
+    if (kind === 'w') { const w = st().doubt; setSt((s) => { s.doubt = null; }); await done(); await off(); return w && w.id === Number(v) ? fix(w.id, w.words, a) : send('Напишите правку ещё раз.'); }
+    if (/^R[spv]?$/.test(kind)) { await done('Собираю'); await off(); return rebuild(id, kind === 'Rs' ? { voice: { provider: 'system' } } : kind === 'Rv' ? { voice: {} } : kind === 'Rp' ? { sound: 'place' } : {}); }
+    if (kind === 'Rx') { const r = reels.dropReel(id); await done(r.ok ? 'Убрал' : r.error); return r.ok ? off() : undefined; }
+    if (kind === 'S') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); await done('Меняю звук'); return fixReel(id, { sound: v === 'place' ? 'place' : 'voice' }); }
+    if (kind === 'V') {
+      await done();
+      if (!a) return sendVoices();
+      const r = reels.setReelVoice({ provider: 'gemini', voice: a });
+      if (!r.ok) return send(`⚠️ ${r.error}`);
+      await tellOthers(`🎙 ${myName()}: ролики канала теперь читает ${geminiVoiceLabel(a)}`);
+      return send(`🎙 Готово. Новые ролики будет читать ${geminiVoiceLabel(a)}.`);
+    }
     if (kind === 'g') { const r = ch.toggleExtras(id); await done(r.ok ? 'Меняю' : r.error); if (!r.ok) return; await off(); return showPost(id); }
     if (kind === 'd') {
       await done(); await off();
@@ -479,6 +616,8 @@ async function onCallback(q) {
       return send([ok.length && `✅ Одобрено:\n${ok.map((x) => `• ${x}`).join('\n')}`, bad.length && `⚠️ Не одобрено:\n${bad.map((x) => `• ${x}`).join('\n')}`].filter(Boolean).join('\n\n') || 'Одобрять нечего, эти посты вы уже разобрали.');
     }
     if (kind === 'u') { const r = ch.unapprovePost(id); await done(r.ok ? 'Снято' : r.error); if (r.ok) { await postNews(id, 'unapproved'); await off(); await send('↩️ Снял с публикации. Пост ждёт вашего решения.'); return showPost(id); } return; }
+    if (kind === 'er') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id, part: 'reel' }; }); await done(); return send('🎬 Что поправить в ролике? Например: «начни с Харама», «голос спокойнее», «короче». Можно прислать ещё видео и фото, свой текст («Озвучка: …») или сценарий («Сценарий: …»).'); }
+    if (kind === 'e' && ch.reelOf(ch.getPost(id))) { if (ch.getPost(id).status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id, part: 'text' }; }); await done(); return send('✏️ Что поправить в тексте под роликом? Готовый текст начните со слова «Текст:».'); }
     if (kind === 'e') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id }; }); await done(); return send(`✏️ Что поправить? Напишите или скажите голосом. Можно прислать ${ch.getPost(id).rubric === ch.OWN ? 'ещё фото, видео или файл' : 'своё фото'}. Готовый текст - начните со слова «Текст:».`); }
     if (kind === 'n') { await done('Пишу другой'); const r = await ch.anotherPost(id); if (!r.ok) return send(`⚠️ Другой пост не получился: ${r.error}`); await off(); return showPost(r.id); }
     if (kind === 'f') { const r = await ch.nextPhoto(id); await done(r.ok ? 'Меняю' : ''); if (!r.ok) return send(`⚠️ ${r.error}`); await off(); return showPost(id); }
@@ -560,7 +699,11 @@ async function loop(mine) {
   }
   if (mine === session) running = false;
 }
-ch.onChannelEvent((e) => tell(everyone(), () => onEvent(e)));
+ch.onChannelEvent((e) => {
+  if (e.type !== 'reel_stopped') return tell(everyone(), () => onEvent(e));
+  const by = everyone().includes(e.author) ? e.author : owner();
+  return tell([by], () => send(`⏳ Вакиль перезапускался, и ролик${e.title ? ` «${e.title}»` : ''} не успел собраться. Материал цел.`, { buttons: reelButtons(e.reel) }));
+});
 /** Меню команд видят только те, кто работает с ботом. gone — кому доступ закрыли. */
 const setMenu = async (gone = '') => {
   await call('deleteMyCommands', {}).catch(() => {});
@@ -607,4 +750,4 @@ export function unbindChannelBot() { patchConfig({ tgChannel: { ownerChatId: '',
 
 /** Из main.mjs, раз в минуту. */
 export const tickChannel = () => ch.channelTick(Date.now(), { batch: async () => { sendBatch({ auto: true }).catch((e) => log('Канал, пачка:', e.message)); } });
-export const recoverChannel = ch.recoverChannel;
+export async function recoverChannel() { ch.recoverChannel(); await reels.recoverReels(); }

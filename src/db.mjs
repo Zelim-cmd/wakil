@@ -254,6 +254,11 @@ export function openDb(file) {
   // пост из материала владельца (rubric = own): что прислали, что из этого прочитали, что показать
   ensureColumn('tg_posts', 'material', "TEXT DEFAULT ''");
   ensureColumn('tg_posts', 'author', "TEXT DEFAULT ''");      // кто готовил: номер человека в Telegram; пусто — владелец
+  // ролик для канала: target = 'channel' (в Instagram такой не уходит никогда), к какому посту, кто готовит, что просил владелец
+  ensureColumn('studio_projects', 'target', "TEXT DEFAULT 'instagram'");
+  ensureColumn('studio_projects', 'post_id', 'INTEGER DEFAULT 0');
+  ensureColumn('studio_projects', 'author', "TEXT DEFAULT ''");
+  ensureColumn('studio_projects', 'brief', "TEXT DEFAULT '{}'");
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

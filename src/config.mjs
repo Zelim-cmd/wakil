@@ -140,7 +140,8 @@ export function defaults() {
       autoBatch: true, batchDay: 6, batchHour: 12,   // раз в неделю сам присылает пачку: суббота, 12:00 по Москве
       whatsapp: '', telegram: '',            // кнопки под постом: номер WhatsApp и имя в Telegram
       rich: true,                            // «богатые сообщения» Telegram: заголовки, таблица, списки; false — фото с подписью
-      voice: '', rules: '', facts: '',       // голос канала, правила владельца, проверенные факты для «Вопросов»
+      voice: '', rules: '', facts: '',       // манера письма, правила владельца, проверенные факты для «Вопросов»
+      reelVoice: { provider: '', gemini: { voice: '' } },   // кто читает ролики; пусто — ещё не выбрали на слух, читает первый голос Gemini
     },
     voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '', cloudModel: 'gemini-3.5-flash-lite', ownerVoices: true,
       languages: ['ru', 'ar', 'en', 'tr', 'kk', 'uz', 'ky', 'tt', 'az', 'tg', 'fr', 'de', 'id', 'ms', 'ur', 'fa', 'uk'] },
