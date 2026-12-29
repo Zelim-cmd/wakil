@@ -1,11 +1,14 @@
 // Бот Telegram-канала (отдельный от помощника и от Студии): раз в неделю присылает владельцу пачку постов,
 // владелец одобряет, правит словами или голосом, меняет пост или фото. Он же публикует одобренное в канал.
 // Читателям бот не отвечает и первым никому не пишет.
+// Кроме владельца с ботом могут работать люди, которых он пригласил: готовят посты из своего материала.
+// Каждый видит только свои посты. В канал их выпускает владелец, если не разрешил человеку выпускать самому.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, patchConfig, DATA, log } from '../config.mjs';
-import { kvGet, kvSet } from '../db.mjs';
+import { kvGet, kvSet, run } from '../db.mjs';
 import { hotelFromText } from '../media.mjs';
 import { plural } from '../calendar.mjs';
 import * as ch from './posts.mjs';
@@ -17,6 +20,16 @@ let running = false, stopFlag = false, abort = null, offset = 0, me = null, star
 let status = { state: 'off', error: '' };
 const cfg = () => ch.channelCfg();
 const owner = () => String(cfg().ownerChatId || '');
+// ---------- с кем сейчас разговор ----------
+const talk = new AsyncLocalStorage();
+/** Кому отвечаем. Вне разговора (расписание, панель) — владельцу. */
+const chat = () => talk.getStore() || owner();
+const as = (id, fn) => talk.run(String(id), fn);
+const boss = () => chat() === owner();
+export const channelPeople = () => cfg().people || [];
+const person = (id) => channelPeople().find((p) => p.id === String(id)) || null;
+const mayPublish = () => boss() || !!person(chat())?.publish;
+export const personName = (id) => { const p = person(id); return p ? `${p.name || 'без имени'}${p.username ? ` (@${p.username})` : ''}` : 'доступ уже закрыт'; };
 /** Для проверок: подменить Telegram. ('download', {file_path}) должен вернуть Buffer. */
 export function setChannelTelegramApi(fn) { api = fn; }
 
@@ -31,8 +44,8 @@ async function call(method, params = {}, { form = null, timeoutMs = 30000, signa
 }
 const kb = (rows) => ({ inline_keyboard: rows.filter((r) => r && r.length) });
 async function send(text, { buttons = null, replyTo = null } = {}) {
-  if (!owner()) return null;
-  return call('sendMessage', { chat_id: owner(), text: String(text).slice(0, 4000), link_preview_options: { is_disabled: true }, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}), ...(buttons ? { reply_markup: kb(buttons) } : {}) });
+  if (!chat()) return null;
+  return call('sendMessage', { chat_id: chat(), text: String(text).slice(0, 4000), link_preview_options: { is_disabled: true }, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}), ...(buttons ? { reply_markup: kb(buttons) } : {}) });
 }
 /** Отправить с файлами: { имя: { file, type } }. Имя — под каким файл указан в самом сообщении. */
 async function upload(method, params, files) {
@@ -68,8 +81,9 @@ ch.setPublisher(async (p) => (await sendPost(cfg().chatId, p, [ch.readerButtons(
 // ---------- состояние: какое сообщение о каком посте, чего бот ждёт ----------
 // last — свой пост, который владелец видел последним: правки к нему можно писать без ответа на сообщение
 // draft — материал, который ещё собираем: { items, words, target, at }
-const st = () => kvGet('channel_tg', { links: {}, await: null, offer: null, last: null, lastAt: 0, draft: null });
-function setSt(fn) { const s = st(); fn(s); const keys = Object.keys(s.links); for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete s.links[k]; kvSet('channel_tg', s); }
+const stKey = (id = chat()) => (id === owner() ? 'channel_tg' : `channel_tg:${id}`);
+const st = () => kvGet(stKey(), { links: {}, await: null, offer: null, last: null, lastAt: 0, draft: null });
+function setSt(fn) { const s = st(); fn(s); const keys = Object.keys(s.links); for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete s.links[k]; kvSet(stKey(), s); }
 const link = (m, id) => { if (m?.message_id) setSt((s) => { s.links[m.message_id] = id; }); return m; };
 
 export function channelBotStatus() {
@@ -94,14 +108,28 @@ const HELP = `📣 Я веду ваш канал об отелях.
 /week - собрать пачку сейчас
 /post - один пост на выбор
 /queue - что и когда выйдет
+/people - кто ещё готовит посты
 /stop - остановить канал
 /go - включить снова`;
-const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['people', 'Кто ещё готовит посты'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+
+const PERSON_COMMANDS = [['queue', 'Мои посты'], ['help', 'Что я умею']];
+const personHelp = () => `📣 Здесь готовят посты для канала «${cfg().title || cfg().name}».
+
+📎 Пришлите текст, фото, видео, PDF, Word или голосовое и скажите, какой пост хотите. Я покажу готовый пост. Что поправить - напишите или скажите голосом.
+
+${mayPublish() ? 'Когда всё верно, нажмите «Опубликовать сейчас».' : 'Когда всё верно, нажмите «Отправить на подтверждение». В канал пост выпускает владелец, я напишу вам, когда он выйдет.'}
+
+Цен и рекламы в канале нет, в пост они не попадут.
+Готовый текст начните со слова «Текст:», слова я не поменяю.
+
+/queue - мои посты`;
 
 // ---------- черновик владельцу ----------
-const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0]; return [
-  blocked ? null : [{ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${v}` }],
-  blocked || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
+const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], pub = mayPublish(); return [
+  blocked || pub || p.asked === v ? null : [{ text: '📨 Отправить на подтверждение', callback_data: `w:${p.id}:${v}` }],
+  blocked || !pub ? null : [{ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${v}` }],
+  blocked || !pub || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
   [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }],
   [ch.leadVideo(p) ? null : { text: '🖼 Другая обложка', callback_data: `f:${p.id}` }, ch.extraMedia(p).length ? { text: '➖ Без остальных фото', callback_data: `g:${p.id}` } : p.material.extras === false ? { text: '➕ Вернуть фото', callback_data: `g:${p.id}` } : null, { text: '✖️ Не надо', callback_data: `x:${p.id}` }].filter(Boolean),
 ]; };
@@ -110,16 +138,16 @@ const postButtons = (p, blocked) => (p.rubric === ch.OWN ? ownButtons(p, blocked
   [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой пост', callback_data: `n:${p.id}` }],
   [{ text: '🖼 Другое фото', callback_data: `f:${p.id}` }, { text: '✖️ Не надо', callback_data: `x:${p.id}` }],
 ]);
-/** Показать пост владельцу ровно так, как он выйдет, и отдельным сообщением — заметки и кнопки. */
-async function showPost(id, head = '') {
+/** Показать пост ровно так, как он выйдет, и отдельным сообщением — заметки и кнопки. focus: false — пост пришёл сам, следующие слова владельца не о нём. */
+async function showPost(id, head = '', { focus = true } = {}) {
   const p = ch.getPost(id);
-  if (!p || !owner()) return;
+  if (!p || !chat()) return;
   const note = ch.postNotes(p), own = p.rubric === ch.OWN;
-  setSt((s) => { s.last = own ? id : null; s.lastAt = Date.now(); });
-  if (ch.leadVideo(p) || (p.cover && fs.existsSync(p.cover))) link(await sendPost(owner(), p, [ch.readerButtons(p)]), id);
+  if (focus) setSt((s) => { s.last = own ? id : null; s.lastAt = Date.now(); });
+  if (ch.leadVideo(p) || (p.cover && fs.existsSync(p.cover))) link(await sendPost(chat(), p, [ch.readerButtons(p)]), id);
   else link(await send(ch.fullText(p)), id);
-  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? 'Выйдет, только когда вы подтвердите.\n✏️ Что поправить? Просто напишите или скажите голосом.' : '📅 День выхода не выбран';
-  link(await send([`${head}${ch.rubricLabel(p.rubric)}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
+  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? `${mayPublish() ? 'Выйдет, только когда вы подтвердите.' : p.asked === ch.versionOf(p) ? '⏳ Пост у владельца на подтверждении.' : 'Всё верно? Отправьте пост на подтверждение.'}\n${focus ? '✏️ Что поправить? Просто напишите или скажите голосом.' : '✏️ Поправить: кнопка «Изменить» или ответ на это сообщение.'}` : '📅 День выхода не выбран';
+  link(await send([`${head}${p.author && boss() ? `Готовит: ${personName(p.author)}` : ch.rubricLabel(p.rubric)}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
 }
 /** Посты из пачки, которые ждут решения. Посты из материала владельца подтверждаются только по одному. */
 const waiting = () => ch.comingPosts().filter((p) => p.status === 'pending' && p.rubric !== ch.OWN);
@@ -141,7 +169,7 @@ export async function sendBatch({ auto = false } = {}) {
 }
 /** Сделать пост и показать. */
 async function newPost(o) {
-  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+  await call('sendChatAction', { chat_id: chat(), action: 'typing' }).catch(() => {});
   const r = await ch.makePost(o);
   if (!r.ok) return send(`⚠️ Пост не получился: ${r.error}`);
   return showPost(r.id);
@@ -166,7 +194,7 @@ async function heard(m) {
   const v = m.voice || m.audio;
   const { transcribeAny } = await import('../voice.mjs');
   const { buf } = await download(v.file_id, v.file_size);
-  const file = path.join(DATA, 'channel', `voice-${Date.now()}.ogg`);
+  const file = path.join(DATA, 'channel', `voice-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.ogg`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, buf);
   try {
@@ -180,7 +208,10 @@ async function heard(m) {
 
 // ---------- пост из материала владельца ----------
 const HOUR = 3600000;
-let settleMs = 1500, gate = null, loading = 0;
+let settleMs = 1500;
+/** Что ещё идёт в этом разговоре: gate — ждём остальные файлы, loading — сколько качается. У каждого человека своё. */
+const boxes = new Map();
+const box = () => { const id = chat(); if (!boxes.has(id)) boxes.set(id, { gate: null, loading: 0 }); return boxes.get(id); };
 /** Для проверок: сколько ждать остальные файлы альбома и слова к ним. */
 export function setIntakeDelay(ms) { settleMs = ms; }
 const NEW_POST = /^\s*(?:новый пост|(?:сделай|напиши|составь|собери)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+пост|пост\s+(?:про|о|об|из|для|на тему|по)(?!\p{L})))/iu;
@@ -219,12 +250,13 @@ function toDraft({ item = null, words = '', target = 0 }) {
 const takeDraft = () => { const d = st().draft; setSt((s) => { s.draft = null; }); return d; };
 /** Альбом и пересланное с комментарием приходят несколькими сообщениями: ждём, пока придут все, и только потом решаем. */
 function settleSoon() {
-  if (!gate) { let done; const wait = new Promise((r) => { done = r; }); gate = { wait, done }; }
-  const g = gate;
+  const b = box();
+  if (!b.gate) { let done; const wait = new Promise((r) => { done = r; }); b.gate = { wait, done }; }
+  const g = b.gate;
   clearTimeout(g.timer);
   g.timer = setTimeout(async () => {
-    if (loading) return;                                         // ещё качается: он и продолжит
-    gate = null;
+    if (b.loading) return;                                       // ещё качается: он и продолжит
+    b.gate = null;
     try { await settle(); } catch (e) { log('Канал (Telegram):', e.message); await send(`⚠️ Не получилось: ${e.message}`).catch(() => {}); } finally { g.done(); }
   }, settleMs);
   return g.wait;
@@ -245,21 +277,82 @@ async function settle() {
   } else if (!d.words.length) return send(`📎 Принял: ${d.items.map(itemLabel).join(', ')}.\n\nКакой пост сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы.`, { buttons: DRAFT_KB });
   return makeFromDraft();
 }
+/** Сколько постов в сутки может сделать приглашённый человек: лимит ИИ общий с ответами клиентам. */
+const PERSON_DAILY = 10;
 async function makeFromDraft() {
+  if (!boss() && ch.madeToday(chat()) >= PERSON_DAILY) { const d = takeDraft(); if (d) dropFiles(d.items); return send(`За сутки можно сделать ${PERSON_DAILY} постов, на сегодня всё. Завтра пришлите материал ещё раз.`); }
   const d = takeDraft();
   if (!d || !(d.items.length || d.words.length)) return send('Материала нет, пришлите его ещё раз.');
   await send(`✍️ Делаю пост${d.items.length ? ` из материала: ${d.items.map(itemLabel).join(', ')}` : ''}. Это минута-две.`);
-  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
-  const r = await ch.makeOwn({ items: d.items, words: d.words });
+  await call('sendChatAction', { chat_id: chat(), action: 'typing' }).catch(() => {});
+  const r = await ch.makeOwn({ items: d.items, words: d.words, author: boss() ? '' : chat() });
   if (r.ok) return showPost(r.id);
   // материал не теряем: можно повторить одной кнопкой
   if (r.items?.length || d.words.length) setSt((s) => { s.draft ||= { items: r.items || [], words: d.words, target: 0, at: Date.now() }; });
   return send(`⚠️ Пост не получился: ${r.error}`, { buttons: [[{ text: '🔁 Попробовать ещё раз', callback_data: 'd:go' }, { text: '🗑 Убрать', callback_data: 'd:no' }]] });
 }
 
+// ---------- люди, которым доступен бот ----------
+const INVITE_DAYS = 3;
+const invites = () => kvGet('channel_invites', []).filter((i) => i.until > Date.now());
+/** Ссылка-приглашение: на одного человека, на три дня. */
+export function invitePerson() {
+  const bot = me?.username || cfg().botUsername;
+  if (!bot || !owner()) return { ok: false, error: 'сначала подключите бота (панель → Канал)' };
+  const code = `p-${crypto.randomBytes(9).toString('hex')}`;
+  kvSet('channel_invites', [...invites(), { code, until: Date.now() + INVITE_DAYS * 24 * HOUR }].slice(-20));
+  return { ok: true, link: `https://t.me/${bot}?start=${code}`, days: INVITE_DAYS };
+}
+function joinByInvite(code, from) {
+  const list = invites(), id = String(from.id);
+  if (!list.some((i) => i.code === code)) return false;
+  kvSet('channel_invites', list.filter((i) => i.code !== code));          // второй раз ссылка не сработает
+  patchConfig({ tgChannel: { people: [...channelPeople().filter((p) => p.id !== id), { id, name: [from.first_name, from.last_name].filter(Boolean).join(' ').slice(0, 60), username: from.username || '', publish: false }] } });
+  return true;
+}
+export function setPersonPublish(id, on) {
+  if (!person(id)) return { ok: false, error: 'доступ этого человека уже закрыт' };
+  patchConfig({ tgChannel: { people: channelPeople().map((p) => (p.id === String(id) ? { ...p, publish: !!on } : p)) } });
+  return { ok: true };
+}
+/** Закрыть доступ. Готовые посты человека остаются владельцу, недособранный материал удаляется. */
+export function removePerson(id) {
+  if (!person(id)) return { ok: false, error: 'доступ этого человека уже закрыт' };
+  patchConfig({ tgChannel: { people: channelPeople().filter((p) => p.id !== String(id)) } });
+  const key = `channel_tg:${id}`, d = kvGet(key, null)?.draft;
+  if (d) dropFiles(d.items);
+  run('DELETE FROM kv WHERE key = ?', key);
+  return { ok: true };
+}
+/** Сказать тому, кто готовил пост, что с ним стало. Сам нажал — не повторяем. */
+export async function tellAuthor(id, what, extra = '') {
+  const p = ch.getPost(id);
+  if (!p?.author || p.author === chat() || !person(p.author)) return;
+  const text = { published: `📣 Ваш пост «${p.title}» вышел в канале.${extra ? `\n${extra}` : ''}`, approved: `✅ Ваш пост «${p.title}» подтверждён. Выйдет: ${extra}`, unapproved: `↩️ Пост «${p.title}» владелец пока снял с публикации.`, skipped: `✖️ Пост «${p.title}» владелец решил не выпускать.` }[what];
+  await as(p.author, () => send(text)).catch((e) => log('Канал (Telegram):', e.message));
+}
+/** Владельцу — о том, что человек с правом выпуска сделал сам. */
+const tellOwner = async (text, buttons = null) => { if (!boss()) await as(owner(), () => send(text, { buttons })).catch((e) => log('Канал (Telegram):', e.message)); };
+const personButtons = (p) => [[p.publish ? { text: '🔒 Только готовить посты', callback_data: `pn:${p.id}` } : { text: '📣 Разрешить выпускать самому', callback_data: `py:${p.id}` }], [{ text: '🗑 Закрыть доступ', callback_data: `pd:${p.id}` }]];
+const personRight = (p) => (p.publish ? 'Готовит посты и выпускает свои без вас.' : 'Готовит посты, в канал их выпускаете вы.');
+function sendPeople() {
+  const list = channelPeople();
+  return send(list.length ? '👥 Кто ещё готовит посты. Нажмите на имя, чтобы изменить права или закрыть доступ.' : '👥 Пока с ботом работаете только вы.\n\nПригласите человека: он сможет присылать материал и готовить посты. В канал их выпускаете вы.',
+    { buttons: [...list.slice(0, 30).map((p) => [{ text: `${p.publish ? '📣' : '👤'} ${personName(p.id)}`.slice(0, 60), callback_data: `p:${p.id}` }]), [{ text: '➕ Пригласить человека', callback_data: 'i:0' }]] });
+}
+
+/** Что можно приглашённому: только свои посты, а выпуск — если владелец разрешил. Одобренный владельцем пост без этого права не трогает. */
+const PERSON_KEYS = new Set(['w', 'e', 'n', 'f', 'g', 'x', 's']), PUBLISH_KEYS = new Set(['P', 'a', 'u']);
+function allowed(kind, id) {
+  if (boss() || kind === 'd') return true;
+  const p = ch.getPost(id);
+  if (p?.author !== chat() || !(PERSON_KEYS.has(kind) || (PUBLISH_KEYS.has(kind) && mayPublish()))) return false;
+  return kind === 's' || mayPublish() || p.status === 'pending';
+}
+
 export async function handleChannelUpdate(u) {
   if (u.my_chat_member) return onMyChat(u.my_chat_member);
-  if (u.callback_query) return onCallback(u.callback_query);
+  if (u.callback_query) { const from = String(u.callback_query.from?.id || ''); return from && (from === owner() || person(from)) ? as(from, () => onCallback(u.callback_query)) : call('answerCallbackQuery', { callback_query_id: u.callback_query.id }).catch(() => {}); }
   const m = u.message;
   if (!m?.chat || m.chat.type !== 'private') return;
   const chatId = String(m.chat.id), text = (m.text || '').trim();
@@ -269,13 +362,23 @@ export async function handleChannelUpdate(u) {
       patchConfig({ tgChannel: { ownerChatId: chatId, ownerName: [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') } });
       await send(`Ассаламу алейкум${m.from?.first_name ? ', ' + m.from.first_name : ''}! Бот канала подключён.\n\n${HELP}`);
       if (!cfg().chatId) await send(CONNECT);
+      await setMenu();
     } else if (/^\/start/.test(text)) await call('sendMessage', { chat_id: chatId, text: 'Чтобы подключиться, откройте ссылку из панели Вакиля: страница «Канал».' }).catch(() => {});
     return;
   }
-  if (chatId !== owner()) {
-    if (/^\/start/.test(text)) await call('sendMessage', { chat_id: chatId, text: 'Это служебный бот. Вопросы об отелях задавайте по кнопкам под постами канала.' }).catch(() => {});
+  if (chatId !== owner() && !person(chatId)) {
+    const code = /^\/start\s+(p-[0-9a-f]{18})$/.exec(text)?.[1];
+    if (code && joinByInvite(code, { ...m.from, id: chatId })) {
+      await as(chatId, () => send(`Ассаламу алейкум${m.from?.first_name ? ', ' + m.from.first_name : ''}!\n\n${personHelp()}`));
+      const p = person(chatId);
+      await as(owner(), () => send(`👤 К боту подключился новый человек: ${personName(p.id)}.\n${personRight(p)}`, { buttons: personButtons(p) }));
+    } else if (code) await call('sendMessage', { chat_id: chatId, text: 'Эта ссылка уже не действует. Попросите новую.' }).catch(() => {});
+    else if (/^\/start/.test(text)) await call('sendMessage', { chat_id: chatId, text: 'Это служебный бот. Вопросы об отелях задавайте по кнопкам под постами канала.' }).catch(() => {});
     return;
   }
+  return as(chatId, () => onMessage(m, text));
+}
+async function onMessage(m, text) {
   try {
     const aw = st().await, replyId = m.reply_to_message ? st().links[m.reply_to_message.message_id] : null, target = replyId || aw?.id, goal = target ? ch.getPost(target) : null;
     const alien = !!m.forward_origin, caption = (m.caption || '').trim();   // пересланное — материал, а не просьба владельца
@@ -293,23 +396,26 @@ export async function handleChannelUpdate(u) {
     if (m.photo || m.video || m.animation || m.video_note || m.document) {
       if (goal && goal.rubric !== ch.OWN) return send('К этому посту можно приложить только фото. Чтобы сделать пост с видео или файлом, пришлите их отдельным сообщением, не ответом на пост.');
       setSt((s) => { s.await = null; });
-      loading++;
+      const b = box();
+      b.loading++;
       let item = null;
-      try { item = await itemOf(m); } catch (e) { await send(`⚠️ ${itemLabel({ kind: 'doc', name: m.document?.file_name || 'без имени' })}: ${e.message}`, { replyTo: m.message_id }); } finally { loading--; }
+      try { item = await itemOf(m); } catch (e) { await send(`⚠️ ${itemLabel({ kind: 'doc', name: m.document?.file_name || 'без имени' })}: ${e.message}`, { replyTo: m.message_id }); } finally { b.loading--; }
       if (alien && caption) toDraft({ item: { kind: 'text', text: caption } });
       return item || (caption && !alien) ? toDraft({ item, words: alien ? '' : caption, target: goal?.id || 0 }) : st().draft ? settleSoon() : undefined;
     }
     let said = text;
-    if (m.voice || m.audio) { loading++; try { said = await heard(m); } finally { loading--; } }
-    if (!said) return gate ? settleSoon() : undefined;
+    const b = box();
+    if (m.voice || m.audio) { b.loading++; try { said = await heard(m); } finally { b.loading--; } }
+    if (!said) return b.gate ? settleSoon() : undefined;
     const cmd = /^\/(\w+)/.exec(said)?.[1];
     if (cmd) { setSt((s) => { s.await = null; }); return command(cmd); }
     if (alien) return toDraft({ item: { kind: 'text', text: said } });
     if (target) { setSt((s) => { s.await = null; }); return revise(target, said); }
-    if (st().draft?.items.length || gate) return toDraft({ words: said });
+    if (st().draft?.items.length || b.gate) return toDraft({ words: said });
     // правка к последнему своему посту: отвечать на сообщение не нужно. Длинный текст — уже новый материал
     const s0 = st(), ago = Date.now() - (s0.lastAt || 0), lastOwn = ago < 12 * HOUR ? ch.getPost(s0.last || 0) : null;
-    if (lastOwn?.status === 'pending' && YES.test(said)) return send('Чтобы пост вышел, подтвердите кнопкой.', { buttons: ownButtons(lastOwn, ch.postNotes(lastOwn).blocked).slice(0, 2) });
+    if (lastOwn?.status === 'pending' && YES.test(said)) return send(mayPublish() ? 'Чтобы пост вышел, подтвердите кнопкой.' : lastOwn.asked === ch.versionOf(lastOwn) ? 'Пост уже у владельца. Напишу, когда он решит.' : 'Чтобы отправить пост владельцу, нажмите кнопку.', { buttons: ownButtons(lastOwn, ch.postNotes(lastOwn).blocked).slice(0, 3) });
+    if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said) && !mayPublish()) return send(`Пост «${lastOwn.title}» владелец уже подтвердил, правит его теперь только он. Чтобы сделать новый, начните со слов «Новый пост».`);
     if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said)) return send(`Пост «${lastOwn.title}» уже стоит в очереди. Чтобы поправить, сначала снимите его. Чтобы сделать новый, начните со слов «Новый пост».`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${lastOwn.id}` }]] });
     if (lastOwn?.status === 'pending' && !NEW_POST.test(said) && (said.length <= 500 || /^\s*текст\s*:/i.test(said))) return revise(lastOwn.id, said, `✏️ Правлю «${lastOwn.title}». Хотели новый пост - начните со слов «Новый пост».`);
     if (said.length < 25 && !ABOUT_POST.test(said) && !hotelFromText(said)) return send('Чтобы сделать пост, пришлите материал (текст, фото, видео, PDF) и скажите, чего хотите. Чтобы поправить пост, ответьте на него. Все команды: /help');
@@ -321,13 +427,18 @@ export async function handleChannelUpdate(u) {
 }
 
 async function command(cmd) {
+  if (!boss()) {
+    if (cmd === 'start' || cmd === 'help') return send(personHelp());
+    if (cmd !== 'queue') return send('Эта команда только для владельца. /help - что можно вам.');
+  }
+  if (cmd === 'people') return sendPeople();
   if (cmd === 'start' || cmd === 'help') { await send(HELP); if (!cfg().chatId) await send(CONNECT); return; }
   if (cmd === 'week') { sendBatch().then((r) => { if (!r.ok) return send(r.error); }).catch((e) => log('Канал, пачка:', e.message)); return; }
   if (cmd === 'post') return send('Какой пост сделать?', { buttons: Object.entries(ch.RUBRICS).map(([k, r]) => [{ text: r.label, callback_data: `r:${k}` }]) });
   if (cmd === 'queue') {
-    const list = ch.comingPosts();
-    if (!list.length) return send('Пока пусто. /week - собрать пачку на неделю.');
-    return send(`${ch.paused() ? '⏸ Канал остановлен, ничего не выходит.\n\n' : ''}${list.map((p) => `${p.status === 'approved' ? '✅' : '⏳'} ${p.slot ? ch.whenText(p.slot) : 'без даты'}\n${p.title}`).join('\n\n')}\n\n✅ одобрен, ⏳ ждёт вас`,
+    const list = ch.comingPosts().filter((p) => boss() || p.author === chat());
+    if (!list.length) return send(boss() ? 'Пока пусто. /week - собрать пачку на неделю.' : 'Пока пусто. Пришлите материал и скажите, какой пост хотите.');
+    return send(`${ch.paused() ? '⏸ Канал остановлен, ничего не выходит.\n\n' : ''}${list.map((p) => `${p.status === 'approved' ? '✅' : '⏳'} ${p.slot ? ch.whenText(p.slot) : 'без даты'}\n${p.title}${p.author && boss() ? `\nГотовит: ${personName(p.author)}` : ''}`).join('\n\n')}\n\n✅ одобрен, ⏳ ${boss() ? 'ждёт вас' : 'ещё не подтверждён'}`,
       { buttons: list.slice(0, 8).map((p) => [{ text: `${p.status === 'approved' ? '✅' : '⏳'} ${p.title}`.slice(0, 60), callback_data: `s:${p.id}` }]) });
   }
   if (cmd === 'stop') { ch.setPaused(true); return send('⏸ Остановил. В канал ничего не выйдет, пока вы не нажмёте /go. Одобренные посты сохранены.'); }
@@ -338,14 +449,16 @@ async function command(cmd) {
 // ---------- кнопки ----------
 async function onCallback(q) {
   const done = (text = '') => call('answerCallbackQuery', { callback_query_id: q.id, text: String(text).slice(0, 190) }).catch(() => {});
-  if (String(q.from?.id) !== owner()) return done();
   const [kind, a, v] = String(q.data || '').split(':'), id = Number(a), msg = q.message?.message_id;
-  const off = (rows = []) => call('editMessageReplyMarkup', { chat_id: owner(), message_id: msg, reply_markup: kb(rows) }).catch(() => {});
+  if (!allowed(kind, id)) return done(ch.getPost(id)?.author === chat() ? 'Это решает владелец' : 'Недоступно');
+  const off = (rows = []) => call('editMessageReplyMarkup', { chat_id: chat(), message_id: msg, reply_markup: kb(rows) }).catch(() => {});
   try {
     if (kind === 'a') {
       const r = ch.approvePost(id, v);
       if (!r.ok) { await done('Не получилось'); await send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : undefined; }
       await done('Одобрено');
+      await tellAuthor(id, 'approved', ch.whenText(r.slot));
+      await tellOwner(`📅 ${personName(chat())}: пост «${ch.getPost(id).title}» выйдет ${ch.whenText(r.slot)}`, [[{ text: 'Посмотреть', callback_data: `s:${id}` }, { text: '↩️ Снять', callback_data: `u:${id}` }]]);
       return off([[{ text: `✅ Выйдет: ${ch.whenText(r.slot)}`, callback_data: `s:${id}` }], [{ text: '↩️ Снять', callback_data: `u:${id}` }]]);
     }
     if (kind === 'P') {
@@ -353,8 +466,36 @@ async function onCallback(q) {
       const r = await ch.publishNow(id, v);
       if (!r.ok) { await send(`${r.retry ? '⏳' : '⚠️'} ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : r.retry ? off() : undefined; }
       await off([[{ text: '📣 Опубликован', url: r.link }]]);
+      await tellAuthor(id, 'published', r.link);
+      await tellOwner(`📣 ${personName(chat())}: вышел пост «${ch.getPost(id).title}»\n${r.link}`);
       return send(`📣 Вышел пост «${ch.getPost(id).title}»\n${r.link}`);
     }
+    if (kind === 'w') {
+      const r = ch.submitPost(id, v);
+      if (!r.ok) { await done('Не получилось'); await send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : undefined; }
+      await done('Отправляю');
+      // не дошло до владельца — считаем, что не отправляли
+      try { await as(owner(), () => showPost(id, '📨 Пост на подтверждение. ', { focus: false })); } catch (e) { ch.unsubmitPost(id); throw e; }
+      await off([[{ text: '⏳ Отправлен на подтверждение', callback_data: `s:${id}` }]]);
+      return send('📨 Отправил владельцу. Напишу, когда он решит.');
+    }
+    if (kind === 'i') {
+      await done();
+      const r = invitePerson();
+      if (!r.ok) return send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`);
+      await send(`Перешлите человеку следующее сообщение. Ссылка на одного, действует ${r.days} ${plural(r.days, 'день', 'дня', 'дней')}. Когда он подключится, я вам напишу.`);
+      return send(`Приглашение готовить посты для канала «${cfg().title || cfg().name}».\nОткройте ссылку и нажмите Start: ${r.link}`);
+    }
+    if (kind === 'p') { const p = person(a); await done(p ? '' : 'Доступ уже закрыт'); return p ? send(`👤 ${personName(a)}\n${personRight(p)}`, { buttons: personButtons(p) }) : off(); }
+    if (kind === 'py' || kind === 'pn') {
+      const r = setPersonPublish(a, kind === 'py'), p = person(a);
+      await done(r.ok ? 'Готово' : 'Доступ уже закрыт');
+      if (!r.ok) return off();
+      await off(personButtons(p));
+      await as(a, () => send(p.publish ? '📣 Теперь вы можете выпускать свои посты сами.' : 'Теперь ваши посты выпускает владелец. Готовый пост отправляйте кнопкой «Отправить на подтверждение».')).catch(() => {});
+      return send(`${personName(a)}. ${personRight(p)}`);
+    }
+    if (kind === 'pd') { const name = personName(a), r = removePerson(a); await done(r.ok ? 'Доступ закрыт' : 'Доступ уже закрыт'); await off(); return r.ok ? send(`🗑 Доступ закрыт: ${name}. Готовые посты остались у вас.`) : undefined; }
     if (kind === 'g') { const r = ch.toggleExtras(id); await done(r.ok ? 'Меняю' : r.error); if (!r.ok) return; await off(); return showPost(id); }
     if (kind === 'd') {
       await done(); await off();
@@ -369,12 +510,12 @@ async function onCallback(q) {
       await done(); await off();
       return send([ok.length && `✅ Одобрено:\n${ok.map((x) => `• ${x}`).join('\n')}`, bad.length && `⚠️ Не одобрено:\n${bad.map((x) => `• ${x}`).join('\n')}`].filter(Boolean).join('\n\n') || 'Одобрять нечего, эти посты вы уже разобрали.');
     }
-    if (kind === 'u') { const r = ch.unapprovePost(id); await done(r.ok ? 'Снято' : r.error); if (r.ok) { await off(); await send('↩️ Снял с публикации. Пост ждёт вашего решения.'); return showPost(id); } return; }
+    if (kind === 'u') { const r = ch.unapprovePost(id); await done(r.ok ? 'Снято' : r.error); if (r.ok) { await tellAuthor(id, 'unapproved'); await off(); await send('↩️ Снял с публикации. Пост ждёт вашего решения.'); return showPost(id); } return; }
     if (kind === 'e') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id }; }); await done(); return send(`✏️ Что поправить? Напишите или скажите голосом. Можно прислать ${ch.getPost(id).rubric === ch.OWN ? 'ещё фото, видео или файл' : 'своё фото'}. Готовый текст - начните со слова «Текст:».`); }
     if (kind === 'n') { await done('Пишу другой'); const r = await ch.anotherPost(id); if (!r.ok) return send(`⚠️ Другой пост не получился: ${r.error}`); await off(); return showPost(r.id); }
     if (kind === 'f') { const r = await ch.nextPhoto(id); await done(r.ok ? 'Меняю' : ''); if (!r.ok) return send(`⚠️ ${r.error}`); await off(); return showPost(id); }
-    if (kind === 'x') { const r = ch.skipPost(id); await done(r.ok ? 'Убрал' : r.error); return off(); }
-    if (kind === 's') { await done(); const p = ch.getPost(id); if (!p || p.status === 'skipped') return send('Этого поста уже нет.'); if (p.status === 'pending') return showPost(id); link(await sendPost(owner(), p, [ch.readerButtons(p)]), id); return p.status === 'approved' ? send(`✅ Выйдет: ${ch.whenText(p.slot)}`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${id}` }]] }) : null; }
+    if (kind === 'x') { const r = ch.skipPost(id); await done(r.ok ? 'Убрал' : r.error); if (r.ok) await tellAuthor(id, 'skipped'); return off(); }
+    if (kind === 's') { await done(); const p = ch.getPost(id); if (!p || p.status === 'skipped') return send('Этого поста уже нет.'); if (p.status === 'pending') return showPost(id); link(await sendPost(chat(), p, [ch.readerButtons(p)]), id); return p.status === 'approved' ? send(`✅ Выйдет: ${ch.whenText(p.slot)}`, { buttons: mayPublish() ? [[{ text: '↩️ Снять', callback_data: `u:${id}` }]] : null }) : null; }
     if (kind === 'r') { await done('Пишу'); await off(); return newPost({ rubric: a }); }
     if (kind === 'c') {
       const o = st().offer;
@@ -392,7 +533,7 @@ async function onCallback(q) {
 // ---------- события расписания ----------
 async function onEvent({ type, post: p, message }) {
   if (!owner() || !p) return;
-  if (type === 'published') return send(`📣 Вышел пост «${p.title}»\n${message}`);
+  if (type === 'published') { await send(`📣 Вышел пост «${p.title}»\n${message}`); return tellAuthor(p.id, 'published', message); }
   if (type === 'failed') { await send(`⚠️ Пост «${p.title}» не вышел: ${message}`); return p.status === 'pending' ? showPost(p.id) : null; }
   if (type === 'moved') return send(`🗓 Пост «${p.title}» не вышел вовремя: Вакиль был выключен. ${p.slot ? `Перенёс: ${ch.whenText(p.slot)}.` : 'Выберите дни выхода в панели.'}`);
   if (type === 'remind') return send(`⏰ Скоро время поста «${p.title}» (${ch.whenText(p.slot)}), а он не одобрен. Без вас не выйдет.`, { buttons: [[{ text: 'Посмотреть', callback_data: `s:${p.id}` }]] });
@@ -449,7 +590,13 @@ async function loop(mine) {
   }
   if (mine === startedToken) running = false;
 }
-ch.onChannelEvent(onEvent);
+ch.onChannelEvent((e) => as(owner(), () => onEvent(e)));
+/** Меню команд: у владельца полное, у остальных — только их посты. */
+const setMenu = async () => {
+  const menu = (list) => list.map(([command, description]) => ({ command, description }));
+  await call('setMyCommands', { commands: menu(PERSON_COMMANDS) }).catch(() => {});
+  if (owner()) await call('setMyCommands', { commands: menu(COMMANDS), scope: { type: 'chat', chat_id: owner() } }).catch(() => {});
+};
 export async function syncChannelBot() {
   const token = cfg().token;
   if (!token) { stopChannelBot(); status = { state: 'off', error: '' }; return; }
@@ -460,7 +607,7 @@ export async function syncChannelBot() {
   try {
     me = await call('getMe');
     if (me.username && me.username !== cfg().botUsername) patchConfig({ tgChannel: { botUsername: me.username } });
-    await call('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })) }).catch(() => {});
+    await setMenu();
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
     status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный ключ бота' : e.message };

@@ -629,7 +629,7 @@ function readyText(own) {
   return { ok: true, title: title.trim(), text: rest.join('\n').trim(), hotels, rows: [], cover_title: coverText(title, viewOf(OWN, hotels), hotels), questions: [] };
 }
 /** Пост из материала владельца. День не назначаем: выйдет, когда он подтвердит. → { ok, id } | { ok: false, error, items } — материал цел, можно повторить. */
-export function makeOwn({ items = [], words = [] } = {}) {
+export function makeOwn({ items = [], words = [], author = '' } = {}) {
   const said = words.map((w) => String(w).trim()).filter(Boolean);
   return alone(async () => {
     let got = { items, notes: [] };
@@ -638,7 +638,7 @@ export function makeOwn({ items = [], words = [] } = {}) {
       const text = materialText(got.items), own = said.map((w) => READY.exec(w)?.[1]).find(Boolean);
       const r = own ? readyText(own) : await compose({ rubric: OWN, hotels: hotelsIn(said, text), words: said, material: text });
       if (!r.ok) return { ...r, items: got.items };
-      const id = insert('tg_posts', { rubric: OWN, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover_title, words: JSON.stringify(said), questions: JSON.stringify(r.questions), material: JSON.stringify({ items: got.items, notes: got.notes }), status: 'pending', slot: null, created_at: Date.now() });
+      const id = insert('tg_posts', { rubric: OWN, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover_title, words: JSON.stringify(said), questions: JSON.stringify(r.questions), material: JSON.stringify({ items: got.items, notes: got.notes }), author, status: 'pending', slot: null, created_at: Date.now() });
       await repaint(id);
       return { ok: true, id };
     } catch (e) { log('Канал, пост из материала:', e.message); return { ok: false, error: e.message, items: got.items || items }; }
@@ -744,6 +744,19 @@ export function approvePost(id, version = '') {
   if (!slot) return { ok: false, error: 'не выбраны дни выхода постов (панель → Канал)' };
   return run("UPDATE tg_posts SET status = 'approved', slot = ? WHERE id = ? AND status = 'pending'", slot, p.id).changes ? { ok: true, slot } : GONE;
 }
+/** Человек, который готовил пост, отправляет его владельцу. Запоминаем версию: поправил после этого — отправлять заново. */
+export function submitPost(id, version = '') {
+  const p = getPost(id);
+  if (!p?.author || p.status !== 'pending') return GONE;
+  if (version && version !== versionOf(p)) return STALE;
+  const c = checkNow(p);
+  if (c.hard.length) return { ok: false, error: `пока отправить нельзя: ${c.hard.join('; ')}` };
+  update('tg_posts', p.id, { asked: versionOf(p) });
+  return { ok: true };
+}
+export const unsubmitPost = (id) => update('tg_posts', Number(id), { asked: '' });
+/** Сколько постов человек сделал за сутки: лимит ИИ общий с клиентами. */
+export const madeToday = (author) => get('SELECT COUNT(*) c FROM tg_posts WHERE author = ? AND created_at > ?', String(author), Date.now() - 24 * HOUR).c;
 export function unapprovePost(id) { return run("UPDATE tg_posts SET status = 'pending' WHERE id = ? AND status = 'approved'", Number(id)).changes ? { ok: true } : GONE; }
 
 /** Что сказать владельцу перед черновиком: когда выйдет, чего не хватает, почему нельзя публиковать. */

@@ -253,6 +253,8 @@ export function openDb(file) {
   ensureColumn('hotel_media', 'ok', 'INTEGER DEFAULT 1');
   // пост из материала владельца (rubric = own): что прислали, что из этого прочитали, что показать
   ensureColumn('tg_posts', 'material', "TEXT DEFAULT ''");
+  ensureColumn('tg_posts', 'author', "TEXT DEFAULT ''");      // кто готовил: номер человека в Telegram; пусто — владелец
+  ensureColumn('tg_posts', 'asked', "TEXT DEFAULT ''");       // какую версию поста он отправил владельцу на подтверждение
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

@@ -24,12 +24,22 @@ function chConnectHtml(d) {
   return `<div class="card"><p style="margin:0">${chDot(b.state === 'connected', true)} Канал <b>${esc(c.title)}</b>${c.username ? ` · <a href="https://t.me/${esc(c.username)}" target="_blank" rel="noopener">t.me/${esc(c.username)}</a>` : ' (закрытый)'}, бот @${esc(b.bot)}${b.state === 'connected' ? '' : `. ${esc(b.error || 'подключаюсь')}`}</p>
     <details style="margin-top:8px"><summary class="small">Отключить</summary><div class="row" style="margin-top:8px"><button class="btn" id="chOff">Отключить канал</button><button class="btn" id="chTokenOff">Сменить бота</button></div></details></div>`;
 }
+/** Ссылка-приглашение, пока страница открыта: перерисовка её не стирает. */
+let chInvite = '';
+/** Кто кроме владельца готовит посты через бота. */
+const chPeopleHtml = (d) => `<div class="card" id="chPeople"><h2>Кто работает с ботом</h2>
+    <p class="muted small">Приглашённые присылают боту материал и готовят посты. Видят только свои посты. В канал их выпускаете вы, если не разрешили человеку выпускать самому.</p>
+    <div class="lesson"><div class="txt"><b>${esc(d.bot.ownerName || 'Вы')}</b><div class="muted small">Владелец, решает всё</div></div></div>
+    ${d.people.map((p) => `<div class="lesson" data-person="${esc(p.id)}"><div class="txt"><b>${esc(p.name)}</b><div class="muted small">${p.publish ? 'Готовит посты и выпускает свои без вас' : 'Готовит посты, выпускаете вы'}</div></div>
+      <button class="btn small" data-do="${p.publish ? 'prepare' : 'publish'}">${p.publish ? 'Только готовить' : 'Разрешить выпускать'}</button><button class="btn small" data-do="remove">Закрыть доступ</button></div>`).join('')}
+    ${chInvite ? `<div class="ch-note" style="margin-top:10px"><div class="small">Отправьте эту ссылку человеку. Она на одного и действует 3 дня.</div><div class="row" style="margin-top:6px"><input class="grow" id="chInviteLink" readonly value="${esc(chInvite)}"><button class="btn" id="chCopy">Скопировать</button></div></div>` : ''}
+    <button class="btn" id="chInviteGo" style="margin-top:10px">➕ Пригласить человека</button></div>`;
 const chList = (cls, list) => (list.length ? `<div class="small ch-note ${cls}">${list.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : '');
 function chPostHtml(p) {
   const wait = p.status === 'pending';
   return `<div class="card ch-post" data-id="${p.id}">
     ${p.video ? (p.video.url ? `<video class="ch-video" src="${p.video.url}" controls preload="metadata" playsinline></video>` : '<div class="ch-nocover">Видео из Telegram, здесь не показать</div>') : p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
-    <div class="ch-body"><div class="row"><span class="tag ${wait ? 'gold' : 'green'}">${wait ? 'Ждёт вас' : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${esc(p.rubric)}</span></div>
+    <div class="ch-body"><div class="row"><span class="tag ${wait ? (p.asked ? 'gold' : 'blue') : 'green'}">${wait ? (p.asked ? 'Ждёт вас' : 'Ещё готовится') : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${p.from ? `Готовит: ${esc(p.from)}` : esc(p.rubric)}</span></div>
       <div class="small"><b>${esc(p.when || (p.own ? 'выйдет, когда вы подтвердите' : 'день не выбран'))}</b></div>
       <div class="ch-text ${p.rich ? 'rich' : ''}">${p.html}</div>
       ${p.extra.length ? `<div class="ch-extra">${p.extra.map((x) => (x.kind === 'video' ? '<div class="ch-nocover">Ещё видео</div>' : `<img src="${x.url}" alt="Фото к посту" loading="lazy">`)).join('')}</div>` : ''}
@@ -60,6 +70,7 @@ PAGES.channel = async () => {
       ${lacks.length ? `<details style="margin-top:8px"><summary class="small">Чего не хватает для рубрик (${lacks.length})</summary>${lacks.map((r) => `<div class="small">«${esc(r.label)}»: ${esc(r.problem)}</div>`).join('')}</details>` : ''}</div>
     <div class="ch-posts">${[...d.coming].sort((a, b) => (b.own && !b.when) - (a.own && !a.when) || (a.own && !a.when ? b.id - a.id : 0)).map(chPostHtml).join('')}</div>
     <div class="grid c2" style="margin-top:14px"><div>
+      ${c.hasToken && d.bot.bound ? chPeopleHtml(d) : ''}
       <div class="card"><h2>Один пост на выбор</h2>
         <label class="f"><span>Рубрика</span><select id="chRubric">${d.rubrics.map((r) => `<option value="${r.key}">${esc(r.label)}: ${esc(r.about)}</option>`).join('')}</select></label>
         <label class="f" id="chHotelRow"><span>Отель</span><select id="chHotel"><option value="">пусть выберет бот</option>${d.hotels.map((h) => `<option value="${h.id}">${esc(h.name)}${h.distance ? '' : ' (нет расстояния)'}</option>`).join('')}</select></label>
@@ -114,6 +125,14 @@ PAGES.channel = async () => {
     await redraw();
     $(`.ch-post[data-id="${r.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
+  on('#chInviteGo', async () => { chInvite = (await post('invite')).link; await redraw(); });
+  on('#chCopy', async () => { const el = $('#chInviteLink'); el.select(); await navigator.clipboard.writeText(el.value).catch(() => document.execCommand('copy')); toast('Ссылка скопирована'); });
+  $$('#chPeople [data-do]').forEach((b) => (b.onclick = () => {
+    const id = b.closest('[data-person]').dataset.person, name = d.people.find((p) => p.id === id).name, act = b.dataset.do;
+    if (act === 'remove' && !confirm(`Закрыть доступ: ${name}? Готовые посты останутся у вас.`)) return undefined;
+    if (act === 'publish' && !confirm(`${name}: посты будут выходить в канале без вашего подтверждения. Разрешить?`)) return undefined;
+    return busy(b, async () => { await post(`people/${id}/${act}`, {}, { remove: 'Доступ закрыт', publish: 'Разрешено', prepare: 'Теперь выпускаете только вы' }[act]); await redraw(); });
+  }));
   on('#chMake', async () => { await post('make', { rubric: $('#chRubric').value, hotelId: $('#chHotelRow').hidden ? 0 : Number($('#chHotel').value), words: $('#chWords').value }, 'Готово'); await redraw(); });
   on('#chSave', async () => { const b = collect($('#chForm')); b.tgChannel.days = $$('[data-day]:checked', $('#chForm')).map((i) => Number(i.dataset.day)); await post('settings', b, 'Сохранено'); });
   $('#chRubric').onchange = () => { $('#chHotelRow').hidden = !['honest', 'road'].includes($('#chRubric').value); };
@@ -136,7 +155,7 @@ PAGES.channel = async () => {
     return busy(b, async () => { await post(`post/${id}/${act}`, { v: p0(id).v }, { approve: 'Одобрено', publish: 'Опубликован', skip: 'Убрал', another: 'Написал другой' }[act] || ''); await redraw(); });
   }));
   // пока бот пишет или ждём шага в Telegram — страница обновляется сама, но не под руками
-  const sign = (x) => JSON.stringify([x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.v, p.status, p.cover]), x.done.length]);
+  const sign = (x) => JSON.stringify([x.people, x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.v, p.status, p.cover, p.asked]), x.done.length]);
   const was = sign(d);
   chWatch = async () => {
     if (!location.hash.startsWith('#channel') || !$('#modal').classList.contains('hidden')) return;
@@ -145,7 +164,9 @@ PAGES.channel = async () => {
     const busyOwn = () => $('#chOwnWords')?.value.trim() || $('#chOwnFiles')?.files.length;
     if (busyOwn()) return;
     const n = await api('/api/tg-channel').catch(() => null);
-    if (n && !busyOwn() && sign(n) !== was) await redraw();
+    if (!n || busyOwn() || sign(n) === was) return;
+    if (n.people.length > d.people.length) chInvite = '';           // по ссылке уже подключились
+    await redraw();
   };
   if (!pageTimers.length) every(4000, () => chWatch());
 };
