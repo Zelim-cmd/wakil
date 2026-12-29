@@ -135,6 +135,9 @@ test('проверка текста: числа, размер номера, ко
   const feb = { ...h, prices: 'Февраль 1–15:\n4-местный 450 SAR за ночь' };
   assert.match(ch.checkPost('4-местный 450 SAR за ночь.\nЦены актуальны до 31 марта 2099.', { hotel: feb }).soft[0], /на какие даты/);
   assert.deepEqual(ch.checkPost('1–15 февраля: 4-местный 450 SAR за ночь.', { hotel: feb }), { hard: [], soft: [] });
+  const dec = { ...h, prices: '15.12.2026–05.02.2027:\n4-местный 450 SAR за ночь' };
+  assert.deepEqual(ch.checkPost('15 декабря – 5 февраля: 4-местный 450 SAR за ночь.', { hotel: dec }), { hard: [], soft: [] }, 'дата словами — та же дата');
+  assert.match(ch.checkPost('15 декабря – 7 февраля: 4-местный 450 SAR за ночь.', { hotel: dec }).hard[0], /числа 7/);
   assert.deepEqual(ch.checkPost('Anjum — 900 SAR за ночь', { hotel: hotel(old), words: ['цена 900 риалов'] }).hard, [], 'названному владельцем верим');
 });
 
