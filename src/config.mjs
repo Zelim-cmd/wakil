@@ -138,6 +138,7 @@ export function defaults() {
       days: [1, 3, 5, 0], time: '20:00',     // дни и время выхода (0 — воскресенье), по Москве
       autoBatch: true, batchDay: 6, batchHour: 12,   // раз в неделю сам присылает пачку: суббота, 12:00 по Москве
       whatsapp: '', telegram: '',            // кнопки под постом: номер WhatsApp и имя в Telegram
+      rich: true,                            // «богатые сообщения» Telegram: заголовки, таблица, списки; false — фото с подписью
       voice: '', rules: '', facts: '',       // голос канала, правила владельца, проверенные факты для «Вопросов»
     },
     voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '', cloudModel: 'gemini-3.5-flash-lite', ownerVoices: true,

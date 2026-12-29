@@ -31,7 +31,7 @@ function chPostHtml(p) {
     ${p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
     <div class="ch-body"><div class="row"><span class="tag ${wait ? 'gold' : 'green'}">${wait ? 'Ждёт вас' : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${esc(p.rubric)}</span></div>
       <div class="small"><b>${esc(p.when || 'день не выбран')}</b></div>
-      <div class="ch-text">${p.html}</div>
+      <div class="ch-text ${p.rich ? 'rich' : ''}">${p.html}</div>
       ${p.buttons.length ? `<div class="row">${p.buttons.map((b) => `<span class="tag blue">${esc(b)}</span>`).join('')}</div>` : ''}
       ${p.error ? chList('bad', [p.error]) : ''}${chList('bad', p.hard)}${chList('warn', p.soft)}${p.questions.length ? chList('', p.questions.map((q) => `Не знаю: ${q}`)) : ''}
       <div class="row ch-acts">${wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
@@ -66,6 +66,7 @@ PAGES.channel = async () => {
       <div class="f"><span>Дни выхода</span><div class="row">${CH_DAYS.map(([v, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-day="${v}" ${(c.days || []).map(Number).includes(v) ? 'checked' : ''}> ${l}</label>`).join('')}</div></div>
       ${fieldHtml({ k: 'tgChannel.time', label: 'Время выхода, по Москве', ph: '20:00' }, cfg)}
       ${fieldHtml({ k: 'tgChannel.autoBatch', label: 'Каждую субботу в 12:00 самому присылать пачку на неделю', type: 'check' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.rich', label: 'Красивый вид: заголовки, таблица, списки', type: 'check', hint: 'Виден в свежем Telegram. В старом вместо поста будет просьба обновить приложение.' }, cfg)}
       ${fieldHtml({ k: 'tgChannel.whatsapp', label: 'WhatsApp для кнопки под постом', ph: '7 999 000-00-00' }, cfg)}
       ${fieldHtml({ k: 'tgChannel.telegram', label: 'Telegram для кнопки под постом', ph: '@haramain_irs' }, cfg)}
       ${fieldHtml({ k: 'tgChannel.name', label: 'Название на обложке', hint: 'Пока канал не подключён. Потом берётся имя самого канала.' }, cfg)}

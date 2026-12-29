@@ -255,7 +255,16 @@ input[type=range] { width: 100%; }
 .ch-post img { display: block; width: 100%; aspect-ratio: 4 / 5; }
 .ch-nocover { aspect-ratio: 3; display: grid; place-items: center; background: #eef2f1; color: #40514c; }
 .ch-body { padding: 14px; display: grid; gap: 10px; }
-.ch-text { white-space: pre-wrap; word-break: break-word; }
+.ch-text { overflow-wrap: anywhere; }
+.ch-text.rich { display: grid; gap: 10px; font-size: 16px; line-height: 1.4; }
+.ch-text.rich > * { margin: 0; }
+.ch-text.rich h2 { font-size: 21px; line-height: 1.25; }
+.ch-text.rich h3 { font-size: 17px; line-height: 1.3; margin-top: 4px; }
+.ch-text.rich ul { padding-left: 20px; display: grid; gap: 5px; }
+.ch-text.rich table { width: 100%; border-collapse: collapse; }
+.ch-text.rich td { padding: 7px 10px; vertical-align: top; border: 0; text-align: left; }
+.ch-text.rich td:first-child { width: 42%; }
+.ch-text.rich tr:nth-child(odd) { background: #f1f4f6; }
 .ch-text blockquote { margin: 0; padding: 6px 10px; border-left: 3px solid #3390ec; border-radius: 4px; background: #e8f2fc; }
 .ch-acts { gap: 6px; }
 .ch-note { padding: 8px 10px; border-radius: 8px; background: #eef2f1; }

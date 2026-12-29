@@ -21,15 +21,15 @@ const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' }
 const OWNER = 555000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
 const HOUR = 3600000, DAY = 24 * HOUR;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let calls = [], asked = [], answers = [], n = 100, failWith = null, rights = { status: 'administrator', can_post_messages: true };
+let calls = [], asked = [], answers = [], n = 100, failWith = null, rejectRich = false, rights = { status: 'administrator', can_post_messages: true };
 let kinda, ajyad, old, bare, madinah, photo;
 
-const HONEST = { title: 'Elaf Kinda: близко, но подъехать трудно', text: 'Elaf Kinda стоит на улице Ибрахим аль-Халиль. До Харама около 360 м, это 5 минут пешком.\n\nНа машине к отелю подъехать неудобно, чемоданы лучше брать на колёсах.', hotels: ['Elaf Kinda'], cover: 'Elaf Kinda', rows: [], questions: [] };
-const ROAD = { ...HONEST, title: 'Как идти от Elaf Kinda', text: 'От Elaf Kinda до Харама около 360 м. Дорога занимает 5 минут, перед намазом из-за толпы дольше.' };
-const WHO = { title: 'Впятером в одном номере', text: 'Номер на пятерых есть не в каждом отеле.\n\nElaf Kinda. До Харама 5 минут пешком.\n\nManazel Ajyad. Идти 7-10 минут, обратно в гору.', hotels: ['Elaf Kinda', 'Manazel Ajyad'], cover: 'Впятером в одном номере', rows: [{ label: 'Elaf Kinda', value: '5 мин' }], questions: [] };
-const SEASON = { title: 'Во сколько заселяют', text: 'В отелях Мекки заезд обычно с 16:00. Приехали раньше - вещи можно оставить на стойке.', hotels: [], cover: 'Во сколько заселяют', rows: [{ label: 'Заезд', value: 'с 16:00' }], questions: [] };
+const HONEST = { title: 'Elaf Kinda: близко, но подъехать трудно', text: 'Отель стоит на улице Ибрахим аль-Халиль.\n\nДо Харама: около 360 м, 5 минут пешком\nНа машине: подъехать неудобно\n\nЧто учесть\n- Чемоданы лучше брать на колёсах.', hotels: ['Elaf Kinda'], cover: 'Elaf Kinda', rows: [], questions: [] };
+const ROAD = { ...HONEST, title: 'Как идти от Elaf Kinda', text: 'От Elaf Kinda до Харама около 360 м.\n\nПешком: 5 минут\nПеред намазом: дольше из-за толпы' };
+const WHO = { title: 'Впятером в одном номере', text: 'В этих отелях живут впятером в одном номере.\n\nElaf Kinda\nДо Харама: 5 минут пешком\nНа машине: подъехать неудобно\n\nManazel Ajyad\nДо Харама: 7-10 минут пешком\nОбратно: в гору\n\nКакой выбрать\nХотите жить ближе: Elaf Kinda\nНужен вид на гору: Manazel Ajyad', hotels: ['Elaf Kinda', 'Manazel Ajyad'], cover: 'Впятером в одном номере', rows: [{ label: 'Elaf Kinda', value: '5 мин' }], questions: [] };
+const SEASON = { title: 'Во сколько заселяют', text: 'В отелях Мекки обычно с 16:00.\n\nЗаезд: с 16:00\nПриехали раньше: оставьте вещи на стойке', hotels: [], cover: 'Во сколько заселяют', rows: [{ label: 'Заезд', value: 'с 16:00' }], questions: [] };
 // для «Дороги» программа сама берёт отель, о котором ещё не писали: отвечаем про тот, чья карточка в задании
-const road = (o) => (/Название: Manazel Ajyad/.test(o.prompt) ? { ...ROAD, title: 'Как идти от Manazel Ajyad', text: 'От Manazel Ajyad до Харама 7-10 минут пешком, обратно в гору.' } : ROAD);
+const road = (o) => (/Название: Manazel Ajyad/.test(o.prompt) ? { ...ROAD, title: 'Как идти от Manazel Ajyad', text: 'От Manazel Ajyad до Харама 7-10 минут пешком.\n\nТуда: дорога идёт вниз\nОбратно: дорога идёт в гору' } : ROAD);
 const byRubric = (o) => (/«Отель честно»/.test(o.prompt) ? HONEST : /«Дорога до Харама»/.test(o.prompt) ? road(o) : /«Кому какой отель»/.test(o.prompt) ? WHO : SEASON);
 
 before(async () => {
@@ -54,19 +54,20 @@ before(async () => {
     if (method === 'getUpdates') { await sleep(50); return []; }
     if (method === 'download') return fs.readFileSync(photo || path.join(DIR, 'config.json'));
     calls.push({ method, params });
-    if (failWith && String(params.chat_id) === CHAN && method === 'sendPhoto') throw failWith;
+    if (failWith && String(params.chat_id) === CHAN && /^send(?:RichMessage|Photo)$/.test(method)) throw failWith;
     if (method === 'getMe') return { id: 1, username: 'haramain_channel_bot' };
     if (method === 'getFile') return { file_path: 'photos/a.jpg' };
     if (method === 'getChat') return params.chat_id === '@people' ? { id: -5, type: 'supergroup', title: 'Люди' } : { id: Number(CHAN), type: 'channel', title: 'Отели Харамейн' };
     if (method === 'getChatMember') return rights;
-    if (method === 'sendMessage' || method === 'sendPhoto') return { message_id: n++ };
+    if (rejectRich && method === 'sendRichMessage') throw Object.assign(new Error('Bad Request: rich message is not supported'), { code: 400 });
+    if (/^send(?:Message|RichMessage|Photo)$/.test(method)) return { message_id: n++ };
     return true;
   });
   setMockAi(async (o) => { asked.push(o); const a = answers.length > 1 ? answers.shift() : answers[0]; const d = typeof a === 'function' ? a(o) : a; return d.ok === false ? d : { ok: true, data: d }; });
   await bot.syncChannelBot();
 });
 after(async () => { bot.stopChannelBot(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
-beforeEach(() => { calls = []; asked = []; answers = [byRubric]; failWith = null; db.run('DELETE FROM tg_posts'); db.kvSet('channel_tg', { links: {}, await: null, photo: '', offer: null }); patchConfig({ tgChannel: { paused: false } }); });
+beforeEach(() => { calls = []; asked = []; answers = [byRubric]; failWith = null; rejectRich = false; db.run('DELETE FROM tg_posts'); db.kvSet('channel_tg', { links: {}, await: null, photo: '', offer: null }); patchConfig({ tgChannel: { paused: false, rich: true } }); });
 
 const press = (data, from = OWNER) => bot.handleChannelUpdate({ callback_query: { id: 'q', data, from: { id: from }, message: { message_id: 1, chat: { id: from } } } });
 const say = (o, from = OWNER) => bot.handleChannelUpdate({ message: { message_id: n++, chat: { id: from, type: 'private' }, from: { id: from, first_name: 'М' }, ...o } });
@@ -263,18 +264,50 @@ test('обложку понимают без поста: законченные 
   answers = [{ ...HONEST, cover: '5 минут до Харама, но подъехать трудно' }];
   assert.equal((await make()).cover_title, 'Подъехать трудно');
 });
-test('вид поста: подписи жирные, вывод цитатой, в панели чужая разметка не срабатывает', () => {
-  const id = db.insert('tg_posts', { rubric: 'honest', hotel_ids: JSON.stringify([kinda]), title: 'Близко <b>', text: 'Улица такая-то.\n\nДорога. 5 минут пешком.\n\nElaf Kinda. Рядом.\n\nПитание отдельно.\n\nПодойдёт тем, кто <script>.', status: 'pending', created_at: 1 });
-  const p = ch.getPost(id), { text, entities } = ch.postLook(p);
-  assert.deepEqual(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)]), [['bold', 'Близко <b>'], ['bold', 'Дорога.'], ['bold', 'Elaf Kinda.'], ['blockquote', 'Подойдёт тем, кто <script>.']]);
-  const html = ch.postHtml(p);
-  assert.match(html, /^<b>Близко &lt;b&gt;<\/b>/);
-  assert.match(html, /<blockquote>Подойдёт тем, кто &lt;script&gt;\.<\/blockquote>$/);
-  assert.equal(html.replace(/<\/?(?:b|blockquote)>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), text, 'слова не теряются');
+const post = (o) => ch.getPost(db.insert('tg_posts', { rubric: 'honest', hotel_ids: JSON.stringify([kinda]), title: 'Близко <b>', text: '', status: 'pending', created_at: 1, ...o }));
+const LOOK = 'Улица такая-то.\n\nДо Харама: 5 минут пешком\nЗавтрак: входит\n\nЧто хорошо\n- Вид на Харам.\n- Есть кухня.\n\nПодойдёт, если вы <script>.';
+test('вид поста: из простых строк получаются заголовки, таблица, список и вывод', () => {
+  const html = ch.postHtml(post({ text: LOOK })).replace(/(\d)\u00a0(?=\p{L})/gu, '$1 ');
+  assert.equal(html, '<h2>Близко &lt;b&gt;</h2><p>Улица такая-то.</p><table striped><tr><td>🚶 До Харама</td><td><b>5 минут пешком</b></td></tr><tr><td>🍽 Завтрак</td><td><b>входит</b></td></tr></table>'
+    + '<h3>✅ Что хорошо</h3><ul><li>Вид на Харам.</li><li>Есть кухня.</li></ul><blockquote><b>Подойдёт</b>, если вы &lt;script&gt;.</blockquote>');
+  assert.match(ch.postHtml(post({ text: '8-27 февраля: есть\n27 февраля - 9 марта: нет' })), /27\u00a0февраля - 9\u00a0марта/, 'число не отрывается от слова');
+  const who = ch.postHtml(post({ rubric: 'who', hotel_ids: JSON.stringify([kinda, ajyad]), title: WHO.title, text: WHO.text }));
+  assert.match(who, /<h3>🏨 Elaf Kinda<\/h3><table striped>.*<h3>🏨 Manazel Ajyad<\/h3><table striped>.*<h3>👉 Какой выбрать<\/h3><table striped><tr><td>Хотите жить ближе<\/td><td><b>Elaf Kinda<\/b>/);
 });
-test('подпись абзаца не повторяется вторым словом', async () => {
-  answers = [{ ...HONEST, text: 'Дорога. Дорога занимает 5 минут пешком.\n\nНомера. Номера на двоих.' }];
-  assert.equal((await make()).text, 'Дорога. Занимает 5 минут пешком.\n\nНомера. На двоих.');
+test('обычный текст владельца не превращается в заголовки и таблицы сам собой', () => {
+  const see = (text) => ch.postHtml(post({ title: 'З', text })).replace(/\u00a0/g, ' ');
+  assert.equal(see('Близко к Хараму\nУдобные лифты\nЗавтрак с 5 утра'), '<h2>З</h2><p>Близко к Хараму<br>Удобные лифты<br>Завтрак с 5 утра</p>');
+  assert.equal(see('Важно: приезжайте к 16:00.'), '<h2>З</h2><p><b>Важно:</b> приезжайте к 16:00.</p>', 'одна строка — не таблица');
+  assert.equal(see('Подойдёт семье.'), '<h2>З</h2><p>Подойдёт семье.</p>', 'единственный абзац — не цитата');
+});
+test('старый вид: подпись к фото с жирным и цитатой, слова не теряются', () => {
+  patchConfig({ tgChannel: { rich: false } });
+  const p = post({ text: LOOK }), { text, entities } = ch.postCaption(p);
+  assert.equal(text, `Близко <b>\n\n${LOOK.replace(/^- /gm, '• ')}`);
+  assert.deepEqual(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)]), [['bold', 'Близко <b>'], ['bold', 'До Харама:'], ['bold', 'Завтрак:'], ['bold', 'Что хорошо'], ['blockquote', 'Подойдёт, если вы <script>.']]);
+  assert.match(ch.postHtml(p), /^<b>Близко &lt;b&gt;<\/b><br>.*<blockquote>Подойдёт, если вы &lt;script&gt;\.<\/blockquote>$/);
+});
+test('число под подзаголовком сверяется с карточкой этого отеля', () => {
+  const who = (text) => check({ rubric: 'who', title: 'Два отеля', text }, [kinda, ajyad]).hard.join();
+  assert.equal(who(WHO.text), '');
+  assert.match(who(WHO.text.replace('До Харама: 5 минут', 'До Харама: 7-10 минут')), /чисел 7, 10 нет/, 'минуты соседнего отеля');
+});
+test('непонятный текст ИИ переписывает, владельца этим не отвлекаем', async () => {
+  const hard = { ...HONEST, text: 'До Харама 5 мин.\n\nЭтот отель стоит на улице Ибрахим аль-Халиль, и поэтому дорога от него до Харама пешком занимает совсем немного времени каждый день.' };
+  answers = [hard, HONEST];
+  const p = await make();
+  assert.match(asked[1].prompt, /предложения длиннее 15 слов[\s\S]*«мин\.»[\s\S]*нет строк «Подпись: значение»/);
+  assert.equal(p.text, HONEST.text);
+  assert.deepEqual(check(hard).soft, []);
+});
+test('подпись строки не повторяется вторым словом, маркеры списка одинаковые', async () => {
+  answers = [{ ...HONEST, text: 'Дорога: дорога 5 минут пешком\nНомера: Номера на двоих\n\nЧто учесть\n• Подъехать трудно.\n— 5 минут от стоянки.' }];
+  assert.equal((await make()).text, 'Дорога: 5 минут пешком\nНомера: на двоих\n\nЧто учесть\n- Подъехать трудно.\n- 5 минут от стоянки.');
+});
+test('просят поправить текст — ИИ видит нынешнюю обложку и не меняет её заодно', async () => {
+  const p = await make();
+  await ch.revisePost(p.id, 'короче');
+  assert.match(asked.at(-1).prompt, new RegExp(`ОБЛОЖКА СЕЙЧАС[\\s\\S]*${p.cover_title}`));
 });
 test('Рамадан: в фактах для канала нет «первых 20 ночей», по датам их 19', () => {
   assert.match(ch.seasonFacts(), /С 8 февраля по 27 февраля: отели продают по ночам/);
@@ -296,7 +329,7 @@ test('/week: четыре рубрики, четыре дня, в канал н�
   assert.equal(r.ids.length, 4);
   assert.equal(new Set(r.ids.map((id) => ch.getPost(id).rubric)).size, 4);
   assert.equal(new Set(r.ids.map((id) => ch.getPost(id).slot)).size, 4);
-  assert.equal(calls.filter((c) => c.method === 'sendPhoto').length, 4);
+  assert.equal(calls.filter((c) => c.method === 'sendRichMessage').length, 4);
   assert.equal(toChannel().length, 0);
   assert.deepEqual(r.ids.flatMap((id) => ch.checkNow(ch.getPost(id)).hard), []);
   assert.deepEqual(new Set(r.ids.filter((id) => ch.getPost(id).rubric === 'honest' || ch.getPost(id).rubric === 'road').flatMap((id) => ch.getPost(id).hotelIds)).size, 2, 'про один отель дважды за неделю не пишем');
@@ -327,8 +360,10 @@ test('одобренный пост выходит в своё время, од�
   await ch.channelTick(slot + 2000);
   assert.equal(toChannel().length, 1);
   const { params } = toChannel()[0];
-  assert.equal(params.caption, `${HONEST.title}\n\n${HONEST.text}`);
-  assert.deepEqual(params.caption_entities, [{ type: 'bold', offset: 0, length: HONEST.title.length }]);
+  assert.equal(toChannel()[0].method, 'sendRichMessage');
+  assert.equal(params.rich_message.html, `<img src="tg://photo?id=cover"/>${ch.postHtml(p)}`, 'в панели и в канале одно и то же');
+  assert.deepEqual(params.rich_message.media, [{ id: 'cover', media: { type: 'photo', media: 'attach://cover' } }]);
+  assert.ok(fs.existsSync(params.cover));
   const links = params.reply_markup.inline_keyboard.flat();
   assert.match(links[0].url, /^https:\/\/wa\.me\/79990000000\?text=/);
   assert.match(links[1].url, /^https:\/\/t\.me\/haramain_irs\?text=/);
@@ -372,6 +407,26 @@ test('карточка изменилась после одобрения — п
   assert.equal(ch.getPost(p.id).status, 'pending');
   await sleep(5);
   assert.match(texts(), /не вышел: публиковать нельзя/);
+});
+test('Telegram не принял новый вид — тот же пост выходит фото с подписью, один раз', needFf, async () => {
+  const p = await make(), sent = () => toChannel().map((c) => c.method);
+  rejectRich = true;
+  ch.approvePost(p.id);
+  assert.ok((await ch.publishPost(p.id)).ok);
+  assert.deepEqual(sent(), ['sendRichMessage', 'sendPhoto']);
+  assert.match(toChannel()[1].params.caption, /^Elaf Kinda: близко[\s\S]*До Харама: около 360 м, 5 минут пешком/);
+  // ответа нет — пост мог выйти, второй раз другим видом не отправляем
+  const q = await make();
+  calls = []; rejectRich = false; failWith = new Error('fetch failed');
+  ch.approvePost(q.id);
+  assert.match((await ch.publishPost(q.id)).error, /мог выйти/);
+  assert.deepEqual(sent(), ['sendRichMessage']);
+  // владелец выключил новый вид
+  calls = []; failWith = null;
+  patchConfig({ tgChannel: { rich: false } });
+  ch.approvePost(q.id);
+  assert.ok((await ch.publishPost(q.id)).ok);
+  assert.deepEqual(sent(), ['sendPhoto']);
 });
 test('Telegram отказал, попросил подождать, не ответил', needFf, async () => {
   const p = await make(), again = () => { ch.approvePost(p.id); return ch.publishPost(p.id); };
@@ -428,7 +483,9 @@ test('в сравнении владелец меняет состав отел�
   const p = await make({ rubric: 'who', hotelIds: [] });
   db.update('hotels', bare, { distance: '16-18 минут пешком' });
   await ch.revisePost(p.id, 'Текст: Впятером\nElaf Kinda, идти 5 минут.\nNawazi Towers, идти 16-18 минут.');
-  assert.deepEqual([...ch.getPost(p.id).hotelIds].sort(), [kinda, bare].sort());
+  assert.deepEqual(ch.getPost(p.id).hotelIds, [kinda, bare], 'порядок отелей - как в тексте');
+  await ch.revisePost(p.id, 'Текст: Впятером\nNawazi Towers, идти 16-18 минут.\nElaf Kinda, идти 5 минут.');
+  assert.deepEqual(ch.getPost(p.id).hotelIds, [bare, kinda]);
   assert.deepEqual(ch.checkNow(ch.getPost(p.id)).hard, []);
   answers = [WHO];
   await ch.revisePost(p.id, 'замени Nawazi Towers на Manazel Ajyad');

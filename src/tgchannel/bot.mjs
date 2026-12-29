@@ -32,15 +32,24 @@ async function send(text, { buttons = null, replyTo = null } = {}) {
   if (!owner()) return null;
   return call('sendMessage', { chat_id: owner(), text: String(text).slice(0, 4000), link_preview_options: { is_disabled: true }, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}), ...(buttons ? { reply_markup: kb(buttons) } : {}) });
 }
-/** Обложка + текст: заголовок и подписи жирные, вывод — цитатой, под постом — кнопки. */
-async function sendPost(chatId, p, buttons) {
-  const { text: caption, entities } = ch.postLook(p);
-  const params = { chat_id: chatId, caption, caption_entities: entities, ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
-  if (api) return api('sendPhoto', { ...params, photo: p.cover });
+/** Отправить с картинкой: name — под каким именем она уходит в Telegram. */
+async function upload(method, params, name, file) {
+  if (api) return api(method, { ...params, [name]: file });
   const form = new FormData();
   for (const [k, v] of Object.entries(params)) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
-  form.append('photo', new Blob([fs.readFileSync(p.cover)], { type: 'image/jpeg' }), 'post.jpg');
-  return call('sendPhoto', {}, { form, timeoutMs: 90000 });
+  form.append(name, new Blob([fs.readFileSync(file)], { type: 'image/jpeg' }), 'post.jpg');
+  return call(method, {}, { form, timeoutMs: 90000 });
+}
+/** Пост целиком: обложка, заголовок, таблица, списки, вывод и кнопки — одним богатым сообщением. Telegram его не принял — фото с подписью. */
+async function sendPost(chatId, p, buttons) {
+  const to = { chat_id: chatId, ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
+  if (ch.richOn()) {
+    const rich = { html: `<img src="tg://photo?id=cover"/>${ch.postRich(p)}`, media: [{ id: 'cover', media: { type: 'photo', media: 'attach://cover' } }], skip_entity_detection: true };
+    // 400 — сообщение точно не вышло, можно отправить иначе; остальные ошибки разбирает publishPost
+    try { return await upload('sendRichMessage', { ...to, rich_message: rich }, 'cover', p.cover); } catch (e) { if (e.code !== 400) throw e; log('Канал: новый вид поста не принят, отправляю обычным —', e.message); }
+  }
+  const { text: caption, entities } = ch.postCaption(p);
+  return upload('sendPhoto', { ...to, caption, caption_entities: entities }, 'photo', p.cover);
 }
 ch.setPublisher(async (p) => (await sendPost(cfg().chatId, p, [ch.readerButtons(p)])).message_id);
 

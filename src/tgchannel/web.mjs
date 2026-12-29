@@ -8,7 +8,7 @@ import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sen
 
 const forClient = (p) => {
   const c = ['pending', 'approved'].includes(p.status) ? ch.checkNow(p) : { hard: [], soft: [] };
-  return { id: p.id, rubric: ch.RUBRICS[p.rubric]?.label || p.rubric, title: p.title, html: ch.postHtml(p), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
+  return { id: p.id, rubric: ch.RUBRICS[p.rubric]?.label || p.rubric, title: p.title, html: ch.postHtml(p), rich: ch.richOn(), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
 let batching = false;
@@ -39,7 +39,7 @@ export function channelRoutes(route, httpError) {
     }
     if (c.time !== undefined) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time)) throw httpError(400, 'Время нужно в виде 20:00'); patch.time = c.time; }
     if (Array.isArray(c.days)) { patch.days = [...new Set(c.days.map(Number))].filter((d) => d >= 0 && d <= 6); if (!patch.days.length) throw httpError(400, 'Выберите хотя бы один день'); }
-    if (typeof c.autoBatch === 'boolean') patch.autoBatch = c.autoBatch;
+    for (const k of ['autoBatch', 'rich']) if (typeof c[k] === 'boolean') patch[k] = c[k];
     patchConfig({ tgChannel: patch });
     return { ok: true };
   });
