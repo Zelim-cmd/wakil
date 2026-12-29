@@ -129,6 +129,20 @@ export function defaults() {
     telegramUser: { apiId: '', apiHash: '', phone: '' },   // личный аккаунт Telegram владельца — читать группы поставщиков
     notify: { whatsappOwner: false },   // дублировать уведомления на личный WhatsApp (с номера бота)
     telegram: { token: '', ownerChatId: '', ownerName: '', botUsername: '', bindCode: crypto.randomBytes(5).toString('hex') },
+    // Telegram-канал с отелями (src/tgchannel/): свой бот, посты без цен и призывов, выходят только после одобрения владельца
+    tgChannel: {
+      token: '', botUsername: '', ownerChatId: '', ownerName: '', bindCode: crypto.randomBytes(5).toString('hex'),
+      people: [],                            // кого владелец пригласил в бота: { id, name, username }. Права такие же, как у владельца
+      chatId: '', title: '', username: '',   // сам канал: заполняется, когда владелец подключил его кнопкой
+      name: 'Отели Харамейн',                // имя на обложке, пока канал не подключён
+      paused: false,                         // «Стоп»: ничего не публикуем
+      days: [1, 3, 5, 0], time: '20:00',     // дни и время выхода (0 — воскресенье), по Москве
+      autoBatch: true, batchDay: 6, batchHour: 12,   // раз в неделю сам присылает пачку: суббота, 12:00 по Москве
+      whatsapp: '', telegram: '',            // кнопки под постом: номер WhatsApp и имя в Telegram
+      rich: true,                            // «богатые сообщения» Telegram: заголовки, таблица, списки; false — фото с подписью
+      voice: '', rules: '', facts: '',       // манера письма, правила владельца, проверенные факты для «Вопросов»
+      reelVoice: { provider: '', gemini: { voice: '' } },   // кто читает ролики; пусто — ещё не выбрали на слух, читает первый голос Gemini
+    },
     voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '', cloudModel: 'gemini-3.5-flash-lite', ownerVoices: true,
       languages: ['ru', 'ar', 'en', 'tr', 'kk', 'uz', 'ky', 'tt', 'az', 'tg', 'fr', 'de', 'id', 'ms', 'ur', 'fa', 'uk'] },
     panel: { port: 8790, webhookPort: 8791, allowLan: false, password: '', preventSleep: true, publicUrl: '', autoTunnel: true },

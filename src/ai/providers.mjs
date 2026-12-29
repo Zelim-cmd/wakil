@@ -51,7 +51,7 @@ export function setMockAi(fn) { mock = fn; }
 // ответ клиенту (reply) — и остальные, но только когда у отмеченных кончился лимит (так решил владелец, чтобы клиент не ждал).
 export const CLIENT_PURPOSES = new Set(['reply', 'analyze', 'review', 'study', 'generalize', 'analyst', 'teach', 'exam']);
 export const PURPOSE_LABEL = { reply: 'ответы клиентам', analyze: 'разбор переписки', review: 'разбор дня', study: 'изучение стиля', generalize: 'уроки из исправлений',
-  analyst: 'аналитик', teach: 'чат-учитель', exam: 'экзамен и примеры', voice: 'голосовые', supplier: 'поставщики', status: 'текст статуса', document: 'документы', studio: 'Студия', test: 'проверка связи' };
+  analyst: 'аналитик', teach: 'чат-учитель', exam: 'экзамен и примеры', voice: 'голосовые', supplier: 'поставщики', status: 'текст статуса', document: 'документы', studio: 'Студия', channel: 'посты для канала', test: 'проверка связи' };
 
 /** Список ИИ по порядку. Старые настройки (один ИИ) — список из одного. */
 export function aiList() {

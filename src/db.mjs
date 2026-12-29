@@ -165,6 +165,18 @@ CREATE TABLE IF NOT EXISTS hotel_media (          -- фото и видео от
   sha TEXT DEFAULT '', created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hotel_media_h ON hotel_media(hotel_id);
+CREATE TABLE IF NOT EXISTS tg_posts (             -- посты Telegram-канала: выходят только после «Одобрить» владельца
+  id INTEGER PRIMARY KEY, rubric TEXT NOT NULL,   -- honest | who | road | season | own (из материала владельца)
+  hotel_ids TEXT DEFAULT '[]', title TEXT NOT NULL, text TEXT NOT NULL,
+  cover_title TEXT DEFAULT '', rows TEXT DEFAULT '[]',    -- что написано на обложке
+  photo TEXT DEFAULT '', cover TEXT DEFAULT '', cover_photo TEXT DEFAULT '',   -- фото от владельца; готовая обложка; какое фото на ней
+  words TEXT DEFAULT '[]', questions TEXT DEFAULT '[]',   -- что просил владелец; чего ИИ не нашёл в фактах
+  status TEXT DEFAULT 'pending',                  -- pending | approved | publishing | published | skipped
+  slot INTEGER, reminded INTEGER DEFAULT 0, error TEXT DEFAULT '',             -- когда выйдет; почему не вышел
+  chat_id TEXT DEFAULT '', message_id INTEGER, link TEXT DEFAULT '',
+  created_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS tg_posts_s ON tg_posts(status, slot);
 CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
   id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
   status TEXT DEFAULT 'open',                     -- draft (ждёт «да» владельца) | open (собираем предложения) | summarized (сводка у владельца) | closed
@@ -192,6 +204,11 @@ CREATE TABLE IF NOT EXISTS studio_projects (      -- Студия: ролики 
   video TEXT DEFAULT '', preview TEXT DEFAULT '', cover TEXT DEFAULT '', caption TEXT DEFAULT '',
   scheduled_at INTEGER, published_at INTEGER, ig_media_id TEXT DEFAULT '', permalink TEXT DEFAULT '', insights TEXT DEFAULT '{}',
   error TEXT DEFAULT '', via TEXT DEFAULT 'panel', tg_msg INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS studio_lessons (       -- уроки для роликов канала: offer (предложен, ждёт кнопки) | on (запомнен)
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL, status TEXT DEFAULT 'offer', replaces INTEGER DEFAULT 0,
+  project_id INTEGER DEFAULT 0, author TEXT DEFAULT '', created_at INTEGER NOT NULL
 );
 `;
 
@@ -236,7 +253,17 @@ export function openDb(file) {
   ensureColumn('contacts', 'hold_until', 'INTEGER DEFAULT 0');
   // на сколько человек «номер» из прайса; фото из прайса: ok = 0 — ждёт проверки владельца, -1 — не подошло
   ensureColumn('hotels', 'room_size', "TEXT DEFAULT ''");
+  // факты для постов в канале: клиентскому боту не показываем
+  ensureColumn('hotels', 'channel_facts', "TEXT DEFAULT ''");
   ensureColumn('hotel_media', 'ok', 'INTEGER DEFAULT 1');
+  // пост из материала владельца (rubric = own): что прислали, что из этого прочитали, что показать
+  ensureColumn('tg_posts', 'material', "TEXT DEFAULT ''");
+  ensureColumn('tg_posts', 'author', "TEXT DEFAULT ''");      // кто готовил: номер человека в Telegram; пусто — владелец
+  // ролик для канала: target = 'channel' (в Instagram такой не уходит никогда), к какому посту, кто готовит, что просил владелец
+  ensureColumn('studio_projects', 'target', "TEXT DEFAULT 'instagram'");
+  ensureColumn('studio_projects', 'post_id', 'INTEGER DEFAULT 0');
+  ensureColumn('studio_projects', 'author', "TEXT DEFAULT ''");
+  ensureColumn('studio_projects', 'brief', "TEXT DEFAULT '{}'");
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

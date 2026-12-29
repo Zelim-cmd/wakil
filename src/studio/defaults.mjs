@@ -1,9 +1,10 @@
 // Настройки Студии по умолчанию (data/config.json → studio). Без импортов: их читает и config.mjs.
 
 export const VOICE_DEFAULTS = {
-  provider: 'elevenlabs',          // elevenlabs | openai | system
+  provider: 'elevenlabs',          // gemini | elevenlabs | openai | system
   tone: 'Тепло, спокойно и уважительно, как опытный гид по Мекке и Медине. Без спешки, с паузами после важного.',
   dictionary: 'Swissôtel = Свиссотель\nMakkah = Мекка\nMadinah = Медина\nHaram = Харам',
+  gemini: { voice: 'Charon', model: 'gemini-3.8-flash-tts' },   // ключ общий, из «Подключения → ИИ»
   elevenlabs: { apiKey: '', model: 'auto', voiceId: '', voiceName: '', stability: 0.5, similarity: 0.75, style: 0.25, speed: 1.0, speakerBoost: true, tags: true },
   openai: { apiKey: '', model: 'gpt-4o-mini-tts', voice: 'coral', speed: 1.0 },
   system: { voice: '', rate: 180 },

@@ -18,7 +18,7 @@ const samplesDir = () => path.join(paths.studio, 'samples');
 const safeName = (n) => String(n || 'file').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '').slice(0, 100) || 'file';
 
 /** Записать загружаемый файл прямо на диск (видео бывают по сотне мегабайт). */
-function saveUpload(req, file, limit) {
+export function saveUpload(req, file, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const out = fs.createWriteStream(file);
@@ -57,7 +57,7 @@ export function studioRoutes(route, httpError) {
       bot: studioBotStatus(), ffmpeg: ffmpegStatus(), voice: tts.ttsStatus(),
       publish: { token: !!c.channels.instagram?.token, publicUrl: c.panel.publicUrl || '' },
       music, logo: c.studio?.video?.logo?.file || '', platform: process.platform,
-      providers: tts.VOICE_PROVIDERS, openaiVoices: tts.OPENAI_VOICES,
+      providers: tts.VOICE_PROVIDERS, openaiVoices: tts.OPENAI_VOICES, geminiVoices: tts.GEMINI_VOICES.map((v) => [v.id, `${v.id}: ${v.about}`]),
     };
   });
 
@@ -153,7 +153,7 @@ export function studioRoutes(route, httpError) {
   // наборы голоса: сохранить текущие настройки под именем, применить, удалить
   route('POST', '/api/studio/presets', (q, p, b) => {
     const v = tts.voiceCfg();
-    const voice = { provider: v.provider, tone: v.tone, elevenlabs: { ...v.elevenlabs, apiKey: undefined }, openai: { ...v.openai, apiKey: undefined }, system: v.system };
+    const voice = { provider: v.provider, tone: v.tone, gemini: v.gemini, elevenlabs: { ...v.elevenlabs, apiKey: undefined }, openai: { ...v.openai, apiKey: undefined }, system: v.system };
     delete voice.elevenlabs.apiKey; delete voice.openai.apiKey;
     const name = String(b.name || '').trim().slice(0, 40) || `Голос ${(v.presets || []).length + 1}`;
     const presets = [...(v.presets || []).filter((x) => x.name !== name), { id: crypto.randomBytes(4).toString('hex'), name, voice }];

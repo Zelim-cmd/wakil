@@ -192,7 +192,8 @@ const GEMINI_SCHEMA = {
 };
 // языки, которые облако путает: смысл показываем только владельцу, клиенту по нему не отвечаем
 const UNSURE = new Set(['ce', 'che', 'inh', 'av', 'ava', 'dar', 'lez', 'kum']);
-const geminiKey = () => aiList().find((e) => e.type === 'gemini' && e.apiKey) || null;
+/** Ключ Gemini общий: им же озвучиваем ролики (studio/tts.mjs). */
+export const geminiKey = () => aiList().find((e) => e.type === 'gemini' && e.apiKey) || null;
 async function transcribeGemini(file, mime) {
   const e = geminiKey();
   if (!e) throw new Error('нет ключа Gemini (Подключения → ИИ)');

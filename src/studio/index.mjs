@@ -1,19 +1,23 @@
-// Студия: ролики для Instagram из видео, фото и текста владельца.
+// Студия: ролики из видео, фото и текста владельца — для Instagram и для Telegram-канала (target = 'channel').
 // Путь ролика: черновик (материалы и задание) → сценарий (ИИ) → озвучка → монтаж → «готов» (вам на одобрение)
 // → очередь по расписанию или «опубликовать сейчас» → опубликован (собираем статистику, ИИ учится на ней).
+// Ролик канала кончается на «готов»: дальше он живёт в посте (src/tgchannel/reels.mjs), в очередь Instagram не попадает.
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, paths, log } from '../config.mjs';
 import { get, all, insert, update, run, kvGet, kvSet } from '../db.mjs';
-import { probe, toJpeg, contactSheet, thumb, ffmpegStatus } from './ffmpeg.mjs';
+import { probe, toJpeg, contactSheet, thumb, ffmpegStatus, runFf } from './ffmpeg.mjs';
 import { synthesize, voiceCfg, pickModelPublic, modelHasTags } from './tts.mjs';
-import { renderReel, telegramCopy } from './render.mjs';
+import { buildTimeline, renderReel, telegramCopy } from './render.mjs';
 import { writePlan, pastResults, fullCaption } from './plan.mjs';
+import { writeReelPlan } from './channelplan.mjs';
+import { watchAssets, reviewReel, goodStart, sameProblem } from './watch.mjs';
+import { forgetOffers } from './lessons.mjs';
 import { publishReel, reelInsights } from './instagram.mjs';
 import { PUBLISH_DEFAULTS, SUB_DEFAULTS, VIDEO_DEFAULTS } from './defaults.mjs';
 
 export const STATUS_LABEL = { draft: 'Черновик', working: 'Делаю', ready: 'Готов — ждёт вас', queued: 'В очереди', publishing: 'Публикую', published: 'Опубликован', error: 'Ошибка' };
-const JSON_FIELDS = { notes: [], assets: [], plan: null, voice: {}, result: {}, insights: {} };
+const JSON_FIELDS = { notes: [], assets: [], plan: null, voice: {}, result: {}, insights: {}, brief: {} };
 export const MAX_ASSETS = 30;
 export const MAX_UPLOAD = 1024 * 1024 * 1024;
 
@@ -31,7 +35,12 @@ function row(p) {
   return out;
 }
 export const getProject = (id) => row(get('SELECT * FROM studio_projects WHERE id = ?', Number(id)));
-export function listProjects({ limit = 60 } = {}) { return all('SELECT * FROM studio_projects ORDER BY id DESC LIMIT ?', limit).map(row); }
+export function listProjects({ limit = 60, target = 'instagram' } = {}) { return all('SELECT * FROM studio_projects WHERE target = ? ORDER BY id DESC LIMIT ?', target, limit).map(row); }
+export const isChannelReel = (p) => p?.target === 'channel';
+const NOT_IG = 'Этот ролик сделан для Telegram-канала, в Instagram он не уходит';
+let channelSide = null;
+/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, art: { subtitles, video, titles, cover(p, plan, кадр, куда) } — вид ролика, context(p) → { facts, docs, channel, check, banned, lessons, approved } }. */
+export function setChannelSide(o) { channelSide = o; }
 function save(id, patch) {
   const p = { ...patch, updated_at: Date.now() };
   for (const k of Object.keys(JSON_FIELDS)) if (k in p) p[k] = JSON.stringify(p[k]);
@@ -45,14 +54,14 @@ export function onStudioEvent(fn) { listeners.add(fn); return () => listeners.de
 function emit(type, project, extra = {}) { for (const fn of listeners) { try { const r = fn({ type, project, ...extra }); r?.catch?.((e) => log('Студия: событие', type, e.message)); } catch (e) { log('Студия: событие', type, e.message); } } }
 
 // ---------- черновик ----------
-export function createProject({ prompt = '', via = 'panel' } = {}) {
-  const id = insert('studio_projects', { status: 'draft', prompt: String(prompt).slice(0, 4000), via, created_at: Date.now(), updated_at: Date.now() });
+export function createProject({ prompt = '', via = 'panel', target = 'instagram', author = '', brief = {} } = {}) {
+  const id = insert('studio_projects', { status: 'draft', prompt: String(prompt).slice(0, 4000), via, target, author, brief: JSON.stringify(brief), created_at: Date.now(), updated_at: Date.now() });
   fs.mkdirSync(path.join(dirOf(id), 'in'), { recursive: true });
   return getProject(id);
 }
 /** Черновик, в который складываются новые материалы (последний несобранный). */
 export function currentDraft(via) {
-  return row(get(`SELECT * FROM studio_projects WHERE status = 'draft' ${via ? 'AND via = ?' : ''} ORDER BY id DESC LIMIT 1`, ...(via ? [via] : [])));
+  return row(get(`SELECT * FROM studio_projects WHERE status = 'draft' AND target != 'channel' ${via ? 'AND via = ?' : ''} ORDER BY id DESC LIMIT 1`, ...(via ? [via] : [])));
 }
 export function addNote(id, text) {
   const p = getProject(id);
@@ -62,6 +71,8 @@ export function addNote(id, text) {
   if (!p.prompt) return save(id, { prompt: t.slice(0, 4000) });
   return save(id, { notes: [...p.notes, t.slice(0, 2000)].slice(-30) });
 }
+export function setBrief(id, patch) { return save(id, { brief: { ...getProject(id).brief, ...patch } }); }
+export function setPost(id, postId) { return save(id, { post_id: Number(postId) }); }
 export function setPrompt(id, prompt) { return save(id, { prompt: String(prompt || '').slice(0, 4000) }); }
 
 const MEDIA_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|3gp|jpe?g|png|webp|heic|heif|bmp|gif|tiff?)$/i;
@@ -131,6 +142,53 @@ async function aiImages(p) {
   return out;
 }
 
+/** Ролик канала: до сценария подробно посмотреть и послушать материал. Что уже видели, второй раз не смотрим. */
+async function lookAt(id, step) {
+  const p = getProject(id);
+  const notes = await watchAssets({ assets: p.assets, dir: path.join(dirOf(id), 'ai'), hear: channelSide?.hear, onStep: step,
+    onSeen: (n, seen) => save(id, { assets: getProject(id).assets.map((a) => (a.n === p.assets[n - 1].n ? { ...a, seen } : a)) }) });
+  return { p: getProject(id), notes };
+}
+/** Кадр для обложки из исходника, без надписей: какой выбрал ИИ, а не выбрал - из первой сцены. Из соседних кадров видео берём самый резкий: на ходу часть смазана. */
+async function coverFrame(plan, assets, dir) {
+  const s = plan.scenes[Math.min(plan.cover || 0, plan.scenes.length - 1)], a = assets[(plan.photo || s).asset - 1];
+  if (a.kind !== 'video') return a.file;
+  const want = plan.photo?.at ?? (plan.photo ? 0 : s.from ?? 0) + 1.5, from = Math.max(0, Math.min(want, a.duration - 0.3) - 1), out = path.join(dir, 'frame.jpg');
+  await runFf(['-y', '-ss', from.toFixed(2), '-t', '2', '-i', a.file, '-vf', 'fps=4,scale=480:-2', '-q:v', '4', path.join(dir, 'near%d.jpg')], { timeoutMs: 60000 });
+  const near = fs.readdirSync(dir).filter((f) => /^near\d+\.jpg$/.test(f)).map((f) => ({ k: Number(f.match(/\d+/)[0]) - 1, size: fs.statSync(path.join(dir, f)).size })).sort((x, y) => y.size - x.size);
+  await runFf(['-y', '-ss', (from + (near[0]?.k || 0) / 4).toFixed(2), '-i', a.file, '-frames:v', '1', '-q:v', '2', out], { timeoutMs: 60000 });
+  return out;
+}
+/**
+ * ИИ смотрит готовый ролик сам, до владельца, и один раз исправляет то, что может. Прежняя версия цела, пока новая не окажется лучше.
+ * → { cut, self: { fixed, left, fail, unsure } } — это увидит владелец: что исправлено и что осталось.
+ */
+async function selfCheck(id, first, { shoot, plan: common, step }) {
+  const p = getProject(id), side = channelSide.context(p), whats = (list) => [...new Set(list.map((x) => x.what))];
+  const look = (cut, old = []) => reviewReel({ file: cut.r.file, duration: cut.r.duration, timeline: cut.r.timeline, plan: cut.plan, assets: p.assets, brief: p.brief, facts: side.facts, docs: side.docs, lessons: side.lessons, old, dir: path.join(dirOf(id), 'ai') });
+  let found, next;
+  step('проверяю готовый ролик');
+  try { found = await look(first); } catch (e) { log('Студия: самопроверка —', e.message); return { cut: first, self: { fixed: [], left: [], fail: e.message } }; }
+  const todo = found.filter((x) => x.canFix);
+  if (!todo.length) return { cut: first, self: { fixed: [], left: whats(found) } };
+  try {
+    step('исправляю то, что нашёл');
+    const plan = await writeReelPlan({ ...common, ...side, brief: { ...p.brief, sound: first.plan.sound }, previous: first.plan, feedback: '', learn: false, review: todo });
+    if (side.check(plan).length > side.check(first.plan).length) throw new Error('в новом сценарии ошибок больше');
+    next = await shoot({ ...plan, notes: [...new Set([...first.plan.notes, ...plan.notes])], questions: first.plan.questions }, first);
+  } catch (e) { log('Студия: исправить ролик не вышло —', e.message); return { cut: first, self: { fixed: [], left: whats(found) } }; }
+  step('проверяю ещё раз');
+  let again;
+  try { again = await look(next, found); } catch (e) { log('Студия: вторая проверка —', e.message); return { cut: next, self: { fixed: whats(todo), left: whats(found.filter((x) => !x.canFix)), unsure: true } }; }
+  // ошибка, которую заметили только сейчас, но сцена та же, что и была: она есть в обеих версиях
+  const key = (plan, i) => JSON.stringify(i < 0 ? ['обложка', plan.hook, plan.photo] : [i ? '' : plan.hook, plan.scenes[i]]), same = new Set([-1, ...first.plan.scenes.keys()].map((i) => key(first.plan, i)));
+  const missed = again.filter((x) => !x.old && same.has(key(next.plan, x.scene - 1)));
+  log(`Студия: ролик #${id}, проверка: было ${found.length + missed.length}, стало ${again.length}`);
+  // стало не лучше — показываем прежнюю версию и честно говорим, что в ней не так
+  if (again.length >= found.length + missed.length) return { cut: first, self: { fixed: [], left: whats([...found, ...missed]) } };
+  return { cut: next, self: { fixed: whats(found.filter((x, i) => !again.some((y) => y.old === i + 1 || sameProblem(x, y)))), left: whats(again) } };
+}
+
 export async function voiceTagsOk(over = {}) {
   const c = voiceCfg(over);
   if (c.provider !== 'elevenlabs' || c.elevenlabs.tags === false) return false;
@@ -160,48 +218,78 @@ async function runBuild(id, { feedback, replan, voice }) {
   const t0 = Date.now();
   try {
     let p = getProject(id);
-    const voiceOver = voice || p.voice || {};
+    const reel = isChannelReel(p), filled = (v) => (v && Object.keys(v).length ? v : null), own = voice ? filled(voice) : filled(p.voice);   // voice = {} — вернуть обычный голос
+    let voiceOver = own || (reel && channelSide?.voice(p)) || {};
     let plan = p.plan;
+    const tagsOk = await voiceTagsOk(voiceOver), common = async (images) => ({ notes: p.notes, assets: p.assets, images, tagsOk });
     if (replan || !plan) {
-      step(feedback ? 'переписываю сценарий' : 'смотрю материалы и пишу сценарий');
+      const seen = reel ? await lookAt(id, step) : { p, notes: [] };
+      p = seen.p;
+      step(feedback ? 'переписываю сценарий' : reel ? 'пишу сценарий' : 'смотрю материалы и пишу сценарий');
       const images = await aiImages(p);
       const past = pastResults(listProjects({ limit: 40 }).filter((x) => x.status === 'published').map((x) => ({ ...x, hook: x.plan?.hook, duration: x.result?.duration })));
-      plan = await writePlan({ prompt: p.prompt, notes: p.notes, assets: p.assets, images, previous: feedback && plan ? plan : null, feedback, past, tagsOk: await voiceTagsOk(voiceOver) });
-      p = save(id, { plan, title: plan.title });
+      if (reel) {
+        const { lesson, ...fresh } = await writeReelPlan({ ...(await common(images)), ...channelSide?.context(p), brief: p.brief, previous: plan, feedback, learn: !!p.brief.pending?.learn });
+        plan = { ...fresh, notes: [...seen.notes, ...fresh.notes] };
+        // check — ролик по этому сценарию ИИ ещё не проверил; lesson — предложим запомнить, когда ролик будет готов
+        p = save(id, { brief: { ...p.brief, check: true, lesson: lesson ? { ...lesson, by: p.brief.pending?.by || '' } : p.brief.lesson || null } });
+      } else plan = await writePlan({ prompt: p.prompt, notes: p.notes, assets: p.assets, images, previous: feedback && plan ? plan : null, feedback, past, tagsOk });
+      p = save(id, { plan, title: plan.title, brief: { ...p.brief, pending: '' } });
     }
-    const work = path.join(dirOf(id), 'work');
+    const work = path.join(dirOf(id), 'work'), outDir = path.join(dirOf(id), 'out');
     fs.rmSync(work, { recursive: true, force: true });
-    fs.mkdirSync(work, { recursive: true });
-    step('озвучиваю');
-    const speech = plan.scenes.some((s) => s.say) ? await synthesize(plan.scenes.map((s) => s.say), path.join(work, 'voice'), voiceOver) : null;
-    step('монтирую');
-    const outDir = path.join(dirOf(id), 'out');
     fs.mkdirSync(outDir, { recursive: true });
-    const stamp = Date.now();
-    const outFile = path.join(outDir, `reel-${stamp}.mp4`);
-    const r = await renderReel({
-      scenes: plan.scenes, assets: p.assets, speech, hook: plan.hook, outro: (sc().video?.outroText || '').trim() || plan.outro || '',
-      subtitles: { ...SUB_DEFAULTS, ...(sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...(sc().video || {}) }),
-      cover: plan.cover, workDir: work, outFile, scale: renderScale, onStep: (s) => step('монтирую: ' + s),
-    });
+    /** Озвучить и смонтировать. was — прошлая версия: слова те же — голос второй раз не тратим. */
+    const shoot = async (plan, was = null) => {
+      const dir = path.join(work, was ? '2' : '1'), says = plan.scenes.map((s) => s.say), tone = (reel && plan.voiceStyle) || '';
+      fs.mkdirSync(dir, { recursive: true });
+      let speech = null;
+      if (was && was.tone === tone && JSON.stringify(was.says) === JSON.stringify(says)) speech = was.speech;
+      else if (says.some(Boolean)) { step('озвучиваю'); speech = await synthesize(says, path.join(dir, 'voice'), tone ? { ...voiceOver, tone: `${voiceCfg(voiceOver).tone} ${tone}` } : voiceOver); }
+      step('монтирую');
+      if (reel) {
+        // теперь точно известно, сколько звучит каждая сцена: не даём ей заехать на тёмное или смазанное место
+        const long = buildTimeline(plan.scenes, speech?.words || [], speech?.duration || 0).scenes;
+        plan = { ...plan, scenes: plan.scenes.map((s, i) => (p.assets[s.asset - 1]?.kind === 'video' && !s.clock ? { ...s, from: goodStart(s.from ?? 0, long[i].dur + 0.6, p.assets[s.asset - 1]) } : s)) };
+      }
+      const stamp = Date.now(), art = reel ? channelSide?.art : null, own = { ...(sc().video || {}), ...(reel ? { music: { enabled: false }, logo: {}, outroText: '', origVolumeNoVoice: 100 } : {}), ...(art?.video || {}) };
+      let intro = null;
+      // обложка не нарисовалась - ролик всё равно нужен: заголовок тогда встанет плашкой в начале
+      if (art) try { const file = path.join(dir, 'cover.jpg'); await art.cover(p, plan, await coverFrame(plan, p.assets, dir), file); intro = { file, seconds: 1.4 }; } catch (e) { log('Студия: обложка ролика —', e.message); }
+      const r = await renderReel({
+        scenes: plan.scenes, assets: p.assets, speech, hook: plan.hook, outro: reel ? '' : (sc().video?.outroText || '').trim() || plan.outro || '',
+        subtitles: { ...SUB_DEFAULTS, ...(art?.subtitles || sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...own }), intro, road: plan.road || null, titles: art?.titles,
+        cover: plan.cover, workDir: dir, outFile: path.join(outDir, `reel-${stamp}.mp4`), scale: renderScale, onStep: (s) => step('монтирую: ' + s),
+      });
+      return { plan, r, speech, says, tone, stamp };
+    };
+    let cut = await shoot(plan), self = p.result?.self || null;
+    if (reel && p.brief.check && channelSide) {
+      ({ cut, self } = await selfCheck(id, cut, { shoot, step, plan: await common(await aiImages(p)) }));
+      if (cut.plan !== plan) { plan = cut.plan; p = save(id, { plan, title: plan.title }); }
+    }
+    const { r, speech, stamp } = cut;
+    step('готовлю для Telegram');
     const preview = await telegramCopy(r.file, path.join(outDir, `reel-${stamp}-tg.mp4`));
     // старые версии ролика больше не нужны
     for (const f of fs.readdirSync(outDir)) if (!f.includes(String(stamp))) fs.rmSync(path.join(outDir, f), { force: true });
     fs.rmSync(work, { recursive: true, force: true });
+    // кадров короче, чем слов: картинка в конце сцены стоит. Владельцу об этом скажем
+    const frozen = r.timeline.scenes.filter((x) => { const a = p.assets[plan.scenes[x.i].asset - 1]; return a?.kind === 'video' && !plan.scenes[x.i].clock && x.dur > a.duration * 1.45 + 0.5; }).length;
     const keepCaption = !replan && p.caption && p.result?.captionEdited;
     p = save(id, {
       status: 'ready', step: '', error: '', video: r.file, preview, cover: r.cover,
       caption: keepCaption ? p.caption : fullCaption(plan.caption, plan.hashtags),
-      voice: voiceOver,
-      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
+      voice: reel ? own || {} : voiceOver, brief: { ...p.brief, check: false },
+      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, frozen, sound: plan.sound || '', ...(plan.road ? { road: plan.road.sec } : {}), ...(self ? { self } : {}), notes: plan.notes || [], questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
     });
     log(`Студия: ролик #${id} готов (${Math.round(r.duration)} с, собран за ${Math.round((Date.now() - t0) / 1000)} с)`);
     emit('ready', p);
-    if (pubCfg().mode === 'auto') queueProject(id);
+    if (!reel && pubCfg().mode === 'auto') queueProject(id);
     return p;
   } catch (e) {
     log('Студия: ролик', id, 'не собрался —', e.message);
-    const p = save(id, { status: 'error', step: '', error: String(e.message || e).slice(0, 600) });
+    const p0 = getProject(id), p = save(id, { status: 'error', step: '', error: String(e.message || e).slice(0, 600), result: { ...p0.result, fail: e.code || 'other' } });
     emit('error', p);
     throw e;
   }
@@ -232,6 +320,7 @@ let publishing = Promise.resolve();
 export function publishProject(id) {
   id = Number(id);
   const p = getProject(id);
+  if (isChannelReel(p)) return Promise.reject(new Error(NOT_IG));
   if (!p?.video || !fs.existsSync(p.video)) return Promise.reject(new Error('Ролик ещё не собран'));
   if (p.status === 'published') return Promise.reject(new Error('Этот ролик уже опубликован'));
   if (p.status === 'publishing') return Promise.reject(new Error('Ролик уже публикуется'));
@@ -267,7 +356,7 @@ export function nextSlot(now = Date.now()) {
   const tz = config().business.timezone || 'Asia/Riyadh';
   const times = String(c.times || '10:00').split(/[,;\s]+/).map((t) => /^(\d{1,2})[:.](\d{2})$/.exec(t.trim())).filter(Boolean).map((m) => [Number(m[1]) % 24, Number(m[2]) % 60]).sort((a, b) => a[0] * 60 + a[1] - (b[0] * 60 + b[1]));
   if (!times.length) times.push([10, 0]);
-  const taken = all("SELECT scheduled_at, published_at FROM studio_projects WHERE status IN ('queued','publishing','published') AND COALESCE(scheduled_at, published_at) > ?", now - 2 * 86400000);
+  const taken = all("SELECT scheduled_at, published_at FROM studio_projects WHERE target != 'channel' AND status IN ('queued','publishing','published') AND COALESCE(scheduled_at, published_at) > ?", now - 2 * 86400000);
   const dayKey = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date(ms));
   const perDay = {};
   for (const t of taken) { const k = dayKey(t.scheduled_at || t.published_at); perDay[k] = (perDay[k] || 0) + 1; }
@@ -286,6 +375,7 @@ export function nextSlot(now = Date.now()) {
 }
 export function queueProject(id, at = null) {
   const p = getProject(id);
+  if (isChannelReel(p)) throw new Error(NOT_IG);
   if (!p?.video) throw new Error('Ролик ещё не собран');
   if (p.status === 'published') throw new Error('Уже опубликован');
   const when = at || nextSlot();
@@ -297,6 +387,7 @@ export function unqueueProject(id) { return save(id, { status: 'ready', schedule
 
 export function deleteProject(id) {
   run('DELETE FROM studio_projects WHERE id = ?', Number(id));
+  forgetOffers(id);
   fs.rmSync(dirOf(id), { recursive: true, force: true });
 }
 
@@ -311,12 +402,12 @@ export async function studioTick() {
   if (ticking) return;
   ticking = true;
   try {
-    const due = get("SELECT id FROM studio_projects WHERE status = 'queued' AND scheduled_at <= ? ORDER BY scheduled_at LIMIT 1", Date.now());
+    const due = get("SELECT id FROM studio_projects WHERE status = 'queued' AND target != 'channel' AND scheduled_at <= ? ORDER BY scheduled_at LIMIT 1", Date.now());
     if (due) publishProject(due.id).catch(() => {}); // не ждём: публикация идёт до 15 минут
     // статистика опубликованных за 30 дней — раз в 6 часов
     if (Date.now() - (kvGet('studio_insights_at', 0) || 0) > 6 * 3600000) {
       kvSet('studio_insights_at', Date.now());
-      for (const p of all("SELECT id, ig_media_id FROM studio_projects WHERE status = 'published' AND ig_media_id != '' AND published_at > ?", Date.now() - 30 * 86400000)) {
+      for (const p of all("SELECT id, ig_media_id FROM studio_projects WHERE status = 'published' AND target != 'channel' AND ig_media_id != '' AND published_at > ?", Date.now() - 30 * 86400000)) {
         try { const ins = await reelInsights(p.ig_media_id); if (ins) save(p.id, { insights: ins }); } catch (e) { log('Студия: статистика', p.id, e.message); break; }
       }
     }
@@ -326,7 +417,7 @@ export async function studioTick() {
       for (const sub of ['in', 'ai', 'work']) fs.rmSync(path.join(dirOf(p.id), sub), { recursive: true, force: true });
     }
     // брошенные пустые черновики старше недели
-    for (const p of all("SELECT id, assets FROM studio_projects WHERE status = 'draft' AND updated_at < ?", Date.now() - 7 * 86400000)) {
+    for (const p of all("SELECT id, assets FROM studio_projects WHERE status = 'draft' AND target != 'channel' AND updated_at < ?", Date.now() - 7 * 86400000)) {
       if ((JSON.parse(p.assets || '[]') || []).length === 0) deleteProject(p.id);
     }
   } catch (e) { log('Студия: расписание', e.message); } finally { ticking = false; }
@@ -334,13 +425,13 @@ export async function studioTick() {
 
 /** После перезапуска: то, что делалось, — честно отметить. */
 export function recoverStudio() {
-  run("UPDATE studio_projects SET status = 'error', step = '', error = 'Вакиль перезапускался во время сборки — нажмите «Собрать заново»' WHERE status = 'working'");
+  run("UPDATE studio_projects SET status = 'error', step = '', error = 'Вакиль перезапускался во время сборки. Нажмите «Собрать заново»' WHERE status = 'working'");
   run("UPDATE studio_projects SET status = 'ready', step = '', error = 'Публикация прервалась перезапуском. Проверьте Instagram, прежде чем публиковать снова.' WHERE status = 'publishing'");
 }
 
 export function studioCounts() {
   const r = {};
-  for (const x of all('SELECT status, COUNT(*) n FROM studio_projects GROUP BY status')) r[x.status] = x.n;
+  for (const x of all("SELECT status, COUNT(*) n FROM studio_projects WHERE target != 'channel' GROUP BY status")) r[x.status] = x.n;
   return r;
 }
 export { ffmpegStatus };

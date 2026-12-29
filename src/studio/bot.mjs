@@ -242,7 +242,7 @@ function presetsList() {
 async function voiceMenu(projectId) {
   const pr = presetsList();
   const v = voiceCfg();
-  const cur = v.provider === 'elevenlabs' ? v.elevenlabs.voiceName || 'не выбран' : v.provider === 'openai' ? v.openai.voice : 'голос компьютера';
+  const cur = v.provider === 'gemini' ? `Gemini, ${v.gemini.voice}` : v.provider === 'elevenlabs' ? v.elevenlabs.voiceName || 'не выбран' : v.provider === 'openai' ? v.openai.voice : 'голос компьютера';
   if (!pr.length) return send(`🎙 Сейчас: ${cur}.\nНаборы голоса пока не сохранены. Настройте голос в панели (Студия → Голос) и нажмите «Сохранить как набор» — тогда здесь можно будет переключать голоса одной кнопкой.`);
   const rows = pr.slice(0, 10).map((p, i) => [{ text: `🎙 ${p.name}`.slice(0, 60), callback_data: projectId ? `vp:${projectId}:${i}` : `vs:${i}` }]);
   return send(projectId ? 'Каким голосом переозвучить ролик?' : `🎙 Сейчас: ${cur}. Выберите голос для следующих роликов:`, { buttons: rows });
@@ -292,7 +292,7 @@ async function sendReady(p) {
 }
 
 async function onEvent({ type, project: p, message }) {
-  if (!owner() || status.state !== 'connected' || !p) return;
+  if (!owner() || status.state !== 'connected' || !p || studio.isChannelReel(p)) return;   // ролики канала показывает бот канала
   const fromTg = p.via === 'telegram';
   const s = st();
   const progressId = s.progress[p.id];
