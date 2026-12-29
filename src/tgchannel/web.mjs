@@ -8,6 +8,7 @@ import { saveUpload } from '../studio/web.mjs';
 import { docProblem } from '../documents.mjs';
 import { MAX_UPLOAD, MAX_ASSETS } from '../studio/index.mjs';
 import { sendFile } from '../studio/instagram.mjs';
+import { listLessons, keepLesson, addLesson, dropLesson } from '../studio/lessons.mjs';
 import { voiceSamples, makeVoiceSamples, samplingNow, ttsStatus, voiceCfg } from '../studio/tts.mjs';
 import * as ch from './posts.mjs';
 import * as reels from './reels.mjs';
@@ -17,7 +18,7 @@ import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sen
 const forClient = (p) => {
   const c = ['pending', 'approved'].includes(p.status) ? ch.checkNow(p) : { hard: [], soft: [] };
   const own = p.rubric === ch.OWN, video = ch.leadVideo(p), reel = ch.reelOf(p), url = (i) => (i.file && fs.existsSync(i.file) ? `/api/tg-channel/media/${p.id}/${p.material.items.indexOf(i)}${i.version ? `?v=${i.version}` : ''}` : '');
-  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video) } : null, reel: reel && { id: reel.reel, busy: reels.reelBusy(reel.reel), sound: reels.otherSound(p), spare: reels.spareVoice(p) }, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '',
+  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video) } : null, reel: reel && { id: reel.reel, busy: reels.reelBusy(reel.reel), sound: reels.otherSound(p), spare: reels.spareVoice(p), lessons: p.status === 'pending' ? reels.reelLessons(p) : [] }, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '',
     rubric: ch.rubricLabel(p.rubric), title: p.title, html: ch.postHtml(p), rich: ch.richOn(), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
@@ -39,7 +40,7 @@ export function channelRoutes(route, httpError) {
       people: channelPeople().map((x) => ({ id: x.id, name: personName(x.id) })),
       settings: { ...settings, hasToken: !!token }, bot: channelBotStatus(), paused: ch.paused(), making: batching || ch.makingNow(), batch: kvGet('channel_batch', null),
       coming: ch.comingPosts().map(forClient), done: ch.donePosts(12).map(forClient),
-      reels: reels.reelsInWork().map((r) => ({ ...r, author: r.author ? personName(r.author) : '' })), voice: voices(),
+      reels: reels.reelsInWork().map((r) => ({ ...r, author: r.author ? personName(r.author) : '' })), voice: voices(), lessons: listLessons().map((l) => ({ id: l.id, text: l.text, from: l.author ? personName(l.author) : '' })),
       rubrics: Object.entries(ch.RUBRICS).map(([key, r]) => ({ key, ...r, problem: ch.rubricProblem(key) })),
       hotels: ch.channelHotels().map((h) => ({ id: h.id, name: h.name, distance: h.distance || '', facts: h.channel_facts || '', photos: hotelMedia(h.id).filter((m) => m.kind === 'image').length })),
     };
@@ -130,6 +131,9 @@ export function channelRoutes(route, httpError) {
     if (!o) throw httpError(404, 'Нет такого действия');
     return begin((onStart) => { const job = reels.buildReel(p.id, o); if (reels.reelBusy(p.id)) onStart(Number(p.id)); return job; });
   });
+  // уроки для роликов: из правки — только по кнопке, здесь можно и записать самому
+  route('POST', '/api/tg-channel/lesson', (q, p, b) => done(addLesson(b?.text)));
+  route('POST', '/api/tg-channel/lesson/:id/:act', (q, p) => { const act = { keep: keepLesson, drop: dropLesson }[p.act]; if (!act) throw httpError(404, 'Нет такого действия'); return done(act(p.id)); });
   route('POST', '/api/tg-channel/voice', async (q, p, b) => done(reels.setReelVoice({ provider: String(b?.provider || ''), voice: String(b?.voice || '') })));
   route('POST', '/api/tg-channel/voice-samples', () => {
     const s = ttsStatus({ provider: 'gemini' });

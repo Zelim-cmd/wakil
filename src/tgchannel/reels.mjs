@@ -7,8 +7,10 @@ import { patchConfig, log } from '../config.mjs';
 import { all, run, insert } from '../db.mjs';
 import { createProject, getProject, addAsset, buildProject, isBuilding, isChannelReel, setChannelSide, setBrief, setPost, deleteProject, MAX_ASSETS } from '../studio/index.mjs';
 import { parseBrief, planTexts } from '../studio/channelplan.mjs';
+import { listLessons, lessonOffers, offerLesson } from '../studio/lessons.mjs';
+import { stripTags } from '../studio/text.mjs';
 import { voiceCfg, ttsStatus, GEMINI_VOICES, geminiVoiceLabel } from '../studio/tts.mjs';
-import { readMaterial, materialText, dropFiles } from './material.mjs';
+import { readMaterial, materialText, hearVideo, dropFiles } from './material.mjs';
 import { OWN, READY, AI_FAIL, GONE, channelCfg, getPost, reelOf, factsOf, hotelsIn, checkSaid, bannedLine, compose, readyText, alone, noteEvent } from './posts.mjs';
 
 // ---------- голос канала ----------
@@ -31,13 +33,19 @@ export function setReelVoice({ provider = 'gemini', voice = '' } = {}) {
 
 // ---------- правила канала для Студии ----------
 const briefWords = (p) => p.brief.words || [];
-const hotelsFor = (p) => hotelsIn(briefWords(p), p.brief.docs || '');
+/** Файлы владельца и то, что говорят в его видео: отсюда берём факты и по этому же сверяем числа. */
+const docsOf = (p) => [p.brief.docs, ...p.assets.filter((a) => a.seen?.speech).map((a) => `Речь в видео «${a.name}» (расшифровала программа, возможны ошибки): «${a.seen.speech}»`)].filter(Boolean).join('\n\n');
+const hotelsFor = (p) => hotelsIn(briefWords(p), docsOf(p));
+/** Последние ролики, которые владелец одобрил: по ним ИИ видит, какая подача ему подходит. */
+const approvedReels = (not) => all("SELECT s.id FROM studio_projects s JOIN tg_posts t ON t.id = s.post_id WHERE s.target = 'channel' AND s.id != ? AND t.status IN ('approved', 'publishing', 'published') ORDER BY t.id DESC LIMIT 3", not)
+  .map(({ id }) => getProject(id)).filter((x) => x.plan?.scenes).map((x) => ({ hook: x.plan.hook, seconds: Math.round(x.result?.duration || 0), sound: x.plan.sound, scenes: x.plan.scenes.map((s) => ({ say: stripTags(s.say), text: s.text || '' })) }));
 setChannelSide({
   voice: () => reelVoice(),
+  hear: hearVideo,
   context: (p) => {
-    const hotels = hotelsFor(p), c = channelCfg();
-    return { facts: hotels.map((h) => factsOf(h).slice(0, 1500)).join('\n\n'), channel: { name: c.title || c.name || 'Отели Харамейн', voice: c.voice || '', rules: c.rules || '' }, banned: bannedLine,
-      check: (plan) => { const r = checkSaid(planTexts(plan), { hotels, words: briefWords(p), material: p.brief.docs || '' }); return [...r.hard, ...r.soft]; } };
+    const hotels = hotelsFor(p), c = channelCfg(), docs = docsOf(p);
+    return { docs, lessons: listLessons(), approved: approvedReels(p.id), facts: hotels.map((h) => factsOf(h).slice(0, 1500)).join('\n\n'), channel: { name: c.title || c.name || 'Отели Харамейн', voice: c.voice || '', rules: c.rules || '' }, banned: bannedLine,
+      check: (plan) => { const r = checkSaid(planTexts(plan), { hotels, words: briefWords(p), material: docs }); return [...r.hard, ...r.soft]; } };
   },
 });
 
@@ -101,29 +109,39 @@ export async function buildReel(id, { voice = null, sound = '' } = {}) {
 /** Что показать в посте: файл и всё, что в нём сказано и написано. */
 function reelItem(p) {
   const r = p.result || {}, notes = [...(p.brief.notes || []), ...(r.notes || []), ...(r.questions || [])];
+  const self = r.self, list = (x) => x.join('; ');
+  if (self?.fail) notes.push(`Сам проверить ролик не смог: ${low(self.fail)}. Посмотрите его внимательнее.`);
+  else if (self) {
+    if (self.fixed.length) notes.push(`Проверил ролик и сам исправил: ${list(self.fixed)}.${self.unsure ? ' Перепроверить не вышло, посмотрите внимательнее.' : ''}`);
+    if (self.left.length) notes.push(`${self.fixed.length ? 'Осталось' : 'Проверил ролик. Сам исправить не смог'}: ${list(self.left)}.`);
+    if (!self.fixed.length && !self.left.length) notes.push('Проверил ролик, ошибок не нашёл.');
+  }
   if (r.frozen) notes.push('Видео короче, чем слова: в конце сцены картинка стоит. Пришлите ещё видео или фото, и я переделаю.');
   if (r.sound !== 'place' && !voiceChosen()) notes.push('Голос пока временный. Послушать и выбрать свой: команда /voice.');
   return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), notes };
 }
+const FILES = 'файлы';                                          // под этим именем в посте лежит текст из файлов и видео
 const writing = new Set();                                      // ролик готов, пишем текст поста
 const labelled = (b) => [b.wish && `Пожелание к ролику и посту: ${b.wish}`, b.speech && `Текст диктора в ролике: ${b.speech}`, b.script && `Сценарий ролика: ${b.script}`].filter(Boolean);
 async function finish(id) {
-  const p = getProject(id), item = reelItem(p), b = p.brief;
+  const p = getProject(id), item = reelItem(p), b = p.brief, text = docsOf(p), docs = text ? [{ kind: 'text', name: FILES, read: text }] : [];
+  /** Урок из правки предлагаем, когда новый ролик уже готов: видно, о чём речь. */
+  const lesson = () => { if (!b.lesson) return null; setBrief(id, { lesson: null }); return offerLesson({ text: b.lesson.text, replaces: b.lesson.replaces, author: b.lesson.by, projectId: id }); };
   if (p.post_id) {
     const post = getPost(p.post_id), more = b.toPost || [];
     if (post?.status !== 'pending') return { ok: false, reel: id, error: 'новая версия готова, но пост за это время уже одобрили или убрали' };
-    const m = { ...post.material, items: [item, ...post.material.items.filter((i) => !i.reel)] };
+    const m = { ...post.material, items: [item, ...docs, ...post.material.items.filter((i) => !i.reel && !(i.kind === 'text' && i.name === FILES))] };
     if (!run("UPDATE tg_posts SET material = ?, words = ?, error = '' WHERE id = ? AND status = 'pending'", JSON.stringify(m), JSON.stringify([...post.words, ...more]), post.id).changes) return GONE;
     setBrief(id, { toPost: [] });
-    return { ok: true, id: post.id, reel: id };
+    return { ok: true, id: post.id, reel: id, lesson: lesson() };
   }
   writing.add(id);
   return alone(async () => {
     const again = getProject(id);
     if (again?.post_id) return { ok: true, id: again.post_id, reel: id };          // нажали дважды: пост уже есть
     try {
-      const words = labelled(b), docs = b.docs ? [{ kind: 'text', name: 'файлы', read: b.docs }] : [], text = item.said.join('\n');
-      const r = b.postText ? readyText(b.postText) : await compose({ rubric: OWN, hotels: hotelsFor(p), words, material: b.docs || '', reel: text });
+      const words = labelled(b);
+      const r = b.postText ? readyText(b.postText) : await compose({ rubric: OWN, hotels: hotelsFor(p), words, material: text, reel: item.said.join('\n') });
       if (!r.ok) return { ok: false, reel: id, error: `ролик готов, а текст поста не написался: ${r.error}` };
       const post = insert('tg_posts', { rubric: OWN, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover_title, words: JSON.stringify(words), questions: JSON.stringify(r.questions),
         material: JSON.stringify({ items: [item, ...docs], notes: [] }), author: p.author, status: 'pending', slot: null, created_at: Date.now() });
@@ -136,7 +154,7 @@ async function finish(id) {
 // ---------- правки ----------
 const NO_VOICE = /(?:без|убери(?:те)?|не нужен|не надо)\s+(?:\p{L}+\s+)?(?:голос|диктор|озвучк)/iu, ABOUT_SOUND = /голос|диктор|озвуч|звук/iu;
 /** Поправить ролик поста: словами, новым текстом или сценарием, новыми кадрами, сменой звука. */
-export async function reviseReel(postId, { words = '', items = [], sound = '', onStart = null } = {}) {
+export async function reviseReel(postId, { words = '', items = [], sound = '', author = '', onStart = null } = {}) {
   const post = getPost(postId), reel = reelOf(post);
   if (!post || post.status !== 'pending' || !reel) return { ...GONE, items };
   const p = getProject(reel.reel);
@@ -148,10 +166,12 @@ export async function reviseReel(postId, { words = '', items = [], sound = '', o
   const way = sound || (NO_VOICE.test(b.wish) ? 'place' : b.speech || ABOUT_SOUND.test(b.wish) ? '' : p.brief.sound || '');
   const feedback = [b.wish, b.speech && 'Владелец прислал новый текст для диктора: он дан по фразам.', b.script && 'Владелец прислал новый сценарий: собери ролик по нему.', added && `Владелец добавил материалы ${was + 1}${added > 1 ? `-${was + added}` : ''}: используй их.`,
     sound && (sound === 'place' ? 'Сделай с живым звуком места, без диктора.' : 'Сделай с диктором.')].filter(Boolean).join('\n') || 'Собери ещё раз, по-другому.';
-  setBrief(p.id, { ...(b.speech ? { speech: b.speech } : {}), ...(b.script ? { script: b.script } : {}), docs: [p.brief.docs, docs].filter(Boolean).join('\n\n'), notes, sound: way, words: [...briefWords(p), said, ...(said.includes(b.speech) ? [] : [b.speech]), ...(said.includes(b.script) ? [] : [b.script])].filter(Boolean), toPost: [...(p.brief.toPost || []), ...[said, !said.includes(b.speech) && b.speech, !said.includes(b.script) && b.script].filter(Boolean).map((x) => `Про ролик: ${x}`)], pending: { feedback } });
+  setBrief(p.id, { ...(b.speech ? { speech: b.speech } : {}), ...(b.script ? { script: b.script } : {}), docs: [p.brief.docs, docs].filter(Boolean).join('\n\n'), notes, sound: way, words: [...briefWords(p), said, ...(said.includes(b.speech) ? [] : [b.speech]), ...(said.includes(b.script) ? [] : [b.script])].filter(Boolean), toPost: [...(p.brief.toPost || []), ...[said, !said.includes(b.speech) && b.speech, !said.includes(b.script) && b.script].filter(Boolean).map((x) => `Про ролик: ${x}`)], pending: { feedback, learn: !!b.wish, by: author } });
   await onStart?.(p.id);
   return buildReel(p.id);
 }
+/** Уроки из правок этого ролика, про которые человек ещё не решил. */
+export const reelLessons = (post) => { const reel = reelOf(post); return reel ? lessonOffers(reel.reel) : []; };
 /** На какой звук можно сменить: 'place' — живой звук места (если он в съёмке есть), 'voice' — диктор, '' — не на что. */
 export function otherSound(post) {
   const reel = reelOf(post);

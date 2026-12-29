@@ -18,6 +18,7 @@ import * as reels from './reels.mjs';
 import { onStudioEvent } from '../studio/index.mjs';
 import { parseBrief } from '../studio/channelplan.mjs';
 import { voiceSamples, makeVoiceSamples, geminiVoiceLabel } from '../studio/tts.mjs';
+import { listLessons, keepLesson, dropLesson } from '../studio/lessons.mjs';
 
 let api = null;
 let running = false, abort = null, offset = 0, me = null, startedToken = '';
@@ -119,16 +120,18 @@ const HELP = `📣 Я веду ваш канал об отелях.
 
 🎬 Ролик. Пришлите видео и фото, напишите «Смонтируй ролик» и о чём он. Я сам соберу его, озвучу и поставлю в пост.
 Есть свой текст для диктора - начните его со слова «Озвучка:», прочитаю слово в слово. Есть сценарий - начните со слова «Сценарий:».
+Готовый ролик я сначала проверяю сам. Поправите его словами - спрошу, запомнить ли это на будущее.
 Видео больше 20 МБ загрузите в панели, на странице «Канал»: Telegram мне их не отдаёт.
 
 /week - собрать пачку сейчас
 /post - один пост на выбор
 /queue - что и когда выйдет
 /voice - голос для роликов
+/lessons - чему вы меня научили
 /people - кто работает с ботом
 /stop - остановить канал
 /go - включить снова`;
-const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['voice', 'Голос для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['voice', 'Голос для роликов'], ['lessons', 'Уроки для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
 
 // ---------- черновик владельцу ----------
 const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], reel = ch.reelOf(p), sound = reel && reels.otherSound(p); return [
@@ -365,13 +368,21 @@ onStudioEvent(({ type, project: p }) => {
 });
 const reelButtons = (id, code = '') => { const w = reels.reelWays(id, code); return [w.retry && [{ text: '🔁 Собрать ещё раз', callback_data: `R:${id}` }], w.system && [{ text: '🤖 Голосом компьютера', callback_data: `Rs:${id}` }], w.place && [{ text: '🔊 С живым звуком, без диктора', callback_data: `Rp:${id}` }], w.drop && [{ text: '🗑 Убрать', callback_data: `Rx:${id}` }]].filter(Boolean); };
 async function reelDone(r) {
-  if (r.ok) return showPost(r.id);
+  if (r.ok) { await showPost(r.id); return r.lesson ? askLesson(r.lesson) : undefined; }
   if (r.busy) return send('⏳ Этот ролик сейчас собирается. Дождитесь его, потом поправим.');
   return send(`⚠️ ${r.post ? 'Новая версия ролика не собралась' : 'Не получилось'}: ${r.error}.${r.post ? ' Прежняя осталась.' : r.reel ? ' Материал цел.' : ''}`, r.reel ? { buttons: reelButtons(r.reel, r.code) } : {});
 }
+/** Урок из правки. Запоминаем только по кнопке: сам ИИ ничего не решает. */
+const askLesson = (l) => send(`🧠 Запомнить это для следующих роликов?\n\n«${l.text}»${l.instead ? `\n\nТогда забуду прежний урок: «${l.instead}»` : ''}`, { buttons: [[{ text: '✅ Запомнить', callback_data: `L:${l.id}` }], [{ text: 'Только для этого ролика', callback_data: `Ln:${l.id}` }]] });
+function sendLessons() {
+  const list = listLessons();
+  if (!list.length) return send('🧠 Уроков пока нет. Поправьте готовый ролик словами, и я спрошу, запомнить ли это на будущее.');
+  const no = list.map((l, i) => ({ text: `🗑 ${i + 1}`, callback_data: `Ld:${l.id}` }));
+  return send(`🧠 Так я делаю все ролики:\n\n${list.map((l, i) => `${i + 1}. ${l.text}`).join('\n')}\n\nЧтобы убрать урок, нажмите его номер.`, { buttons: Array.from({ length: Math.ceil(no.length / 5) }, (_, i) => no.slice(i * 5, i * 5 + 5)) });
+}
 const rebuild = async (id, o = {}) => reelDone(await withProgress(async (onStart) => { await onStart(id); return reels.buildReel(id, o); }));
 async function fixReel(id, o) {
-  const r = await withProgress((onStart) => reels.reviseReel(id, { ...o, onStart }));
+  const r = await withProgress((onStart) => reels.reviseReel(id, { ...o, author: chat() === owner() ? '' : chat(), onStart }));
   if (!r.ok && !r.reel && r.items?.length) dropFiles(r.items);
   return reelDone(r);
 }
@@ -531,6 +542,7 @@ async function onMessage(m, text) {
 async function command(cmd) {
   if (cmd === 'people') return sendPeople();
   if (cmd === 'voice') return sendVoices();
+  if (cmd === 'lessons') return sendLessons();
   if (cmd === 'start' || cmd === 'help') { await send(HELP); if (!cfg().chatId) await send(CONNECT); return; }
   if (cmd === 'week') { sendBatch().then((r) => { if (!r.ok) return send(r.error); }).catch((e) => log('Канал, пачка:', e.message)); return; }
   if (cmd === 'post') return send('Какой пост сделать?', { buttons: Object.entries(ch.RUBRICS).map(([k, r]) => [{ text: r.label, callback_data: `r:${k}` }]) });
@@ -592,6 +604,20 @@ async function onCallback(q) {
     if (/^R[spv]?$/.test(kind)) { await done('Собираю'); await off(); return rebuild(id, kind === 'Rs' ? { voice: { provider: 'system' } } : kind === 'Rv' ? { voice: {} } : kind === 'Rp' ? { sound: 'place' } : {}); }
     if (kind === 'Rx') { const r = reels.dropReel(id); await done(r.ok ? 'Убрал' : r.error); return r.ok ? off() : undefined; }
     if (kind === 'S') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); await done('Меняю звук'); return fixReel(id, { sound: v === 'place' ? 'place' : 'voice' }); }
+    if (kind === 'L') {
+      const r = keepLesson(id);
+      if (!r.ok) { await done('Не получилось'); return send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}. Все уроки: /lessons`); }
+      await done('Запомнил'); await off();
+      await tellOthers(`🧠 ${myName()}: новый урок для роликов\n«${r.text}»`);
+      return send(`🧠 Запомнил: «${r.text}»\n\nВсе уроки: /lessons`);
+    }
+    if (kind === 'Ln') { dropLesson(id); await done('Хорошо, только здесь'); return off(); }
+    if (kind === 'Ld') {
+      const r = dropLesson(id);
+      await done(r.ok ? 'Убрал' : r.error); await off();
+      if (r.ok) await tellOthers(`🧠 ${myName()}: урок для роликов убран\n«${r.text}»`);
+      return sendLessons();
+    }
     if (kind === 'V') {
       await done();
       if (!a) return sendVoices();

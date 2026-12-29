@@ -17,6 +17,9 @@ const { runFf, probe, ffmpegStatus } = await import('../src/studio/ffmpeg.mjs');
 const studio = await import('../src/studio/index.mjs');
 const cp = await import('../src/studio/channelplan.mjs');
 const tts = await import('../src/studio/tts.mjs');
+const { setMockVoice } = await import('../src/voice.mjs');
+const watch = await import('../src/studio/watch.mjs');
+const lessons = await import('../src/studio/lessons.mjs');
 const ch = await import('../src/tgchannel/posts.mjs');
 const reels = await import('../src/tgchannel/reels.mjs');
 const bot = await import('../src/tgchannel/bot.mjs');
@@ -27,13 +30,16 @@ const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' }
 const OWNER = 555000, OTHER = 777000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let calls = [], asked = [], plan, voiceFail = null, spoken = [], n = 100;
+let looked = [], checked = [], seen, found, heard = '';   // просмотр материала, проверка готового ролика, речь в видео
 const files = {};
 
 const scene = (o) => ({ asset: 1, from: null, to: null, seconds: null, say: '', text: null, motion: 'zoom_in', keep_sound: false, ...o });
 const PLAN = (o = {}) => ({ title: 'Дорога до Харама', idea: 'Показать путь', sound: 'voice', voice_style: '', hook: 'Дорога от отеля до Харама', cover: 0, questions: [],
   scenes: [scene({ from: 0, say: 'Выходим из отеля и идём прямо.' }), scene({ asset: 2, say: 'Дорога ровная.', text: 'Без подъёма' })], ...o });
 const POST = { title: 'Дорога от Elaf Kinda до Харама', text: 'В ролике дорога от отеля до Харама.\n\nПешком: 5 минут', hotels: ['Elaf Kinda'], cover: 'Дорога до Харама', rows: [], questions: [] };
-const isPlan = (o) => !!o.schema?.properties.scenes;
+const isPlan = (o) => !!o.schema?.properties.scenes, isLook = (o) => !!o.schema?.properties.materials, isCheck = (o) => !!o.schema?.properties.problems;
+const SEEN = { materials: [{ n: 1, what: 'Дорога', moments: [{ from: 0, to: 4, seen: 'улица и люди', quality: 'good', why: '', face: false }] }, { n: 2, what: 'Вход', moments: [{ from: 0, to: 0, seen: 'вход в отель', quality: 'good', why: '', face: false }] }] };
+const problem = (o) => ({ scene: 1, kind: 'frame', what: 'кадр с дорогой смазан', fix: 'возьми другой кусок', can_fix: true, old: 0, ...o });
 
 before(async () => {
   loadConfig();
@@ -59,7 +65,12 @@ before(async () => {
     if (/^send/.test(method)) return { message_id: n++ };
     return true;
   });
-  setMockAi(async (o) => { asked.push(o); const d = isPlan(o) ? (typeof plan === 'function' ? plan(o) : plan) : POST; return d.ok === false ? d : { ok: true, data: d }; });
+  setMockVoice(async () => ({ ok: true, text: heard }));
+  setMockAi(async (o) => {
+    if (isLook(o)) { looked.push(o); return seen.ok === false ? seen : { ok: true, data: seen }; }
+    if (isCheck(o)) { checked.push(o); const d = typeof found === 'function' ? found(o, checked.length) : found; return d.ok === false ? d : { ok: true, data: Array.isArray(d) ? { problems: d } : d }; }
+    asked.push(o); const d = isPlan(o) ? (typeof plan === 'function' ? plan(o) : plan) : POST; return d.ok === false ? d : { ok: true, data: d };
+  });
   tts.setMockTts(async (t, outBase) => {
     if (voiceFail) throw voiceFail;
     const prepared = t.ttsByTags('drop'), file = outBase + '.src.wav';
@@ -72,8 +83,8 @@ before(async () => {
 });
 after(async () => { bot.stopChannelBot(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
 beforeEach(() => {
-  calls = []; asked = []; plan = PLAN(); voiceFail = null; spoken = [];
-  db.run('DELETE FROM tg_posts'); db.run('DELETE FROM studio_projects'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%' OR key = 'channel_invites'");
+  calls = []; asked = []; plan = PLAN(); voiceFail = null; spoken = []; looked = []; checked = []; seen = SEEN; found = []; heard = '';
+  db.run('DELETE FROM tg_posts'); db.run('DELETE FROM studio_projects'); db.run('DELETE FROM studio_lessons'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%' OR key = 'channel_invites'");
   patchConfig({ tgChannel: { people: [], paused: false, reelVoice: { provider: '' } } });
 });
 
@@ -190,6 +201,165 @@ test('видео с редкими опорными кадрами ИИ тоже
   await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=360x640:r=30:d=7', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '999', '-pix_fmt', 'yuv420p', f]);
   await contactSheet(f, 7, out);
   assert.equal((await probe(out)).width, 960);
+});
+
+// ---------- подробный просмотр материала ----------
+test('листов кадров хватает на подробный просмотр, но не больше предела', () => {
+  const v = (duration) => ({ kind: 'video', duration }), photo = { kind: 'image' };
+  assert.deepEqual(watch.sheetPlan([v(4), v(60), v(600), photo]), [1, 4, 4, 1]);
+  const many = watch.sheetPlan(Array.from({ length: 20 }, () => v(120)));
+  assert.ok(many.reduce((a, b) => a + b, 0) <= 24 && many.every((x) => x >= 1), many.join());
+});
+test('почти чёрные кадры меряет программа', needFf, async () => {
+  const { contactSheet } = await import('../src/studio/ffmpeg.mjs');
+  const f = path.join(DIR, 'dark.mp4'), out = path.join(DIR, 'dark.jpg');
+  await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=360x640:r=30:d=4', '-vf', "eq=brightness=-0.45:contrast=0.4:enable='lt(t,2)'", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f]);
+  assert.deepEqual((await contactSheet(f, 4, out, { times: [0.5, 1.5, 2.5, 3.5], light: true })).dark, [true, true, false, false]);
+  assert.ok(!fs.existsSync(`${out}.gray`));
+});
+test('сцена не заезжает на плохое место: начало сдвигается, но внутри хорошего куска', () => {
+  const m = (from, to, quality) => ({ from, to, seen: 'улица', quality, why: quality === 'bad' ? 'смазано' : '', face: false });
+  const a = { kind: 'video', duration: 14, seen: { moments: [m(0, 4, 'bad'), m(4, 9, 'good'), m(9, 14, 'bad')] } };
+  assert.equal(watch.goodStart(4.5, 3, a), 4.5); assert.equal(watch.goodStart(7, 3, a), 5, 'до смазанного остаётся секунда запаса'); assert.equal(watch.goodStart(7, 4, a), 4); assert.equal(watch.goodStart(6, 9, a), 4, 'дальше хорошего куска не уходим');
+  assert.equal(watch.goodStart(1, 3, a), 1, 'плохое место выбрали нарочно — не спорим'); assert.equal(watch.goodStart(7, 4, { ...a, seen: null }), 7);
+  assert.equal(watch.badPiece({ from: 6, to: 8 }, a, 4), ''); assert.match(watch.badPiece({ from: 6, to: 8 }, a, 7), /смазано; хороших секунд здесь 5, а слова звучат 7/); assert.equal(watch.badPiece({ from: 0, to: 3 }, a), 'смазано');
+});
+test('ИИ отметил у сцены «плохо видно», но в ошибки не выписал — не теряем', needFf, async () => {
+  const file = path.join(DIR, 'walk.mp4'), look = [{ scene: 1, seen: 'Смазанная улица', clear: false, fits: false }];
+  // «тёмный» про светлый кадр отбрасываем: программа меряет яркость сама
+  found = { look, problems: [problem({ scene: 1, kind: 'covered', what: 'надпись закрыта' }), problem({ scene: 1, kind: 'frame', what: 'кадр слишком тёмный' })] };
+  const review = () => watch.reviewReel({ file: files.walk, duration: 4, timeline: { scenes: [{ i: 0, start: 0, dur: 4 }] }, plan: { hook: 'Улица', sound: 'voice', scenes: [{ asset: 1, from: 0, say: 'Идём.', text: '' }] }, assets: [{ kind: 'video', duration: 4, width: 360, height: 640, file, name: 'walk.mp4' }], dir: path.join(DIR, 'chk') });
+  const r = await review();
+  assert.deepEqual(r.map((x) => x.what), ['надпись закрыта']);
+  found = { look, problems: [] };
+  assert.deepEqual((await review()).map((x) => [x.scene, x.kind, x.what, x.canFix]), [[1, 'frame', 'плохо видно кадр: смазанная улица', true]]);
+});
+test('одна и та же ошибка другими словами — не «исправлено»', () => {
+  const p = (what, kind = 'frame') => ({ what, kind });
+  assert.ok(watch.sameProblem(p('Кадр почти чёрный, вход неразличим'), p('Кадр почти чёрный, вход плохо различим')));
+  assert.ok(!watch.sameProblem(p('Кадр почти чёрный'), p('В конце фасад сильно размыт'))); assert.ok(!watch.sameProblem(p('Кадр почти чёрный'), p('Кадр почти чёрный', 'match')));
+});
+test('ИИ смотрит материал до сценария: моменты и речь доходят до сценариста, второй раз не смотрим', needFf, async () => {
+  heard = 'Мы вышли из отеля, идём девять минут, телефон +966 55 123 45 67';
+  seen = { materials: [{ n: 1, what: 'Дорога к Хараму', moments: [{ from: 2, to: 99, seen: 'ворота Харама', quality: 'good', why: '', face: true }, { from: 0, to: 2, seen: 'асфальт', quality: 'bad', why: 'камера трясётся', face: false }] }, SEEN.materials[1]] };
+  plan = PLAN({ scenes: [scene({ from: 2, say: 'Идти девять минут.' }), scene({ asset: 2, say: 'Это вход.' })] });
+  const p = await reel(), pr = project(p), prompt = asked.find(isPlan).prompt;
+  assert.equal(looked.length, 1); assert.equal(looked[0].images.length, 2);
+  assert.match(prompt, /0-2 с: асфальт - ПЛОХО: камера трясётся\n\s+2-4 с: ворота Харама; крупно чужое лицо/);
+  assert.match(prompt, /Речь в видео[^\n]*идём девять минут/); assert.doesNotMatch(prompt, /55 123/, 'телефон скрыт');
+  assert.equal(pr.assets[0].seen.moments.length, 2);
+  assert.equal(ch.postNotes(p).blocked, false, 'число из речи в видео владельца подтверждено: ' + texts());
+  await say({ text: 'ролик покороче' });
+  assert.equal(looked.length, 1, 'то же видео заново не смотрим');
+  await say(photo({ caption: 'добавь в конец', reply_to_message: { message_id: Number(Object.entries(db.kvGet('channel_tg').links).at(-1)[0]) } }));
+  assert.equal(looked.length, 2); assert.match(looked[1].prompt, /Материал 3/); assert.doesNotMatch(looked[1].prompt, /Материал 1/, 'смотрим только новое');
+});
+test('сценарий взял плохой кусок — просим другой', needFf, async () => {
+  seen = { materials: [{ n: 1, what: 'Дорога', moments: [{ from: 0, to: 2, seen: 'асфальт', quality: 'bad', why: 'камера трясётся', face: false }, { from: 2, to: 4, seen: 'ворота', quality: 'good', why: '', face: false }] }, SEEN.materials[1]] };
+  let k = 0;
+  plan = () => PLAN({ scenes: [scene({ from: k++ ? 2 : 0, to: k ? 4 : 2, say: 'Идём прямо.' }), scene({ asset: 2, say: 'Это вход.' })] });
+  plan = ((orig) => (o) => { const d = orig(o); d.scenes[0].to = d.scenes[0].from + 2; return d; })(plan);
+  const p = await reel();
+  assert.match(asked.filter(isPlan)[1].prompt, /сцена 1 взята из плохого места \(камера трясётся\)/);
+  assert.equal(project(p).plan.scenes[0].from, 2); assert.equal(asked.filter(isPlan).length, 2);
+});
+test('посмотреть подробно не вышло — ролик всё равно собирается, и об этом сказано', needFf, async () => {
+  seen = { ok: false, code: 'timeout', message: 'долго' };
+  await reel();
+  assert.match(texts(), /Подробно посмотреть материал не вышло/);
+  assert.ok(ch.reelOf(last()));
+});
+
+// ---------- проверка готового ролика ----------
+test('ошибок нет — ролик собран один раз, и видно, что он проверен', needFf, async () => {
+  await reel();
+  assert.equal(checked.length, 1); assert.ok(checked[0].images.length >= 1);
+  assert.match(checked[0].prompt, /Сцена 1[\s\S]*Выходим из отеля[\s\S]*ЧТО ПРОСИЛ ВЛАДЕЛЕЦ[^\n]*\nСмонтируй ролик/);
+  assert.equal(asked.filter(isPlan).length, 1); assert.match(texts(), /Проверил ролик, ошибок не нашёл/);
+});
+test('нашёл ошибку — сам исправляет один раз, голос на те же слова не тратит, владельцу говорит', needFf, async () => {
+  found = (o, i) => (i === 1 ? [problem(), problem({ scene: 2, kind: 'face', what: 'крупно видно лицо прохожего', can_fix: false })] : [problem({ scene: 2, kind: 'face', what: 'крупно видно лицо прохожего', can_fix: false, old: 2 })]);
+  const p = await reel(), pr = project(p);
+  assert.equal(asked.filter(isPlan).length, 2); assert.equal(checked.length, 2); assert.equal(spoken.length, 1);
+  assert.match(asked.filter(isPlan)[1].prompt, /ПРОВЕРКА НАШЛА ОШИБКИ\n• сцена 1: кадр с дорогой смазан\. возьми другой кусок\n\n/);
+  assert.match(checked[1].prompt, /1\. сцена 1: кадр с дорогой смазан/);
+  assert.match(texts(), /сам исправил: кадр с дорогой смазан\./); assert.match(texts(), /Осталось: крупно видно лицо прохожего\./);
+  assert.ok(fs.existsSync(pr.video)); assert.equal(fs.readdirSync(path.dirname(pr.video)).filter((f) => /^reel-\d+\.mp4$/.test(f)).length, 1, 'лишние версии удалены');
+});
+test('исправление не помогло — остаётся первая версия, и ошибка названа', needFf, async () => {
+  let k = 0;
+  plan = () => PLAN({ hook: k++ ? 'Вторая версия' : 'Первая версия' });
+  found = () => [problem()];
+  const p = await reel();
+  assert.equal(checked.length, 2, 'больше одного исправления не делаем');
+  assert.equal(ch.reelOf(p).said[0], 'Первая версия'); assert.ok(fs.existsSync(ch.reelOf(p).file));
+  assert.match(texts(), /Сам исправить не смог: кадр с дорогой смазан/);
+});
+test('исправляя себя, ИИ не меняет текст владельца; голос кончился на исправлении — первая версия цела', needFf, async () => {
+  const own = (l) => ({ ...PLAN(), scenes: [{ ...scene({}), lines: l[0] }, { ...scene({ asset: 2 }), lines: l[1] }].map(({ say: _, ...s }) => s), edits: [{ line: 1, text: 'Подменил' }] });
+  let k = 0;
+  plan = () => (k++ ? own([[1, 2], [3]]) : own([[1], [2, 3]]));
+  found = (o, i) => (i === 1 ? [problem()] : []);
+  await reel('Смонтируй ролик\nОзвучка: Это наш вход. Лифты тут старые. Идём дальше.');
+  assert.deepEqual(spoken, ['Это наш вход. Лифты тут старые. Идём дальше.', 'Это наш вход. Лифты тут старые. Идём дальше.']);
+  calls = []; k = 0; checked = [];
+  plan = (o) => { if (k++) voiceFail = Object.assign(new Error('лимит'), { code: 'voice_day' }); return PLAN({ hook: 'Живы', scenes: [scene({ say: k > 1 ? 'Другие слова.' : 'Идём.' })] }); };
+  db.run('DELETE FROM tg_posts'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%'");
+  const p = await reel('Смонтируй ролик');
+  assert.deepEqual(ch.reelOf(p).said, ['Живы', 'Идём.']); assert.match(texts(), /Сам исправить не смог/);
+});
+test('проверить не вышло — ролик показываем и честно говорим', needFf, async () => {
+  found = { ok: false, code: 'limit', message: 'лимит' };
+  await reel();
+  assert.ok(ch.reelOf(last())); assert.match(texts(), /Сам проверить ролик не смог: кончился лимит/);
+});
+
+// ---------- уроки ----------
+const learned = (o) => PLAN({ lesson: 'Начинай ролик с Харама', lesson_replaces: 0, ...o });
+test('урок запоминается только по кнопке и работает в следующем ролике', needFf, async () => {
+  await reel();
+  assert.doesNotMatch(texts(), /Запомнить это/, 'без правки уроков не предлагаем');
+  plan = (o) => (o.schema.properties.lesson ? learned() : PLAN());
+  await say({ text: 'начни ролик с Харама' });
+  assert.match(texts(), /Запомнить это для следующих роликов\?\n\n«Начинай ролик с Харама»/);
+  assert.equal(lessons.listLessons().length, 0, 'сам ничего не запоминает');
+  await press(button(/Только для этого/));
+  assert.equal(lessons.lessonOffers(project().id).length, 0);
+  calls = [];
+  await say({ text: 'всё-таки начни ролик с Харама' });
+  const keep = button(/^✅ Запомнить/);
+  await press(keep);
+  assert.deepEqual(lessons.listLessons().map((l) => l.text), ['Начинай ролик с Харама']);
+  calls = []; await press(keep); assert.match(texts(), /уже неактуально/); assert.equal(lessons.listLessons().length, 1);
+  calls = []; await say({ text: 'и снова: начни ролик с Харама' });
+  assert.doesNotMatch(texts(), /Запомнить это/, 'второй раз о том же не спрашиваем');
+  asked = []; checked = []; plan = PLAN();
+  await say(video('walk', { caption: 'Смонтируй новый ролик про вход' }));
+  assert.match(asked.find(isPlan).system, /УРОКИ ВЛАДЕЛЬЦА[^\n]*\n1\. Начинай ролик с Харама/);
+  assert.match(checked[0].prompt, /УРОКИ ВЛАДЕЛЬЦА\n- Начинай ролик с Харама/);
+  assert.equal(asked.find(isPlan).schema.properties.lesson, undefined);
+});
+test('новый урок заменяет тот, которому противоречит; /lessons показывает и убирает; остальные узнают', needFf, async () => {
+  patchConfig({ tgChannel: { people: [{ id: String(OTHER), name: 'Али', username: '' }] } });
+  lessons.addLesson('Говори бодро');
+  await reel('Смонтируй ролик про дорогу от Elaf Kinda', OTHER);
+  plan = (o) => (o.schema.properties.lesson ? learned({ lesson: 'Говори спокойно', lesson_replaces: 1 }) : PLAN());
+  await say({ text: 'голос в ролике спокойнее' }, OTHER);
+  assert.match(texts(OTHER), /забуду прежний урок: «Говори бодро»/);
+  await press(button(/^✅ Запомнить/), OTHER);
+  assert.deepEqual(lessons.listLessons().map((l) => [l.text, l.author]), [['Говори спокойно', String(OTHER)]]);
+  assert.match(texts(OWNER), /Али: новый урок[\s\S]*Говори спокойно/);
+  calls = []; await say({ text: '/lessons' });
+  assert.match(texts(), /1\. Говори спокойно/);
+  await press(button(/🗑 1/));
+  assert.equal(lessons.listLessons().length, 0); assert.match(texts(), /Уроков пока нет/);
+});
+test('одобренные ролики — образец для следующего', needFf, async () => {
+  await reel();
+  await press(button(/Опубликовать сейчас/));
+  asked = [];
+  await reel('Смонтируй новый ролик про вход');
+  assert.match(asked.find(isPlan).prompt, /ВЛАДЕЛЕЦ ОДОБРИЛ[^\n]*\n\{"hook":"Дорога от отеля до Харама"[^\n]*Выходим из отеля/);
 });
 
 // ---------- понять, чего хотят ----------
@@ -369,6 +539,21 @@ test('панель: ролик не собрался — видно почему
   const dir = path.dirname(studio.getProject(r.id).assets[0].file);
   await api(`/api/tg-channel/reel/${r.id}/drop`, {});
   assert.equal((await state()).reels.length, 0); assert.equal(fs.existsSync(dir), false);
+});
+test('панель: уроки — предложенный решают кнопкой, свой записывают, лишний убирают', needFf, async () => {
+  await reel();
+  plan = (o) => (o.schema.properties.lesson ? learned() : PLAN());
+  const p0 = (await state()).coming[0];
+  await api(`/api/tg-channel/post/${p0.id}/revise`, { part: 'reel', words: 'начни с Харама' });
+  const p = await until(async () => { const x = (await state()).coming[0]; return x.reel.lessons.length && x; });
+  assert.equal(p.reel.lessons[0].text, 'Начинай ролик с Харама'); assert.deepEqual((await state()).lessons, []);
+  await api(`/api/tg-channel/lesson/${p.reel.lessons[0].id}/keep`, {});
+  await api('/api/tg-channel/lesson', { text: 'Меньше надписей' });
+  await assert.rejects(api('/api/tg-channel/lesson', { text: 'меньше надписей.' }), /уже есть/); await assert.rejects(api('/api/tg-channel/lesson', { text: ' ' }), /словами/);
+  const s = await state();
+  assert.deepEqual(s.lessons.map((l) => l.text), ['Начинай ролик с Харама', 'Меньше надписей']); assert.equal(s.coming[0].reel.lessons.length, 0);
+  await api(`/api/tg-channel/lesson/${s.lessons[0].id}/drop`, {});
+  assert.deepEqual((await state()).lessons.map((l) => l.text), ['Меньше надписей']);
 });
 test('панель: выбор голоса; без ключа Gemini — понятная подсказка', async () => {
   const v = (await state()).voice;

@@ -36,6 +36,9 @@ const chPeopleHtml = (d) => `<div class="card" id="chPeople"><h2>Кто рабо
     <button class="btn" id="chInviteGo" style="margin-top:10px">➕ Пригласить человека</button></div>`;
 /** Ролики в работе и те, что не собрались. Обновляется на месте, не трогая остальную страницу. */
 const chReelsHtml = (d) => d.reels.map((r) => `<div class="lesson" data-reel="${r.id}"><div class="txt">${r.busy ? '<span class="spin"></span> ' : '⚠️ '}<b>${esc(r.title)}</b><div class="muted small">${r.busy ? `${esc(r.step || 'начинаю')}. Обычно это несколько минут, страницу можно закрыть` : `${esc(r.error)}${r.post ? '. Прежний ролик остался в посте' : ''}`}${r.author ? `. Готовит: ${esc(r.author)}` : ''}</div>${r.busy ? '' : `<div class="row" style="margin-top:8px"><button class="btn small primary" data-do="retry">Собрать ещё раз</button>${r.ways.system ? '<button class="btn small" data-do="system">Голосом компьютера</button>' : ''}${r.ways.place ? '<button class="btn small" data-do="place">С живым звуком, без диктора</button>' : ''}${r.ways.drop ? '<button class="btn small" data-do="drop">Убрать</button>' : ''}</div>`}</div></div>`).join('');
+const chLessonsHtml = ({ lessons: l }) => `<h2>Уроки для роликов</h2>
+    <p class="muted small">Так бот делает все ролики. Поправите ролик словами, и он спросит, запомнить ли это на будущее. Сам он ничего не запоминает.</p>
+    ${l.map((x) => `<div class="lesson"><div class="txt">${esc(x.text)}${x.from ? `<div class="muted small">От кого: ${esc(x.from)}</div>` : ''}</div><button class="btn small" data-lesson-drop="${x.id}">Убрать</button></div>`).join('') || '<p class="muted small">Пока пусто.</p>'}`;
 const chVoiceHtml = ({ voice: v }) => `<h2>Голос для роликов</h2>
     <p class="small">${v.chosen ? `Ролики читает: <b>${esc(v.name)}</b>` : 'Голос ещё не выбран. Послушайте и выберите: он будет читать все новые ролики.'}</p>
     ${v.providers.find((p) => p.key === 'gemini').ready ? '' : '<div class="ch-note warn small">Нужен бесплатный ключ Gemini. Вставьте его на странице <a href="#connect">«Подключения»</a>, в разделе «ИИ», и вернитесь сюда.</div>'}
@@ -57,6 +60,7 @@ function chPostHtml(p) {
       ${p.extra.length ? `<div class="ch-extra">${p.extra.map((x) => (x.kind === 'video' ? '<div class="ch-nocover">Ещё видео</div>' : `<img src="${x.url}" alt="Фото к посту" loading="lazy">`)).join('')}</div>` : ''}
       ${p.buttons.length ? `<div class="row">${p.buttons.map((b) => `<span class="tag blue">${esc(b)}</span>`).join('')}</div>` : ''}
       ${p.error ? chList('bad', [p.error]) : ''}${chList('bad', p.hard)}${chList('warn', p.soft)}${p.questions.length ? chList('', p.questions.map((q) => `Не знаю: ${q}`)) : ''}${chList('', p.notes)}
+      ${(p.reel?.lessons || []).map((l) => `<div class="ch-note"><div class="small">Запомнить это для следующих роликов?</div><b>${esc(l.text)}</b>${l.instead ? `<div class="small muted">Прежний урок забудет: ${esc(l.instead)}</div>` : ''}<div class="row" style="margin-top:8px"><button class="btn small primary" data-learn="${l.id}">Запомнить</button><button class="btn small" data-once="${l.id}">Только для этого ролика</button></div></div>`).join('')}
       <div class="row ch-acts">${wait && p.reel ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="approve" ${p.hard.length ? 'disabled' : ''}>На ближайший день</button>${p.reel.busy ? '' : `<button class="btn" data-act="reel">Изменить ролик</button>`}<button class="btn" data-act="revise">Изменить текст</button><button class="btn" data-act="another">Другой текст</button>${p.reel.busy || !p.reel.sound ? '' : `<button class="btn" data-act="sound">${p.reel.sound === 'place' ? 'Живой звук вместо диктора' : 'Озвучить диктором'}</button>`}${p.reel.spare && !p.reel.busy ? '<button class="btn" data-act="spare">Вернуть голос канала</button>' : ''}<button class="btn" data-act="skip">Не надо</button>`
         : wait && p.own ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="approve" ${p.hard.length ? 'disabled' : ''}>На ближайший день</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой вариант</button>${p.video ? '' : '<button class="btn" data-act="photo">Другая обложка</button>'}${p.extra.length || p.hidden ? `<button class="btn" data-act="extras">${p.hidden ? 'Вернуть фото' : 'Без остальных фото'}</button>` : ''}<button class="btn" data-act="skip">Не надо</button>`
         : wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
@@ -94,6 +98,8 @@ PAGES.channel = async () => {
     <div class="grid c2" style="margin-top:14px"><div>
       ${c.hasToken && d.bot.bound ? chPeopleHtml(d) : ''}
       <div class="card" id="chVoice">${chVoiceHtml(d)}</div>
+      <div class="card"><div id="chLessons">${chLessonsHtml(d)}</div>
+        <div class="row" style="margin-top:10px"><input class="grow" id="chLessonText" maxlength="200" placeholder="Например: меньше надписей"><button class="btn" id="chLessonAdd">Добавить</button></div></div>
       <div class="card"><h2>Один пост на выбор</h2>
         <label class="f"><span>Рубрика</span><select id="chRubric">${d.rubrics.map((r) => `<option value="${r.key}">${esc(r.label)}: ${esc(r.about)}</option>`).join('')}</select></label>
         <label class="f" id="chHotelRow"><span>Отель</span><select id="chHotel"><option value="">пусть выберет бот</option>${d.hotels.map((h) => `<option value="${h.id}">${esc(h.name)}${h.distance ? '' : ' (нет расстояния)'}</option>`).join('')}</select></label>
@@ -161,10 +167,10 @@ PAGES.channel = async () => {
   });
   // ролики в работе и голоса перерисовываем сами по себе, поэтому нажатия ловит вся карточка
   const inPlace = (n) => {
-    for (const [id, html] of [['#chReels', chReelsHtml(n)], ['#chVoice', chVoiceHtml(n)]]) { const el = $(id); if (el && el.dataset.html !== html && ![...el.querySelectorAll('audio')].some((a) => !a.paused)) { const open = el.querySelector('details')?.open; el.innerHTML = html; el.dataset.html = html; if (open) el.querySelector('details').open = true; } }
+    for (const [id, html] of [['#chReels', chReelsHtml(n)], ['#chVoice', chVoiceHtml(n)], ['#chLessons', chLessonsHtml(n)]]) { const el = $(id); if (el && el.dataset.html !== html && ![...el.querySelectorAll('audio')].some((a) => !a.paused)) { const open = el.querySelector('details')?.open; el.innerHTML = html; el.dataset.html = html; if (open) el.querySelector('details').open = true; } }
   };
   const fresh = async () => inPlace(await api('/api/tg-channel'));
-  $('#chReels').dataset.html = chReelsHtml(d); $('#chVoice').dataset.html = chVoiceHtml(d);
+  $('#chReels').dataset.html = chReelsHtml(d); $('#chVoice').dataset.html = chVoiceHtml(d); $('#chLessons').dataset.html = chLessonsHtml(d);
   $('#chReels').onclick = (e) => {
     const b = e.target.closest('[data-do]'), id = b?.closest('[data-reel]').dataset.reel;
     if (!b || (b.dataset.do === 'drop' && !confirm('Убрать этот ролик? Присланные для него файлы тоже удалятся.'))) return undefined;
@@ -179,6 +185,9 @@ PAGES.channel = async () => {
       await fresh();
     });
   };
+  on('#chLessonAdd', async () => { const el = $('#chLessonText'); await post('lesson', { text: el.value }, 'Запомнил'); el.value = ''; await fresh(); });
+  $('#chLessons').onclick = (e) => { const b = e.target.closest('[data-lesson-drop]'); return b ? busy(b, async () => { await post(`lesson/${b.dataset.lessonDrop}/drop`, {}, 'Убрал'); await fresh(); }) : undefined; };
+  $$('.ch-post [data-learn], .ch-post [data-once]').forEach((b) => (b.onclick = () => busy(b, async () => { const keep = b.dataset.learn; await post(`lesson/${keep || b.dataset.once}/${keep ? 'keep' : 'drop'}`, {}, keep ? 'Запомнил' : 'Хорошо, только здесь'); await redraw(); })));
   // играет только одна проба
   $('#chVoice').addEventListener('play', (e) => $$('#chVoice audio').forEach((a) => a !== e.target && a.pause()), true);
   on('#chInviteGo', async () => { chInvite = (await post('invite')).link; await redraw(); });
@@ -218,7 +227,7 @@ PAGES.channel = async () => {
     return busy(b, async () => { await post(`post/${id}/${act}`, { v: p0(id).v }, { approve: 'Одобрено', publish: 'Опубликован', skip: 'Убрал', another: 'Написал другой' }[act] || ''); await redraw(); });
   }));
   // пока бот пишет или ждём шага в Telegram — страница обновляется сама, но не под руками
-  const sign = (x) => JSON.stringify([x.people, x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.v, p.status, p.cover, p.reel?.busy, p.reel?.sound]), x.done.length]);
+  const sign = (x) => JSON.stringify([x.people, x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.v, p.status, p.cover, p.reel?.busy, p.reel?.sound, p.reel?.lessons.length]), x.done.length]);
   const was = sign(d);
   chWatch = async () => {
     if (!location.hash.startsWith('#channel') || !$('#modal').classList.contains('hidden')) return;
@@ -226,7 +235,7 @@ PAGES.channel = async () => {
     if (!n || !$('#chReels')) return;
     inPlace(n);
     // набранное пожелание, выбранные файлы и просмотр ролика не прерываем
-    const typed = ['#chOwnWords', '#chReelWords', '#chReelSpeech', '#chReelScript'].some((x) => $(x)?.value.trim()) || ['#chOwnFiles', '#chReelFiles'].some((x) => $(x)?.files.length);
+    const typed = ['#chOwnWords', '#chReelWords', '#chReelSpeech', '#chReelScript', '#chLessonText'].some((x) => $(x)?.value.trim()) || ['#chOwnFiles', '#chReelFiles'].some((x) => $(x)?.files.length);
     if (typed || /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName || '') || $$('video, audio').some((v) => !v.paused)) return;
     if (sign(n) === was) return;
     if (n.people.length > d.people.length) chInvite = '';           // по ссылке уже подключились

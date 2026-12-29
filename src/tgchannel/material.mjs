@@ -9,7 +9,7 @@ import { DATA, log } from '../config.mjs';
 import { ask } from '../ai/providers.mjs';
 import { docProblem, pdfText, readDocument } from '../documents.mjs';
 import { pdfPictures } from '../pdfimages.mjs';
-import { redact as hide } from '../study.mjs';
+import { hideContacts as redact } from '../study.mjs';
 import { probe, runFf, toJpeg, contactSheet } from '../studio/ffmpeg.mjs';
 import { photoProblem, isLettered } from './cover.mjs';
 
@@ -31,8 +31,6 @@ export const kindOfFile = (name, mime = '') => (/^video\//.test(mime) || VIDEO.t
 export function dropFiles(items = []) {
   for (const { file } of items) if (file && path.resolve(file).startsWith(path.resolve(materialDir()) + path.sep)) fs.rmSync(file, { force: true });
 }
-/** Телефоны, карты и IBAN в ИИ не уходят. Саудовские номера с пробелами («+966 55 123 45 67», «055 123 4567») добираем здесь. */
-const redact = (t) => hide(t).replace(/\+\s?\d(?:[\s()-]{0,2}\d){8,14}(?!\d)/g, '[телефон]').replace(/(?<!\d)05\d(?:[\s-]?\d){7}(?!\d)/g, '[телефон]');
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 /** Одной строкой для владельца: что принято. */
 export const itemLabel = (i) => (i.kind === 'text' ? 'текст' : i.kind === 'photo' ? 'фото' : i.kind === 'video' ? `видео${i.seconds ? ` ${clock(i.seconds)}` : ''}` : `файл «${i.name}»`);
@@ -65,6 +63,11 @@ async function speechOf(file, tmp) {
   const r = await transcribeAny(audio, audio === file ? 'video/mp4' : 'audio/ogg');
   if (!r.ok) throw new Error(r.error || 'речь не разобралась');
   return fixHaram(r.text).replace(NOISE, ' ').replace(/\s+/g, ' ').trim();
+}
+/** Слова из видео для монтажа ролика. */
+export async function hearVideo(file) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-hear-'));
+  try { return await speechOf(file, tmp); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 /** Видео в тот вид, который Telegram покажет сразу в ленте: mp4, H.264, до 48 МБ. */
 async function fitVideo(item, seconds) {

@@ -205,6 +205,11 @@ CREATE TABLE IF NOT EXISTS studio_projects (      -- Студия: ролики 
   scheduled_at INTEGER, published_at INTEGER, ig_media_id TEXT DEFAULT '', permalink TEXT DEFAULT '', insights TEXT DEFAULT '{}',
   error TEXT DEFAULT '', via TEXT DEFAULT 'panel', tg_msg INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS studio_lessons (       -- уроки для роликов канала: offer (предложен, ждёт кнопки) | on (запомнен)
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL, status TEXT DEFAULT 'offer', replaces INTEGER DEFAULT 0,
+  project_id INTEGER DEFAULT 0, author TEXT DEFAULT '', created_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(file) {

@@ -8,9 +8,11 @@ import { config, paths, log } from '../config.mjs';
 import { get, all, insert, update, run, kvGet, kvSet } from '../db.mjs';
 import { probe, toJpeg, contactSheet, thumb, ffmpegStatus } from './ffmpeg.mjs';
 import { synthesize, voiceCfg, pickModelPublic, modelHasTags } from './tts.mjs';
-import { renderReel, telegramCopy } from './render.mjs';
+import { buildTimeline, renderReel, telegramCopy } from './render.mjs';
 import { writePlan, pastResults, fullCaption } from './plan.mjs';
 import { writeReelPlan } from './channelplan.mjs';
+import { watchAssets, reviewReel, goodStart, sameProblem } from './watch.mjs';
+import { forgetOffers } from './lessons.mjs';
 import { publishReel, reelInsights } from './instagram.mjs';
 import { PUBLISH_DEFAULTS, SUB_DEFAULTS, VIDEO_DEFAULTS } from './defaults.mjs';
 
@@ -37,7 +39,7 @@ export function listProjects({ limit = 60, target = 'instagram' } = {}) { return
 export const isChannelReel = (p) => p?.target === 'channel';
 const NOT_IG = 'Этот ролик сделан для Telegram-канала, в Instagram он не уходит';
 let channelSide = null;
-/** Правила канала (tgchannel/reels.mjs): { voice(p), context(p) → { facts, channel, check, banned } }. */
+/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, context(p) → { facts, docs, channel, check, banned, lessons, approved } }. */
 export function setChannelSide(o) { channelSide = o; }
 function save(id, patch) {
   const p = { ...patch, updated_at: Date.now() };
@@ -140,6 +142,43 @@ async function aiImages(p) {
   return out;
 }
 
+/** Ролик канала: до сценария подробно посмотреть и послушать материал. Что уже видели, второй раз не смотрим. */
+async function lookAt(id, step) {
+  const p = getProject(id);
+  const notes = await watchAssets({ assets: p.assets, dir: path.join(dirOf(id), 'ai'), hear: channelSide?.hear, onStep: step,
+    onSeen: (n, seen) => save(id, { assets: getProject(id).assets.map((a) => (a.n === p.assets[n - 1].n ? { ...a, seen } : a)) }) });
+  return { p: getProject(id), notes };
+}
+/**
+ * ИИ смотрит готовый ролик сам, до владельца, и один раз исправляет то, что может. Прежняя версия цела, пока новая не окажется лучше.
+ * → { cut, self: { fixed, left, fail, unsure } } — это увидит владелец: что исправлено и что осталось.
+ */
+async function selfCheck(id, first, { shoot, plan: common, step }) {
+  const p = getProject(id), side = channelSide.context(p), whats = (list) => [...new Set(list.map((x) => x.what))];
+  const look = (cut, old = []) => reviewReel({ file: cut.r.file, duration: cut.r.duration, timeline: cut.r.timeline, plan: cut.plan, assets: p.assets, brief: p.brief, facts: side.facts, docs: side.docs, lessons: side.lessons, old, dir: path.join(dirOf(id), 'ai') });
+  let found, next;
+  step('проверяю готовый ролик');
+  try { found = await look(first); } catch (e) { log('Студия: самопроверка —', e.message); return { cut: first, self: { fixed: [], left: [], fail: e.message } }; }
+  const todo = found.filter((x) => x.canFix);
+  if (!todo.length) return { cut: first, self: { fixed: [], left: whats(found) } };
+  try {
+    step('исправляю то, что нашёл');
+    const plan = await writeReelPlan({ ...common, ...side, brief: { ...p.brief, sound: first.plan.sound }, previous: first.plan, feedback: '', learn: false, review: todo });
+    if (side.check(plan).length > side.check(first.plan).length) throw new Error('в новом сценарии ошибок больше');
+    next = await shoot({ ...plan, notes: [...new Set([...first.plan.notes, ...plan.notes])], questions: first.plan.questions }, first);
+  } catch (e) { log('Студия: исправить ролик не вышло —', e.message); return { cut: first, self: { fixed: [], left: whats(found) } }; }
+  step('проверяю ещё раз');
+  let again;
+  try { again = await look(next, found); } catch (e) { log('Студия: вторая проверка —', e.message); return { cut: next, self: { fixed: whats(todo), left: whats(found.filter((x) => !x.canFix)), unsure: true } }; }
+  // ошибка, которую заметили только сейчас, но сцена та же, что и была: она есть в обеих версиях
+  const key = (plan, i) => JSON.stringify([i ? '' : plan.hook, plan.scenes[i]]), same = new Set(first.plan.scenes.map((_, i) => key(first.plan, i)));
+  const missed = again.filter((x) => !x.old && same.has(key(next.plan, x.scene - 1)));
+  log(`Студия: ролик #${id}, проверка: было ${found.length + missed.length}, стало ${again.length}`);
+  // стало не лучше — показываем прежнюю версию и честно говорим, что в ней не так
+  if (again.length >= found.length + missed.length) return { cut: first, self: { fixed: [], left: whats([...found, ...missed]) } };
+  return { cut: next, self: { fixed: whats(found.filter((x, i) => !again.some((y) => y.old === i + 1 || sameProblem(x, y)))), left: whats(again) } };
+}
+
 export async function voiceTagsOk(over = {}) {
   const c = voiceCfg(over);
   if (c.provider !== 'elevenlabs' || c.elevenlabs.tags === false) return false;
@@ -172,29 +211,51 @@ async function runBuild(id, { feedback, replan, voice }) {
     const reel = isChannelReel(p), filled = (v) => (v && Object.keys(v).length ? v : null), own = voice ? filled(voice) : filled(p.voice);   // voice = {} — вернуть обычный голос
     let voiceOver = own || (reel && channelSide?.voice(p)) || {};
     let plan = p.plan;
+    const tagsOk = await voiceTagsOk(voiceOver), common = async (images) => ({ notes: p.notes, assets: p.assets, images, tagsOk });
     if (replan || !plan) {
-      step(feedback ? 'переписываю сценарий' : 'смотрю материалы и пишу сценарий');
+      const seen = reel ? await lookAt(id, step) : { p, notes: [] };
+      p = seen.p;
+      step(feedback ? 'переписываю сценарий' : reel ? 'пишу сценарий' : 'смотрю материалы и пишу сценарий');
       const images = await aiImages(p);
       const past = pastResults(listProjects({ limit: 40 }).filter((x) => x.status === 'published').map((x) => ({ ...x, hook: x.plan?.hook, duration: x.result?.duration })));
-      plan = reel ? await writeReelPlan({ brief: p.brief, notes: p.notes, assets: p.assets, images, previous: plan, feedback, tagsOk: await voiceTagsOk(voiceOver), ...channelSide?.context(p) }) : await writePlan({ prompt: p.prompt, notes: p.notes, assets: p.assets, images, previous: feedback && plan ? plan : null, feedback, past, tagsOk: await voiceTagsOk(voiceOver) });
+      if (reel) {
+        const { lesson, ...fresh } = await writeReelPlan({ ...(await common(images)), ...channelSide?.context(p), brief: p.brief, previous: plan, feedback, learn: !!p.brief.pending?.learn });
+        plan = { ...fresh, notes: [...seen.notes, ...fresh.notes] };
+        // check — ролик по этому сценарию ИИ ещё не проверил; lesson — предложим запомнить, когда ролик будет готов
+        p = save(id, { brief: { ...p.brief, check: true, lesson: lesson ? { ...lesson, by: p.brief.pending?.by || '' } : p.brief.lesson || null } });
+      } else plan = await writePlan({ prompt: p.prompt, notes: p.notes, assets: p.assets, images, previous: feedback && plan ? plan : null, feedback, past, tagsOk });
       p = save(id, { plan, title: plan.title, brief: { ...p.brief, pending: '' } });
     }
-    const work = path.join(dirOf(id), 'work');
+    const work = path.join(dirOf(id), 'work'), outDir = path.join(dirOf(id), 'out');
     fs.rmSync(work, { recursive: true, force: true });
-    fs.mkdirSync(work, { recursive: true });
-    step('озвучиваю');
-    if (reel && plan.voiceStyle) voiceOver = { ...voiceOver, tone: `${voiceCfg(voiceOver).tone} ${plan.voiceStyle}` };
-    const speech = plan.scenes.some((s) => s.say) ? await synthesize(plan.scenes.map((s) => s.say), path.join(work, 'voice'), voiceOver) : null;
-    step('монтирую');
-    const outDir = path.join(dirOf(id), 'out');
     fs.mkdirSync(outDir, { recursive: true });
-    const stamp = Date.now();
-    const outFile = path.join(outDir, `reel-${stamp}.mp4`);
-    const r = await renderReel({
-      scenes: plan.scenes, assets: p.assets, speech, hook: plan.hook, outro: reel ? '' : (sc().video?.outroText || '').trim() || plan.outro || '',
-      subtitles: { ...SUB_DEFAULTS, ...(sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...(sc().video || {}), ...(reel ? { music: { enabled: false }, logo: {}, outroText: '', origVolumeNoVoice: 100 } : {}) }),
-      cover: plan.cover, workDir: work, outFile, scale: renderScale, onStep: (s) => step('монтирую: ' + s),
-    });
+    /** Озвучить и смонтировать. was — прошлая версия: слова те же — голос второй раз не тратим. */
+    const shoot = async (plan, was = null) => {
+      const dir = path.join(work, was ? '2' : '1'), says = plan.scenes.map((s) => s.say), tone = (reel && plan.voiceStyle) || '';
+      fs.mkdirSync(dir, { recursive: true });
+      let speech = null;
+      if (was && was.tone === tone && JSON.stringify(was.says) === JSON.stringify(says)) speech = was.speech;
+      else if (says.some(Boolean)) { step('озвучиваю'); speech = await synthesize(says, path.join(dir, 'voice'), tone ? { ...voiceOver, tone: `${voiceCfg(voiceOver).tone} ${tone}` } : voiceOver); }
+      step('монтирую');
+      if (reel) {
+        // теперь точно известно, сколько звучит каждая сцена: не даём ей заехать на тёмное или смазанное место
+        const long = buildTimeline(plan.scenes, speech?.words || [], speech?.duration || 0).scenes;
+        plan = { ...plan, scenes: plan.scenes.map((s, i) => (p.assets[s.asset - 1]?.kind === 'video' ? { ...s, from: goodStart(s.from ?? 0, long[i].dur + 0.6, p.assets[s.asset - 1]) } : s)) };
+      }
+      const stamp = Date.now(), r = await renderReel({
+        scenes: plan.scenes, assets: p.assets, speech, hook: plan.hook, outro: reel ? '' : (sc().video?.outroText || '').trim() || plan.outro || '',
+        subtitles: { ...SUB_DEFAULTS, ...(sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...(sc().video || {}), ...(reel ? { music: { enabled: false }, logo: {}, outroText: '', origVolumeNoVoice: 100 } : {}) }),
+        cover: plan.cover, workDir: dir, outFile: path.join(outDir, `reel-${stamp}.mp4`), scale: renderScale, onStep: (s) => step('монтирую: ' + s),
+      });
+      return { plan, r, speech, says, tone, stamp };
+    };
+    let cut = await shoot(plan), self = p.result?.self || null;
+    if (reel && p.brief.check && channelSide) {
+      ({ cut, self } = await selfCheck(id, cut, { shoot, step, plan: await common(await aiImages(p)) }));
+      if (cut.plan !== plan) { plan = cut.plan; p = save(id, { plan, title: plan.title }); }
+    }
+    const { r, speech, stamp } = cut;
+    step('готовлю для Telegram');
     const preview = await telegramCopy(r.file, path.join(outDir, `reel-${stamp}-tg.mp4`));
     // старые версии ролика больше не нужны
     for (const f of fs.readdirSync(outDir)) if (!f.includes(String(stamp))) fs.rmSync(path.join(outDir, f), { force: true });
@@ -205,8 +266,8 @@ async function runBuild(id, { feedback, replan, voice }) {
     p = save(id, {
       status: 'ready', step: '', error: '', video: r.file, preview, cover: r.cover,
       caption: keepCaption ? p.caption : fullCaption(plan.caption, plan.hashtags),
-      voice: reel ? own || {} : voiceOver,
-      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, frozen, sound: plan.sound || '', notes: plan.notes || [], questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
+      voice: reel ? own || {} : voiceOver, brief: { ...p.brief, check: false },
+      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, frozen, sound: plan.sound || '', ...(self ? { self } : {}), notes: plan.notes || [], questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
     });
     log(`Студия: ролик #${id} готов (${Math.round(r.duration)} с, собран за ${Math.round((Date.now() - t0) / 1000)} с)`);
     emit('ready', p);
@@ -312,6 +373,7 @@ export function unqueueProject(id) { return save(id, { status: 'ready', schedule
 
 export function deleteProject(id) {
   run('DELETE FROM studio_projects WHERE id = ?', Number(id));
+  forgetOffers(id);
   fs.rmSync(dirOf(id), { recursive: true, force: true });
 }
 

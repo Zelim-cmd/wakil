@@ -167,27 +167,33 @@ export async function toJpeg(file, out, maxSide = 3000) {
 
 const fmtT = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 /**
- * Лист кадров для ИИ: 6 кадров видео сеткой 3×2, на каждом — время. ИИ по нему выбирает куски для монтажа.
+ * Лист кадров для ИИ: по умолчанию 6 кадров видео сеткой 3×2, на каждом — время. ИИ по нему выбирает куски для монтажа.
+ * times — свои моменты вместо равномерных, labels — свои подписи вместо времени, w×h — размер одного кадра.
  * @returns {Promise<{file:string, times:number[]}>}
  */
-export async function contactSheet(file, duration, out, { n = 6, tile = 320 } = {}) {
-  const times = Array.from({ length: n }, (_, i) => Math.max(0, Math.min(duration - 0.1, (duration * (i + 0.5)) / n)));
+export async function contactSheet(file, duration, out, { n = 6, tile = 320, w = tile, h = tile, cols = 3, times = null, labels = null, light = false } = {}) {
+  times ||= Array.from({ length: n }, (_, i) => Math.max(0, Math.min(duration - 0.1, (duration * (i + 0.5)) / n)));
   const font = path.join(FONTS_DIR, 'Montserrat-Bold.ttf').replace(/\\/g, '/').replace(/:/g, '\\:');
-  const inputs = [], parts = [];
+  const inputs = [], parts = [], raw = `${out}.gray`;
   const label = ffmpegHas('drawtext'); // без drawtext (ffmpeg-static на Linux) — кадры без подписи времени
   times.forEach((t, i) => {
     // точный кадр, а не ближайший опорный: в пережатых видео опорный бывает раз в 8 секунд, и лист получался не о том времени или не получался вовсе
     inputs.push('-ss', t.toFixed(2), '-i', file);
-    parts.push(`[${i}:v]scale=${tile}:${tile}:force_original_aspect_ratio=decrease,pad=${tile}:${tile}:(ow-iw)/2:(oh-ih)/2:color=black,` +
-      (label ? `drawtext=fontfile='${font}':text='${fmtT(t).replace(':', '\\:')}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6,` : '') + `setsar=1[t${i}]`);
+    if (light) parts.push(`[${i}:v]split=2[c${i}][l${i}]`, `[l${i}]scale=32:32,format=gray[g${i}]`);
+    parts.push(`[${light ? `c${i}` : `${i}:v`}]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,` +
+      (label ? `drawtext=fontfile='${font}':text='${(labels?.[i] ?? fmtT(t)).replace(/['\\]/g, '').replace(/:/g, '\\:')}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6,` : '') + `setsar=1[t${i}]`);
   });
-  const cols = 3;
   fs.rmSync(out, { force: true });
-  const layout = times.map((_, i) => `${(i % cols) * tile}_${Math.floor(i / cols) * tile}`).join('|');
-  const fc = `${parts.join(';')};${times.map((_, i) => `[t${i}]`).join('')}xstack=inputs=${n}:layout=${layout}:fill=black[o]`;
-  await runFf(['-y', ...inputs, '-filter_complex', fc, '-map', '[o]', '-frames:v', '1', '-q:v', '4', out], { timeoutMs: 180000 });
+  const layout = times.map((_, i) => `${(i % cols) * w}_${Math.floor(i / cols) * h}`).join('|');
+  if (light) parts.push(times.length === 1 ? '[g0]null[g]' : `${times.map((_, i) => `[g${i}]`).join('')}vstack=inputs=${times.length}[g]`);
+  const fc = `${parts.join(';')};${times.length === 1 ? '[t0]null[o]' : `${times.map((_, i) => `[t${i}]`).join('')}xstack=inputs=${times.length}:layout=${layout}:fill=black[o]`}`;
+  await runFf(['-y', ...inputs, '-filter_complex', fc, '-map', '[o]', '-frames:v', '1', '-q:v', '4', out, ...(light ? ['-map', '[g]', '-frames:v', '1', '-f', 'rawvideo', raw] : [])], { timeoutMs: 180000 });
   if (!fs.existsSync(out)) throw new Error('кадры видео не читаются, пришлите его ещё раз');
-  return { file: out, times };
+  if (!light) return { file: out, times };
+  // яркость: темнее этого числа (0-255) три четверти точек. Меньше 45 — кадр почти чёрный; ночной кадр с огнями сюда не попадает
+  const px = fs.readFileSync(raw), bright = times.map((_, i) => [...px.subarray(i * 1024, (i + 1) * 1024)].sort((a, b) => a - b)[767]), dark = bright.map((x) => x < 45);
+  fs.rmSync(raw, { force: true });
+  return { file: out, times, bright, dark };
 }
 
 /** Уменьшенная копия фото для ИИ (экономит лимит). */
