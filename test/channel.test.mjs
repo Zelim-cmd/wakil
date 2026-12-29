@@ -226,9 +226,8 @@ test('сравнение: фото только если они есть у ка
 });
 test('все виды обложки рисуются, даже с очень длинными словами', needFf, async () => {
   const long = 'Очень длинное название отеля '.repeat(4), brand = 'Канал'.repeat(9), item = { label: long, value: 'любое число ночей', photo };
-  const views = [{ view: 'single', name: true, title: long, sub: long, photo }, { view: 'single', name: true, title: 'Elaf', sub: '', photo: '', big: '16-18', unit: 'минут пешком до Харама' }, { view: 'single', title: long, photo },
-    { view: 'columns', title: long, items: [item, item, item, { ...item, photo: '' }], caption: 'минут до Харама' }, { view: 'columns', inside: true, title: long, items: [item] },
-    { view: 'nights', title: long, rows: [{ label: long, value: long, n: 19 }, { label: 'a', value: 'b', n: 10, whole: true }] }, { view: 'poster', title: long }];
+  const views = [{ view: 'single', name: true, kicker: 'Отель в Мекке', title: long, main: long, note: long, photo }, { view: 'single', name: true, title: 'Elaf', photo: '', road: { n: '16-18', words: 'минут пешком' } }, { view: 'single', title: long, photo },
+    { view: 'list', title: long, lead: long, items: [item, item, item, item] }, { view: 'list', title: long, items: [item, { ...item, photo: '' }] }, { view: 'poster', title: long }];
   for (const [i, v] of views.entries()) {
     const out = path.join(DIR, `view${i}.jpg`);
     await drawCover({ brand, ...v }, out);
@@ -243,6 +242,26 @@ test('надпись на обложке проверяется, как и те�
   assert.match(ch.checkPost({ ...p, cover_title: 'Успейте до Рамадана' }, { hotels }).hard.join(), /реклам/);
   answers = [{ ...HONEST, cover: 'Elaf Kinda: близко, но подъехать трудно' }];
   assert.equal((await make()).cover_title, 'Близко, но подъехать трудно');
+});
+test('обложку понимают без поста: законченные фразы, числа со словами, без сокращений и загадок', async () => {
+  const add = (o) => db.insert('tg_posts', { title: 'Заголовок', text: 'Текст', status: 'skipped', created_at: 1, hotel_ids: '[]', rows: '[]', ...o });
+  const see = async (o, pick) => ch.coverOf(ch.getPost(add(o)), pick);
+  const one = await see({ rubric: 'honest', hotel_ids: JSON.stringify([kinda]), cover_title: 'Минус: подъехать трудно' }, photo);
+  assert.deepEqual([one.kicker, one.title, one.main, one.note], ['Отель в Мекке', 'Elaf Kinda', '5 минут пешком до Харама', 'Минус: подъехать трудно']);
+  const bare = await see({ rubric: 'road', hotel_ids: JSON.stringify([ajyad]) });
+  assert.deepEqual(bare.road, { n: '7-10', words: 'минут пешком' });
+  const who = await see({ rubric: 'who', hotel_ids: JSON.stringify([kinda, ajyad]), rows: JSON.stringify([{ label: 'Elaf Kinda', value: '5 мин' }, { label: 'Manazel Ajyad', value: '7-10 мин' }]) });
+  assert.equal(who.lead, 'Сколько идти пешком до Харама');
+  for (const x of who.items) assert.match(x.value, /^[\d-]+ минут/, 'у каждого числа своё слово');
+  const full = await see({ rubric: 'who', hotel_ids: JSON.stringify([kinda, ajyad]), rows: JSON.stringify([{ label: 'Elaf Kinda', value: '5 минут' }, { label: 'Manazel Ajyad', value: '7-10 минут пешком' }]) });
+  assert.deepEqual([full.lead, full.items.map((x) => x.value)], [who.lead, who.items.map((x) => x.value)], 'как бы ИИ ни записал минуты, обложка одна');
+  const beds = await see({ rubric: 'who', hotel_ids: JSON.stringify([kinda, ajyad]), rows: JSON.stringify([{ label: 'Elaf Kinda', value: 'до 5 человек' }, { label: 'Manazel Ajyad', value: 'до 7 человек' }]) });
+  assert.deepEqual([beds.lead, beds.items[0].value], ['', 'до 5 человек']);
+  const season = await see({ rubric: 'season', rows: JSON.stringify([{ label: '8-27 февраля', value: 'любое число ночей' }, { label: 'Заезд', value: 'с 16:00' }, { label: 'Лишнее', value: 'третье' }]) });
+  assert.deepEqual(season.items.map((x) => x.label), ['8-27 февраля', 'Заезд'], 'не больше двух ответов');
+  // дорогу программа пишет сама, второй раз она на обложке не появляется
+  answers = [{ ...HONEST, cover: '5 минут до Харама, но подъехать трудно' }];
+  assert.equal((await make()).cover_title, 'Подъехать трудно');
 });
 test('вид поста: подписи жирные, вывод цитатой, в панели чужая разметка не срабатывает', () => {
   const id = db.insert('tg_posts', { rubric: 'honest', hotel_ids: JSON.stringify([kinda]), title: 'Близко <b>', text: 'Улица такая-то.\n\nДорога. 5 минут пешком.\n\nElaf Kinda. Рядом.\n\nПитание отдельно.\n\nПодойдёт тем, кто <script>.', status: 'pending', created_at: 1 });
