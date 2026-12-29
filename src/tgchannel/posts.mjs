@@ -727,7 +727,8 @@ export async function anotherPost(id) {
   if (p.rubric === OWN) return otherWay(p.id);
   const r = await makePost({ rubric: p.rubric, slot: p.slot, skip: p.hotelIds, words: p.rubric === 'who' || p.rubric === 'season' ? [`Нужна другая тема, не «${p.title}».`] : [] });
   if (!r.ok) return r;
-  skipPost(id);
+  // пока писали, пост мог одобрить, убрать или заменить другой человек: тогда второй на тот же день не нужен
+  if (!run("UPDATE tg_posts SET status = 'skipped', decided_at = ? WHERE id = ? AND status = 'pending'", Date.now(), p.id).changes) { skipPost(r.id); return GONE; }
   return r;
 }
 export function skipPost(id) {
@@ -744,19 +745,6 @@ export function approvePost(id, version = '') {
   if (!slot) return { ok: false, error: 'не выбраны дни выхода постов (панель → Канал)' };
   return run("UPDATE tg_posts SET status = 'approved', slot = ? WHERE id = ? AND status = 'pending'", slot, p.id).changes ? { ok: true, slot } : GONE;
 }
-/** Человек, который готовил пост, отправляет его владельцу. Запоминаем версию: поправил после этого — отправлять заново. */
-export function submitPost(id, version = '') {
-  const p = getPost(id);
-  if (!p?.author || p.status !== 'pending') return GONE;
-  if (version && version !== versionOf(p)) return STALE;
-  const c = checkNow(p);
-  if (c.hard.length) return { ok: false, error: `пока отправить нельзя: ${c.hard.join('; ')}` };
-  update('tg_posts', p.id, { asked: versionOf(p) });
-  return { ok: true };
-}
-export const unsubmitPost = (id) => update('tg_posts', Number(id), { asked: '' });
-/** Сколько постов человек сделал за сутки: лимит ИИ общий с клиентами. */
-export const madeToday = (author) => get('SELECT COUNT(*) c FROM tg_posts WHERE author = ? AND created_at > ?', String(author), Date.now() - 24 * HOUR).c;
 export function unapprovePost(id) { return run("UPDATE tg_posts SET status = 'pending' WHERE id = ? AND status = 'approved'", Number(id)).changes ? { ok: true } : GONE; }
 
 /** Что сказать владельцу перед черновиком: когда выйдет, чего не хватает, почему нельзя публиковать. */

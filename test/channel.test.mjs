@@ -23,6 +23,7 @@ const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' }
 const OWNER = 555000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
 const HOUR = 3600000, DAY = 24 * HOUR;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let fakeApi;
 let polls = 0, maxPolls = 0;             // сколько опросов Telegram идёт одновременно
 let calls = [], asked = [], answers = [], n = 100, failWith = null, rejectRich = false, rights = { status: 'administrator', can_post_messages: true };
 let kinda, ajyad, old, bare, madinah, photo;
@@ -60,7 +61,7 @@ before(async () => {
     addHotelMedia(kinda, fs.readFileSync(path.join(DIR, 'small.jpg')));
     addHotelMedia(ajyad, Buffer.concat([fs.readFileSync(photo), Buffer.from('x')]), { ok: 0 });
   }
-  bot.setChannelTelegramApi(async (method, params) => {
+  bot.setChannelTelegramApi(fakeApi = async (method, params) => {
     if (method === 'getUpdates') { maxPolls = Math.max(maxPolls, ++polls); await sleep(50); polls--; return []; }
     if (method === 'download') return fs.readFileSync(files[params.file_path] || photo || path.join(DIR, 'config.json'));
     calls.push({ method, params });
@@ -733,141 +734,178 @@ const key = (id, kind) => keysFor(id).filter((k) => k.startsWith(`${kind}:`)).at
 const join = async (id = ALI, name = 'Али') => { const code = bot.invitePerson().link.split('start=')[1]; await bot.handleChannelUpdate({ message: { message_id: n++, chat: { id, type: 'private' }, from: { id, first_name: name, username: 'ali_mecca' }, text: `/start ${code}` } }); return code; };
 const WISH = 'Напиши пост про автобус: первый рейс в 7:00, последний в 23:00';
 
-test('приглашение: ссылка на одного человека и на три дня, владелец узнаёт, кто подключился', async () => {
+test('приглашение: ссылка на одного человека и на три дня; права сразу как у владельца', async () => {
   await press('i:0');
   const code = /start=(p-\w+)/.exec(texts())[1];
   assert.match(texts(), /Ссылка на одного, действует 3 дня/);
+  assert.match(texts(), /такие же, как у вас: он сможет выпускать посты и без вас/);
   const start = (id) => say({ text: `/start ${code}` }, id);
   await start(ALI);
-  assert.deepEqual(config().tgChannel.people, [{ id: String(ALI), name: 'М', username: '', publish: false }]);
-  assert.match(sentTo(ALI), /Отправить на подтверждение/);
-  assert.match(texts(), /подключился новый человек: М\.\nГотовит посты, в канал их выпускаете вы/);
+  assert.deepEqual(config().tgChannel.people, [{ id: String(ALI), name: 'М', username: '' }]);
+  assert.match(sentTo(ALI), /Права у вас такие же, как у владельца/);
+  assert.match(texts(), /подключился новый человек: М\.\nПрава такие же, как у вас/);
+  const menu = (id) => calls.filter((c) => c.method === 'setMyCommands' && String(c.params.scope?.chat_id) === String(id)).at(-1).params.commands;
+  assert.deepEqual(menu(ALI), menu(OWNER), 'и меню то же');
+  assert.equal(calls.some((c) => c.method === 'setMyCommands' && !c.params.scope), false, 'посторонним команды не показываем');
   await start(777002);
   assert.match(sentTo(777002), /уже не действует/);
   assert.equal(config().tgChannel.people.length, 1);
   db.kvSet('channel_invites', [{ code: `p-${'a'.repeat(18)}`, until: Date.now() - 1 }]);
   await say({ text: `/start p-${'a'.repeat(18)}` }, 777003);
   assert.equal(config().tgChannel.people.length, 1, 'просроченная ссылка');
+  // ссылка, которую выдали ещё до равных прав
+  db.kvSet('channel_invites', [{ code: `p-${'b'.repeat(18)}`, until: Date.now() + HOUR }]);
+  await say({ text: `/start p-${'b'.repeat(18)}` }, 777003);
+  assert.equal(config().tgChannel.people.length, 2);
   assert.equal(JSON.stringify(publicConfig()).includes(code), false);
 });
-test('приглашённый готовит пост, владелец подтверждает, автор узнаёт', needFf, async () => {
+test('приглашённый делает всё то же, что владелец, а остальные об этом узнают', needFf, async () => {
   await join();
+  const p = await make();
   calls = [];
+  await say({ text: '/queue' }, ALI);
+  assert.ok(keysFor(ALI).includes(`s:${p.id}`), 'видит посты владельца');
+  await press(`s:${p.id}`, ALI);
+  await press(key(ALI, 'a'), ALI);
+  assert.equal(ch.getPost(p.id).status, 'approved');
+  assert.match(texts(), /Али \(@ali_mecca\): пост «Elaf Kinda: близко, но подъехать трудно» выйдет/);
+  await press(key(OWNER, 'u'));
+  assert.equal(ch.getPost(p.id).status, 'pending', 'владелец может снять одной кнопкой');
+  assert.match(sentTo(ALI), /снят с публикации/);
+  await say({ text: '/stop' }, ALI);
+  assert.equal(ch.paused(), true);
+  assert.match(texts(), /Али \(@ali_mecca\): канал остановлен/);
+  await say({ text: '/go' }, ALI);
+  assert.equal(ch.paused(), false);
   await say({ text: WISH }, ALI);
-  const p = last();
-  assert.equal(p.author, String(ALI));
-  assert.equal(texts(), '', 'владельца черновиками не беспокоим');
-  assert.equal(keysFor(ALI).some((k) => /^[Pa]:/.test(k)), false, 'кнопки «Опубликовать» у него нет');
-  await press(`P:${p.id}:${ch.versionOf(p)}`, ALI); await press(`a:${p.id}`, ALI);
-  assert.equal(last().status, 'pending', 'и подделанная кнопка не сработает');
-  assert.equal(toChannel().length, 0);
-  await press(key(ALI, 'w'), ALI);
-  assert.match(texts(), /Пост на подтверждение\. Готовит: Али \(@ali_mecca\)/);
-  assert.match(sentTo(ALI), /Отправил владельцу/);
-  const btn = key(OWNER, 'P');
   calls = [];
-  answers = [{ ...BUS, title: 'Автобус до Харама: расписание' }];
-  await say({ text: 'поменяй заголовок, короче' }, ALI);
-  assert.equal(last().id, p.id);
-  assert.ok(key(ALI, 'w'), 'после правки отправляют заново');
-  await press(btn);
-  assert.equal(toChannel().length, 0, 'владелец видел другой вариант');
-  assert.match(texts(), /изменился/);
-  await press(key(OWNER, 'P'));
-  assert.equal(toChannel().length, 1);
-  assert.match(sentTo(ALI), /Ваш пост «Автобус до Харама: расписание» вышел/);
+  await press(`P:${last().id}:${ch.versionOf(last())}`, ALI);
+  assert.equal(toChannel().length, 1, 'выпускает сам');
+  assert.match(texts(), /Али \(@ali_mecca\): вышел пост «Автобус до Харама ходит с 7:00»/);
+  await say({ text: '/week' }, ALI); await sleep(20);
+  for (let i = 0; i < 200 && !/собрана пачка/.test(texts()); i++) await sleep(50);
+  assert.match(sentTo(ALI), /1 из /);
+  assert.match(texts(), /Али \(@ali_mecca\): собрана пачка, новых постов: \d/);
+  assert.doesNotMatch(texts(), /1 из /, 'чужую пачку по одному не присылаем');
 });
-test('разговоры не путаются: у каждого свои правки, черновики и посты', needFf, async () => {
+test('пачка по расписанию, выход и напоминания приходят всем; кто-то закрыл бота — остальные получают', needFf, async () => {
+  await join(); await join(777002, 'Умар');
+  calls = [];
+  const r = await bot.sendBatch({ auto: true });
+  for (const id of [OWNER, ALI, 777002]) assert.equal(calls.filter((c) => c.method === 'sendRichMessage' && String(c.params.chat_id) === String(id)).length, r.ids.length);
+  const p = ch.getPost(r.ids[0]);
+  await ch.channelTick(p.slot - HOUR); await sleep(20);
+  assert.match(sentTo(ALI), /не одобрен/); assert.match(texts(), /не одобрен/);
+  await press(`a:${p.id}:${ch.versionOf(p)}`, ALI);
+  bot.setChannelTelegramApi(((old) => async (m, q) => { if (String(q?.chat_id) === String(OWNER)) throw new Error('Forbidden: bot was blocked by the user'); return old(m, q); })(fakeApi));
+  try { await ch.channelTick(p.slot + 1000); await sleep(50); } finally { bot.setChannelTelegramApi(fakeApi); }
+  assert.equal(ch.getPost(p.id).status, 'published');
+  assert.match(sentTo(ALI), /Вышел пост/); assert.match(sentTo(777002), /Вышел пост/);
+});
+test('двое над одним постом: чужую правку не выпустить не глядя, один пост не выйдет дважды', needFf, async () => {
+  await join();
+  await bot.sendBatch();
+  const all = key(OWNER, 'A'), p = ch.comingPosts()[0], btn = keysFor(OWNER).find((k) => k.startsWith(`a:${p.id}:`));
+  await press(`e:${p.id}`, ALI);
+  await say({ text: `Текст: Новый заголовок\n${p.text}` }, ALI);
+  assert.equal(ch.getPost(p.id).title, 'Новый заголовок');
+  await press(btn);
+  assert.equal(ch.getPost(p.id).status, 'pending');
+  assert.match(texts(), /изменился/, 'владельцу показали новый вариант');
+  db.kvSet('channel_tg', { ...db.kvGet('channel_tg'), seen: { ...db.kvGet('channel_tg').seen, [p.id]: 'старый' } });
+  await press(all);
+  assert.equal(ch.getPost(p.id).status, 'pending', '«Одобрить все» тоже берёт только то, что человек видел');
+  assert.ok(ch.comingPosts().filter((x) => x.id !== p.id).every((x) => x.status === 'approved'));
+  assert.match(sentTo(ALI), /одобрено постов: 3/);
+  // «Другой пост» нажали оба сразу: на этот день остаётся один
+  await Promise.all([press(`n:${p.id}`), press(`n:${p.id}`, ALI)]);
+  assert.equal(ch.comingPosts().filter((x) => x.slot === p.slot).length, 1);
+  await say({ text: WISH }, ALI);
+  const own = last();
+  calls = [];
+  await Promise.all([press(`P:${own.id}:${ch.versionOf(own)}`), press(`P:${own.id}:${ch.versionOf(own)}`, ALI)]);
+  assert.equal(toChannel().length, 1);
+});
+test('разговоры не путаются: у каждого свои правки и черновики', needFf, async () => {
   await join(); await join(777002, 'Умар');
   await say({ text: WISH });
   const mineId = last().id;
   await say({ text: WISH }, ALI);
   const his = last().id;
-  await press(key(ALI, 'w'), ALI);
-  asked = []; answers = [{ ...BUS, title: 'Заголовок владельца' }];
+  assert.deepEqual([ch.getPost(mineId).author, ch.getPost(his).author], ['', String(ALI)]);
+  await press(`s:${his}`, 777002);
+  assert.match(sentTo(777002), /Готовит: Али \(@ali_mecca\)/);
+  answers = [{ ...BUS, title: 'Заголовок владельца' }];
   await say({ text: 'поменяй заголовок' });
-  assert.equal(ch.getPost(mineId).title, 'Заголовок владельца', 'правка владельца — к его посту, а не к присланному');
+  assert.equal(ch.getPost(mineId).title, 'Заголовок владельца');
   assert.equal(ch.getPost(his).title, BUS.title);
-  calls = [];
-  for (const k of ['e', 'n', 'x', 's', 'w', 'g']) { await press(`${k}:${mineId}`, ALI); await press(`${k}:${his}`, 777002); }
-  assert.deepEqual([ch.getPost(mineId).status, ch.getPost(his).status], ['pending', 'pending'], 'чужие посты не трогает');
-  assert.equal(calls.some((c) => /^send/.test(c.method)), false, 'и не видит');
-  await say({ text: '/queue' }, ALI);
-  assert.doesNotMatch(sentTo(ALI), /Заголовок владельца/);
+  await press(`x:${his}`);
+  assert.match(sentTo(ALI), /решено не выпускать/);
   answers = [byRubric];
   await Promise.all([say({ photo: [{ file_id: 'a' }] }, ALI), say({ photo: [{ file_id: 'b' }] }, 777002)]);
   assert.match(sentTo(ALI), /Принял: фото/); assert.match(sentTo(777002), /Принял: фото/);
   assert.equal(db.kvGet(`channel_tg:${ALI}`).draft.items.length, 1);
 });
-test('владелец разрешает выпускать самому, забирает право и закрывает доступ', needFf, async () => {
+test('доступ закрывают кнопкой; владельца и себя убрать нельзя', needFf, async () => {
   await join();
-  for (const t of ['/week', '/post', '/stop', '/go', '/people']) await say({ text: t }, ALI);
-  assert.equal(ch.paused(), false);
-  assert.equal((sentTo(ALI).match(/только для владельца/g) || []).length, 5);
-  await press(`py:${ALI}`, ALI);
-  assert.equal(config().tgChannel.people[0].publish, false, 'сам себе прав не даст');
-  await press(`py:${ALI}`);
+  await press('i:0', ALI);
+  const code = /start=(p-\w+)/.exec(sentTo(ALI))[1];
+  await say({ text: `/start ${code}` }, 777002);
+  assert.match(texts(), /новый человек: М\. Приглашение от: Али \(@ali_mecca\)/, 'владелец знает, кто кого позвал');
+  await say({ text: '/people' }, ALI);
+  assert.match(sentTo(ALI), /владелец/);
+  assert.equal(keysFor(ALI).some((k) => k === `p:${OWNER}` || k === `p:${ALI}`), false);
+  await press(`pd:${OWNER}`, ALI); await press(`pd:${ALI}`, ALI);
+  assert.equal(config().tgChannel.ownerChatId, String(OWNER));
+  assert.equal(config().tgChannel.people.length, 2);
+  await press('pd:777002', ALI);
+  assert.match(texts(), /Али \(@ali_mecca\): закрыт доступ к боту, М/);
   await say({ text: WISH }, ALI);
-  calls = [];
-  await press(`P:${last().id}:${ch.versionOf(last())}`, ALI);
-  assert.equal(toChannel().length, 1);
-  assert.match(texts(), /Али \(@ali_mecca\): вышел пост/);
-  await press(`pn:${ALI}`);
-  await say({ text: `Новый пост. ${WISH}` }, ALI);
-  await press(`P:${last().id}`, ALI);
-  assert.equal(last().status, 'pending');
   await say({ photo: [{ file_id: 'a' }] }, ALI);
   const file = db.kvGet(`channel_tg:${ALI}`).draft.items[0].file;
-  await press(`pd:${ALI}`);
+  await press(`p:${ALI}`); assert.equal(config().tgChannel.people.length, 1, 'сначала спрашивает');
+  await press(key(OWNER, 'pd'));
+  assert.deepEqual(config().tgChannel.people, []);
   assert.equal(fs.existsSync(file), false);
   assert.equal(db.kvGet(`channel_tg:${ALI}`), null);
   calls = []; asked = [];
   await say({ text: WISH }, ALI); await press(`x:${last().id}`, ALI);
   assert.equal(asked.length, 0);
-  assert.equal(last().status, 'pending', 'пост остался владельцу');
+  assert.equal(last().status, 'pending', 'пост остался');
   assert.equal(sentTo(ALI), '');
 });
-test('подтверждённый владельцем пост автор уже не меняет; отказ и лимит — понятными словами', needFf, async () => {
-  await join();
-  await say({ text: WISH }, ALI);
-  const p = last();
-  await press(key(ALI, 'w'), ALI);
-  await press(key(OWNER, 'a'));
-  assert.match(sentTo(ALI), /подтверждён\. Выйдет: /);
-  for (const k of ['x', 'n', 'e', 'u', 'w']) await press(`${k}:${p.id}`, ALI);
-  await say({ text: 'короче' }, ALI);
-  assert.equal(last().status, 'approved');
-  assert.match(sentTo(ALI), /владелец уже подтвердил/);
-  await press(`x:${p.id}`);
-  assert.match(sentTo(ALI), /решил не выпускать/);
-  for (let i = 0; i < 9; i++) db.run("INSERT INTO tg_posts(rubric, title, text, author, status, created_at) VALUES('own', 'x', 'x', ?, 'skipped', ?)", String(ALI), Date.now());
-  asked = [];
-  await say({ text: `Новый пост. ${WISH}` }, ALI);
-  assert.equal(asked.length, 0);
-  assert.match(sentTo(ALI), /10 постов/);
-});
-test('панель: люди, приглашение, права', needFf, async () => {
+test('панель: люди, приглашение, новости остальным', needFf, async () => {
   const { channelRoutes } = await import('../src/tgchannel/web.mjs');
   const R = {}, err = (s, m) => Object.assign(new Error(m), { status: s });
   channelRoutes((m, p, fn) => { R[`${m} ${p}`] = fn; }, err);
   assert.match(R['POST /api/tg-channel/invite']().link, /^https:\/\/t\.me\/haramain_channel_bot\?start=p-[0-9a-f]{18}$/);
   await join();
-  const act = (id, a) => R['POST /api/tg-channel/people/:id/:act'](null, { id: String(id), act: a });
-  act(ALI, 'publish');
   const d = R['GET /api/tg-channel']();
-  assert.deepEqual(d.people, [{ id: String(ALI), name: 'Али (@ali_mecca)', publish: true }]);
+  assert.deepEqual(d.people, [{ id: String(ALI), name: 'Али (@ali_mecca)' }]);
   assert.equal(JSON.stringify(d).includes('p-'), false, 'коды приглашений наружу не идут');
-  act(ALI, 'prepare');
   await say({ text: WISH }, ALI);
-  const one = () => R['GET /api/tg-channel']().coming[0];
-  assert.deepEqual([one().from, one().asked], ['Али (@ali_mecca)', false]);
-  await press(key(ALI, 'w'), ALI);
-  assert.equal(one().asked, true);
-  await R['POST /api/tg-channel/post/:id/:act'](null, { id: last().id, act: 'publish' }, { v: one().v });
-  assert.match(sentTo(ALI), /вышел в канале/);
-  act(ALI, 'remove');
-  assert.throws(() => act(ALI, 'remove'), /уже закрыт/);
+  const one = R['GET /api/tg-channel']().coming[0];
+  assert.equal(one.from, 'Али (@ali_mecca)');
+  await R['POST /api/tg-channel/post/:id/:act'](null, { id: last().id, act: 'publish' }, { v: one.v });
+  assert.match(sentTo(ALI), /вышел пост/);
+  R['POST /api/tg-channel/pause'](null, {}, { on: true }); await sleep(5);
+  assert.match(sentTo(ALI), /канал остановлен/);
+  R['POST /api/tg-channel/people/:id/remove'](null, { id: String(ALI) });
+  assert.throws(() => R['POST /api/tg-channel/people/:id/remove'](null, { id: String(ALI) }), /уже закрыт/);
   assert.deepEqual(R['GET /api/tg-channel']().people, []);
+});
+test('канал подключает и приглашённый, посторонний — нет', async () => {
+  await join();
+  patchConfig({ tgChannel: { chatId: '', title: '' } });
+  const add = (from) => bot.handleChannelUpdate({ my_chat_member: { chat: { id: Number(CHAN), type: 'channel', title: 'Отели Харамейн' }, from: { id: from }, new_chat_member: rights } });
+  calls = [];
+  await add(42);
+  assert.equal(calls.length, 0);
+  await add(ALI);
+  assert.match(sentTo(ALI), /Подключить канал/); assert.equal(texts(), '');
+  await press(`c:${CHAN}`, ALI);
+  assert.equal(config().tgChannel.chatId, CHAN);
+  assert.match(texts(), /подключён канал «Отели Харамейн»/);
 });
 test('чужой человек бота не трогает и писем не получает', async () => {
   const p = await make();

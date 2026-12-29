@@ -132,7 +132,7 @@ export function defaults() {
     // Telegram-канал с отелями (src/tgchannel/): свой бот, посты без цен и призывов, выходят только после одобрения владельца
     tgChannel: {
       token: '', botUsername: '', ownerChatId: '', ownerName: '', bindCode: crypto.randomBytes(5).toString('hex'),
-      people: [],                            // кому ещё доступен бот: { id, name, username, publish }. Готовят посты; publish — могут выпускать свои сами
+      people: [],                            // кого владелец пригласил в бота: { id, name, username }. Права такие же, как у владельца
       chatId: '', title: '', username: '',   // сам канал: заполняется, когда владелец подключил его кнопкой
       name: 'Отели Харамейн',                // имя на обложке, пока канал не подключён
       paused: false,                         // «Стоп»: ничего не публикуем

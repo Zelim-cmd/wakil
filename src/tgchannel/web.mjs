@@ -8,12 +8,12 @@ import { saveUpload } from '../studio/web.mjs';
 import { docProblem } from '../documents.mjs';
 import * as ch from './posts.mjs';
 import { MAX_FILE, materialDir, materialFile, kindOfFile, dropFiles } from './material.mjs';
-import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sendBatch, channelPeople, personName, invitePerson, setPersonPublish, removePerson, tellAuthor } from './bot.mjs';
+import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sendBatch, channelPeople, personName, invitePerson, removePerson, postNews, pauseNews } from './bot.mjs';
 
 const forClient = (p) => {
   const c = ['pending', 'approved'].includes(p.status) ? ch.checkNow(p) : { hard: [], soft: [] };
   const own = p.rubric === ch.OWN, video = ch.leadVideo(p), url = (i) => (i.file && fs.existsSync(i.file) ? `/api/tg-channel/media/${p.id}/${p.material.items.indexOf(i)}` : '');
-  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video) } : null, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '', asked: !p.author || p.asked === ch.versionOf(p),
+  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video) } : null, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '',
     rubric: ch.rubricLabel(p.rubric), title: p.title, html: ch.postHtml(p), rich: ch.richOn(), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
@@ -25,7 +25,7 @@ export function channelRoutes(route, httpError) {
   route('GET', '/api/tg-channel', () => {
     const { token, bindCode, people, ...settings } = ch.channelCfg();
     return {
-      people: channelPeople().map((x) => ({ id: x.id, name: personName(x.id), publish: !!x.publish })),
+      people: channelPeople().map((x) => ({ id: x.id, name: personName(x.id) })),
       settings: { ...settings, hasToken: !!token }, bot: channelBotStatus(), paused: ch.paused(), making: batching || ch.makingNow(), batch: kvGet('channel_batch', null),
       coming: ch.comingPosts().map(forClient), done: ch.donePosts(12).map(forClient),
       rubrics: Object.entries(ch.RUBRICS).map(([key, r]) => ({ key, ...r, problem: ch.rubricProblem(key) })),
@@ -62,15 +62,11 @@ export function channelRoutes(route, httpError) {
   route('POST', '/api/tg-channel/unbind', () => { unbindChannelBot(); return { ok: true }; });
   route('POST', '/api/tg-channel/connect', async (q, p, b) => done(await connectChannel(b?.chat)));
   route('POST', '/api/tg-channel/disconnect', () => { patchConfig({ tgChannel: { chatId: '', title: '', username: '' } }); return { ok: true }; });
-  route('POST', '/api/tg-channel/pause', (q, p, b) => { ch.setPaused(!!b?.on); return { ok: true }; });
+  route('POST', '/api/tg-channel/pause', (q, p, b) => { ch.setPaused(!!b?.on); pauseNews(!!b?.on); return { ok: true }; });
 
-  // кому ещё доступен бот: приглашает и меняет права только владелец
+  // кого пригласили в бота: права у всех одни
   route('POST', '/api/tg-channel/invite', () => done(invitePerson()));
-  route('POST', '/api/tg-channel/people/:id/:act', (q, p) => {
-    if (p.act === 'remove') return done(removePerson(p.id));
-    if (!['publish', 'prepare'].includes(p.act)) throw httpError(404, 'Нет такого действия');
-    return done(setPersonPublish(p.id, p.act === 'publish'));
-  });
+  route('POST', '/api/tg-channel/people/:id/remove', (q, p) => done(removePerson(p.id)));
 
   route('POST', '/api/tg-channel/batch', () => {
     if (batching) throw httpError(400, 'Пачка уже собирается');
@@ -129,7 +125,7 @@ export function channelRoutes(route, httpError) {
     if (!act) throw httpError(404, 'Нет такого действия');
     const r = done(await act(p.id, String(b?.v || '')));
     const news = { approve: ['approved', r.slot && ch.whenText(r.slot)], publish: ['published', r.link], skip: ['skipped'], unapprove: ['unapproved'] }[p.act];
-    if (news) await tellAuthor(p.id, ...news);
+    if (news) await postNews(p.id, ...news);
     return r;
   });
   route('POST', '/api/tg-channel/hotel/:id', (q, p, b) => { ch.setHotelFacts(p.id, b?.facts); return { ok: true }; });
