@@ -182,7 +182,7 @@ export const POST_SCHEMA = {
     text: { type: 'string', description: 'текст поста без заголовка, абзацы через пустую строку, без разметки' },
     hotels: { type: 'array', items: { type: 'string' }, description: 'названия отелей из поста, ровно как в карточках; пусто, если пост не об отелях' },
     cover: { type: 'string', description: 'надпись на обложке: до 45 знаков' },
-    rows: { type: 'array', description: 'строки на обложке, до трёх', items: { type: 'object', properties: { label: { type: 'string', description: 'подпись, до 18 знаков' }, value: { type: 'string', description: 'до 16 знаков, лучше число' } }, required: ['label', 'value'] } },
+    rows: { type: 'array', description: 'строки на обложке, до трёх', items: { type: 'object', properties: { label: { type: 'string', description: 'подпись, до 18 знаков' }, value: { type: 'string', description: 'до 20 знаков, лучше число' } }, required: ['label', 'value'] } },
     questions: { type: 'array', items: { type: 'string' }, description: 'владельцу: каких фактов не хватило (0-3 коротких вопроса)' },
   },
   required: ['title', 'text', 'hotels', 'cover', 'rows', 'questions'],
@@ -222,7 +222,7 @@ const TASK = {
 
 В часы намаза. (Что мешает на этой дороге и что с этим делать, если это есть в фактах.)
 НА ОБЛОЖКЕ: название отеля программа поставит сама. cover - подпись под ним, без названия отеля и без минут: какая это дорога («Туда вниз, обратно в гору»). rows оставь пустым.`,
-  who: `ЗАДАНИЕ: рубрика «Кому какой отель». Возьми одну жизненную ситуацию: едете впятером, с пожилыми родителями, с детьми, хотите готовить сами, нужен завтрак в отеле, хотите жить ближе. Подбери два-три отеля, которые в неё подходят по фактам и при этом чем-то отличаются: дорогой, размером номеров, питанием. Одинаковые рядом не ставь. При прочих равных бери те, у которых есть фото для обложки; о фото в посте не пиши.
+  who: `ЗАДАНИЕ: рубрика «Кому какой отель». Возьми одну жизненную ситуацию: едете впятером, с пожилыми родителями, с детьми, хотите готовить сами, нужен завтрак в отеле, хотите жить ближе. Подбери два-три отеля, которые в неё подходят по фактам и при этом чем-то отличаются: дорогой, размером номеров, питанием. Одинаковые рядом не ставь. Бери прежде всего отели, у которых есть фото для обложки: нет фото хотя бы у одного - обложка выйдет без снимков. О фото в посте не пиши.
 ПОРЯДОК: первый абзац - одна-две фразы о ситуации. Дальше каждому отелю свой абзац: он начинается с названия ровно как в карточке и точки, потом две-три короткие фразы, что здесь иначе, чем у соседей. Последний абзац начинается со слова «Коротко:» и одной фразой говорит, какой в каком случае брать: сначала желание читателя («хотите ближе», «едете большой семьёй»), потом отель. Желания разные, свойства номера заново не перечисляй; отель, который ничем не выигрывает, в этой фразе можно не называть. Не приписывай одному отелю то, что по карточкам есть и у соседа: если завтрак или ифтар входит в двух отелях, выбор между ними не в питании. Не говори, что других таких отелей нет: ты видишь не все.
 ОБРАЗЕЦ (бери манеру, а не факты)
 Впятером в одном номере
@@ -244,7 +244,7 @@ const TASK = {
 Ранний заезд отель даёт, только если номер уже свободен, поэтому обещать его заранее никто не может.
 
 Совет: оставьте вещи на стойке и сразу идите на умру.
-НА ОБЛОЖКЕ: cover - вопрос коротко. rows - до трёх строк с датами или числами из ответа, например label «Заезд», value «с N:00». Если пост о том, сколько ночей можно взять, строка - это отрезок времени: label - его даты или число ночей («8-27 февраля», «Последние 10 ночей»), value - как его продают («любое число ночей», «обычно все вместе»). Нечего вынести - пусто.`,
+НА ОБЛОЖКЕ: cover - вопрос коротко. rows - до трёх строк с датами или числами из ответа, например label «Заезд», value «с N:00». Если пост о том, сколько ночей можно взять, строка - это отрезок времени: label - его даты или число ночей («8-27 февраля», «Последние 10 ночей»), value - как его продают («любое число ночей», «обычно все вместе»). Если в фактах «большинство», а не «все», слово «обычно» обязательно. Нечего вынести - пусто.`,
 };
 
 function buildSystem() {
@@ -309,7 +309,7 @@ async function compose({ rubric, hotels, words = [], previous = null }) {
   const recent = all("SELECT title FROM tg_posts WHERE status != 'skipped' ORDER BY id DESC LIMIT 14").map((r) => r.title);
   if (recent.length && !previous) parts.push(`УЖЕ ПИСАЛИ (эти темы не повторяй)\n${recent.map((t) => `• ${t}`).join('\n')}`);
   if (previous) parts.push(`ТЕКСТ СЕЙЧАС\n${fullText(previous)}`);
-  if (words.length) parts.push(`СЛОВА ВЛАДЕЛЬЦА ОБ ЭТОМ ПОСТЕ (последние важнее)\n${words.map((w) => `• ${w}`).join('\n')}${previous ? '\n\nВыполни последнюю просьбу, остальное оставь как есть.' : ''}`);
+  if (words.length) parts.push(`СЛОВА ВЛАДЕЛЬЦА ОБ ЭТОМ ПОСТЕ (последние важнее)\n${words.map((w) => `• ${w}`).join('\n')}${previous ? '\n\nВыполни последнюю просьбу, остальное оставь как есть. Если из-за неё сменились отели, перепиши под них вступление, вывод «Коротко» и надпись на обложке.' : ''}`);
   const system = buildSystem();
   const call = (prompt) => ask({ purpose: 'channel', system, prompt, schema: POST_SCHEMA, smart: true, timeoutMs: 240000, maxTokens: 3000 });
   /** Ответ ИИ → пост: почистить, оставить только настоящие отели, проверить. */
@@ -321,7 +321,7 @@ async function compose({ rubric, hotels, words = [], previous = null }) {
     const [first, ...rest] = text.split(/\n\s*\n/);
     if (rest.length && first.length < 70 && !/[.!?:…]$/.test(first.trim()) && !namedIn(first, pool).length) text = rest.join('\n\n');
     const list = pick ? [...new Set((d.hotels || []).flatMap((n) => pool.filter((h) => hotelKey(h.name) === hotelKey(n))))].slice(0, 4) : hotels;
-    let rows = (Array.isArray(d.rows) ? d.rows : []).map((x) => ({ label: cut(x?.label, 24), value: cut(x?.value, 16) })).filter((x) => x.label).slice(0, 4);
+    let rows = (Array.isArray(d.rows) ? d.rows : []).map((x) => ({ label: cut(x?.label, 24), value: cut(x?.value, 20) })).filter((x) => x.label).slice(0, 4);
     if (rubric === 'honest' || rubric === 'road') rows = [];
     // на обложке — отели из текста и только с их названиями
     if (rubric === 'who') {
@@ -421,7 +421,8 @@ async function paint(id, pick) {
   update('tg_posts', id, { cover: out, cover_photo: pick });
   return true;
 }
-const repaint = async (id) => { const p = getPost(id), list = await photoList(p); return paint(id, list.includes(p.cover_photo) && p.cover ? p.cover_photo : list[0]); };
+/** Перерисовать с тем же фото; fresh — отели сменились, фото выбираем заново. */
+const repaint = async (id, fresh = false) => { const p = getPost(id), list = await photoList(p); return paint(id, !fresh && list.includes(p.cover_photo) && p.cover ? p.cover_photo : list[0]); };
 /** Следующее фото по кругу; последний вариант — без фото. */
 export async function nextPhoto(id) {
   const p = getPost(id);
@@ -544,7 +545,7 @@ export function revisePost(id, words) {
     // пока ИИ писал, владелец мог одобрить пост — тогда не трогаем
     const n = run("UPDATE tg_posts SET hotel_ids = ?, title = ?, text = ?, rows = ?, cover_title = ?, words = ?, questions = ?, error = '' WHERE id = ? AND status = 'pending'", JSON.stringify(r.hotels.map((h) => h.id)), r.title, r.text, JSON.stringify(r.rows), r.cover_title, JSON.stringify(said), JSON.stringify(r.questions), p.id).changes;
     if (!n) return GONE;
-    await repaint(p.id);
+    await repaint(p.id, r.hotels.map((h) => h.id).join() !== p.hotelIds.join());
     return { ok: true, id: p.id };
   });
 }

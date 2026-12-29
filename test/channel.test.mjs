@@ -213,7 +213,16 @@ test('сравнение: фото только если они есть у ка
   assert.equal(p.cover_photo, '', 'у Manazel Ajyad годного фото нет');
   const id = db.insert('hotel_media', { hotel_id: ajyad, path: photo, kind: 'image', ok: 1, created_at: 1 });
   assert.equal((await make({ rubric: 'who', hotelIds: [] })).cover_photo, '#0');
+  // владелец сменил отель без фото на отель с фото — обложка тоже меняется
   db.run('DELETE FROM hotel_media WHERE id = ?', id);
+  const dar = db.insert('hotels', { name: 'Dar Test', city: 'makkah', distance: '9 минут пешком', active: 1, updated_at: 1 });
+  db.insert('hotel_media', { hotel_id: dar, path: photo, kind: 'image', ok: 1, created_at: 1 });
+  answers = [{ ...WHO, hotels: ['Elaf Kinda', 'Dar Test'], text: 'Elaf Kinda. Идти 5 минут.\n\nDar Test. Идти 9 минут.', rows: [] }];
+  assert.ok((await ch.revisePost(p.id, 'Вместо Manazel Ajyad возьми Dar Test')).ok);
+  const q = ch.getPost(p.id);
+  assert.deepEqual([q.hotelIds, q.cover_photo], [[kinda, dar], '#0']);
+  db.run('DELETE FROM hotel_media WHERE hotel_id = ?', dar);
+  db.run('DELETE FROM hotels WHERE id = ?', dar);
 });
 test('все виды обложки рисуются, даже с очень длинными словами', needFf, async () => {
   const long = 'Очень длинное название отеля '.repeat(4), brand = 'Канал'.repeat(9), item = { label: long, value: 'любое число ночей', photo };
