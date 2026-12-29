@@ -165,15 +165,18 @@ CREATE TABLE IF NOT EXISTS hotel_media (          -- фото и видео от
   sha TEXT DEFAULT '', created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hotel_media_h ON hotel_media(hotel_id);
-CREATE TABLE IF NOT EXISTS channel_posts (        -- посты об отелях для Telegram-канала: черновики владельцу, в канал уходят только по его кнопке (src/tgchannel.mjs)
-  id INTEGER PRIMARY KEY, hotel_id INTEGER NOT NULL,
-  text TEXT NOT NULL, footer TEXT DEFAULT '', media_id INTEGER,
-  words TEXT DEFAULT '[]', questions TEXT DEFAULT '[]',   -- что просил владелец; чего ИИ не нашёл в карточке
-  status TEXT DEFAULT 'pending',                  -- pending | publishing | published | skipped
+CREATE TABLE IF NOT EXISTS tg_posts (             -- посты Telegram-канала: выходят только после «Одобрить» владельца
+  id INTEGER PRIMARY KEY, rubric TEXT NOT NULL,   -- honest | who | road | season
+  hotel_ids TEXT DEFAULT '[]', title TEXT NOT NULL, text TEXT NOT NULL,
+  cover_title TEXT DEFAULT '', rows TEXT DEFAULT '[]',    -- что написано на обложке
+  photo TEXT DEFAULT '', cover TEXT DEFAULT '', cover_photo TEXT DEFAULT '',   -- фото от владельца; готовая обложка; какое фото на ней
+  words TEXT DEFAULT '[]', questions TEXT DEFAULT '[]',   -- что просил владелец; чего ИИ не нашёл в фактах
+  status TEXT DEFAULT 'pending',                  -- pending | approved | publishing | published | skipped
+  slot INTEGER, reminded INTEGER DEFAULT 0, error TEXT DEFAULT '',             -- когда выйдет; почему не вышел
   chat_id TEXT DEFAULT '', message_id INTEGER, link TEXT DEFAULT '',
-  tg_msg INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER
+  created_at INTEGER NOT NULL, decided_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS channel_posts_h ON channel_posts(hotel_id, status);
+CREATE INDEX IF NOT EXISTS tg_posts_s ON tg_posts(status, slot);
 CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
   id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
   status TEXT DEFAULT 'open',                     -- draft (ждёт «да» владельца) | open (собираем предложения) | summarized (сводка у владельца) | closed
@@ -245,6 +248,8 @@ export function openDb(file) {
   ensureColumn('contacts', 'hold_until', 'INTEGER DEFAULT 0');
   // на сколько человек «номер» из прайса; фото из прайса: ok = 0 — ждёт проверки владельца, -1 — не подошло
   ensureColumn('hotels', 'room_size', "TEXT DEFAULT ''");
+  // факты для постов в канале: клиентскому боту не показываем
+  ensureColumn('hotels', 'channel_facts', "TEXT DEFAULT ''");
   ensureColumn('hotel_media', 'ok', 'INTEGER DEFAULT 1');
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');

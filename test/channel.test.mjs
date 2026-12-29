@@ -1,4 +1,4 @@
-// Посты для Telegram-канала: Telegram и ИИ подменены.
+// Telegram-канал с отелями: Telegram и ИИ подменены, обложки рисует настоящий ffmpeg (нет его — эти проверки пропускаются).
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,249 +7,417 @@ import path from 'node:path';
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-channel-'));
 process.env.WAKIL_DATA = DIR;
-const { loadConfig, patchConfig, config, paths } = await import('../src/config.mjs');
+const { loadConfig, patchConfig, config, paths, publicConfig } = await import('../src/config.mjs');
 const db = await import('../src/db.mjs');
 const { setMockAi } = await import('../src/ai/providers.mjs');
-const { saveHotel } = await import('../src/knowledge.mjs');
+const { saveHotel, hotelsText } = await import('../src/knowledge.mjs');
 const { addHotelMedia } = await import('../src/media.mjs');
-const ch = await import('../src/tgchannel.mjs');
-const tg = await import('../src/telegram.mjs');
+const { runFf, probe, ffmpegStatus } = await import('../src/studio/ffmpeg.mjs');
+const ch = await import('../src/tgchannel/posts.mjs');
+const bot = await import('../src/tgchannel/bot.mjs');
+const { textWidth, drawCover } = await import('../src/tgchannel/cover.mjs');
 
-const OWNER = '555000', CHAN = '-1001234567890', FOOTER = 'Забронировать: wa.me/79990000000';
+const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' };
+const OWNER = 555000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
+const HOUR = 3600000, DAY = 24 * HOUR;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let calls = [], asked = [], answers = [], n = 100, failWith = null, rights = { status: 'administrator', can_post_messages: true };
-let good, old, bare;
-const POST = 'Hilton Suites, Мекка\n\nУдобен семьям: до мечети 300 м.\n4-местный номер — 450 SAR за ночь.';
+let kinda, ajyad, old, bare, madinah, photo;
+
+const HONEST = { title: 'Elaf Kinda: близко, но подъехать трудно', text: 'Elaf Kinda стоит на улице Ибрахим аль-Халиль. До Харама около 360 м, это 5 минут пешком.\n\nНа машине к отелю подъехать неудобно, чемоданы лучше брать на колёсах.', hotels: ['Elaf Kinda'], cover: 'Elaf Kinda', rows: [], questions: [] };
+const ROAD = { ...HONEST, title: 'Как идти от Elaf Kinda', text: 'От Elaf Kinda до Харама около 360 м. Дорога занимает 5 минут, перед намазом из-за толпы дольше.' };
+const WHO = { title: 'Впятером в одном номере', text: 'Номер на пятерых есть не в каждом отеле.\n\nElaf Kinda. До Харама 5 минут пешком.\n\nManazel Ajyad. Идти 7-10 минут, обратно в гору.', hotels: ['Elaf Kinda', 'Manazel Ajyad'], cover: 'Впятером в одном номере', rows: [{ label: 'Elaf Kinda', value: '5 мин' }], questions: [] };
+const SEASON = { title: 'Во сколько заселяют', text: 'В отелях Мекки заезд обычно с 16:00. Приехали раньше - вещи можно оставить на стойке.', hotels: [], cover: 'Во сколько заселяют', rows: [{ label: 'Заезд', value: 'с 16:00' }], questions: [] };
+// для «Дороги» программа сама берёт отель, о котором ещё не писали: отвечаем про тот, чья карточка в задании
+const road = (o) => (/Название: Manazel Ajyad/.test(o.prompt) ? { ...ROAD, title: 'Как идти от Manazel Ajyad', text: 'От Manazel Ajyad до Харама 7-10 минут пешком, обратно в гору.' } : ROAD);
+const byRubric = (o) => (/«Отель честно»/.test(o.prompt) ? HONEST : /«Дорога до Харама»/.test(o.prompt) ? road(o) : /«Кому какой отель»/.test(o.prompt) ? WHO : SEASON);
 
 before(async () => {
   loadConfig();
-  patchConfig({ telegram: { token: 'TEST', ownerChatId: OWNER }, tgChannel: { chatId: CHAN, title: 'Отели', username: 'hotels_ch', footer: FOOTER } });
   db.openDb(paths.db);
-  good = saveHotel({ name: 'Hilton Suites', city: 'makkah', stars: 5, distance: '300 м', description: 'Завтрак включён', prices: '2-местный 350 SAR за ночь\n4-местный 450 SAR за ночь', prices_until: '2099-03-31', private_note: 'комиссия 777, звонить Али', active: 1 });
-  old = saveHotel({ name: 'Anjum', city: 'makkah', stars: 5, distance: '500 м', prices: '2-местный 900 SAR за ночь', prices_until: '2020-01-01', active: 1 });
-  bare = saveHotel({ name: 'Taiba Front', city: 'madinah', distance: '100 м', active: 1 });
-  addHotelMedia(good, Buffer.from('photo-1')); addHotelMedia(good, Buffer.from('photo-2')); addHotelMedia(good, Buffer.from('not-checked'), { ok: 0 });
-  tg.setTelegramApi(async (method, params) => {
+  patchConfig({ business: { ramadan: { from: '2027-02-08', lastFrom: '2027-02-27', to: '2027-03-09' } }, tgChannel: { token: TOKEN, ownerChatId: String(OWNER), chatId: CHAN, title: 'Отели Харамейн', username: '', whatsapp: '79990000000', telegram: 'haramain_irs', facts: 'Заезд в отелях Мекки обычно с 16:00' } });
+  kinda = saveHotel({ name: 'Elaf Kinda', city: 'makkah', stars: 5, distance: 'около 360 м, 5 минут пешком', description: 'Улица Ибрахим аль-Халиль', prices: 'двухместный 2 350 SAR за ночь, 4-местный 3100 SAR\nзавтрак 65 SAR', prices_until: '2099-03-31', private_note: 'комиссия 777, звонить Али', active: 1 });
+  ajyad = saveHotel({ name: 'Manazel Ajyad', city: 'makkah', stars: 3, distance: '7-10 минут пешком', description: 'обратно в гору', active: 1 });
+  old = saveHotel({ name: 'Anjum', city: 'makkah', stars: 5, prices: 'двухместный 900 SAR, номера на 6 человек', prices_until: '2020-01-01', description: 'Есть лифты', active: 1 });
+  bare = saveHotel({ name: 'Nawazi Towers', city: 'makkah', active: 1 });
+  madinah = saveHotel({ name: 'Taiba Front', city: 'madinah', distance: '100 м', active: 1 });
+  ch.setHotelFacts(kinda, 'На машине к отелю подъехать неудобно, это 5 минут пешком от стоянки'); ch.setHotelFacts(ajyad, 'Дорога обратно в гору');
+  if (FF) {
+    photo = path.join(DIR, 'big.jpg');
+    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x960', '-frames:v', '1', photo]);
+    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=400x300', '-frames:v', '1', path.join(DIR, 'small.jpg')]);
+    addHotelMedia(kinda, fs.readFileSync(photo));
+    addHotelMedia(kinda, fs.readFileSync(path.join(DIR, 'small.jpg')));
+    addHotelMedia(ajyad, Buffer.concat([fs.readFileSync(photo), Buffer.from('x')]), { ok: 0 });
+  }
+  bot.setChannelTelegramApi(async (method, params) => {
     if (method === 'getUpdates') { await sleep(50); return []; }
+    if (method === 'download') return fs.readFileSync(photo || path.join(DIR, 'config.json'));
     calls.push({ method, params });
-    if (failWith && String(params.chat_id) === CHAN) throw failWith;
-    if (method === 'getMe') return { id: 1, username: 'wakil_test_bot' };
-    if (method === 'getChat') return params.chat_id === '@people' ? { id: -5, type: 'supergroup', title: 'Люди' } : { id: Number(CHAN), type: 'channel', title: 'Отели', username: 'hotels_ch' };
+    if (failWith && String(params.chat_id) === CHAN && method === 'sendPhoto') throw failWith;
+    if (method === 'getMe') return { id: 1, username: 'haramain_channel_bot' };
+    if (method === 'getFile') return { file_path: 'photos/a.jpg' };
+    if (method === 'getChat') return params.chat_id === '@people' ? { id: -5, type: 'supergroup', title: 'Люди' } : { id: Number(CHAN), type: 'channel', title: 'Отели Харамейн' };
     if (method === 'getChatMember') return rights;
     if (method === 'sendMessage' || method === 'sendPhoto') return { message_id: n++ };
     return true;
   });
-  setMockAi(async (o) => { asked.push(o); const a = answers.length > 1 ? answers.shift() : answers[0]; return a.ok === false ? a : { ok: true, data: { questions: [], ...(typeof a === 'string' ? { text: a } : a) } }; });
-  await tg.syncTelegram();
+  setMockAi(async (o) => { asked.push(o); const a = answers.length > 1 ? answers.shift() : answers[0]; const d = typeof a === 'function' ? a(o) : a; return d.ok === false ? d : { ok: true, data: d }; });
+  await bot.syncChannelBot();
 });
-after(async () => { tg.stopTelegram(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
-beforeEach(() => { calls = []; asked = []; answers = [POST]; failWith = null; db.run('DELETE FROM channel_posts'); });
+after(async () => { bot.stopChannelBot(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
+beforeEach(() => { calls = []; asked = []; answers = [byRubric]; failWith = null; db.run('DELETE FROM tg_posts'); db.kvSet('channel_tg', { links: {}, await: null, photo: '', offer: null }); patchConfig({ tgChannel: { paused: false } }); });
 
-const press = (data) => tg.handleUpdate({ callback_query: { id: 'q', data, from: { id: Number(OWNER) }, message: { message_id: 1, chat: { id: Number(OWNER) } } } });
-const say = (o) => tg.handleUpdate({ message: { message_id: n++, chat: { id: Number(OWNER), type: 'private' }, from: { first_name: 'М' }, ...o } });
-const toChannel = () => calls.filter((c) => /^send(Message|Photo)$/.test(c.method) && String(c.params.chat_id) === CHAN);
-const texts = () => calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === OWNER).map((c) => c.params.text).join('\n');
-const buttonsOf = (c) => (c.params.buttons || c.params.reply_markup?.inline_keyboard || []).flat().map((b) => b.text).join(' ');
-const last = () => db.get('SELECT * FROM channel_posts ORDER BY id DESC LIMIT 1');
+const press = (data, from = OWNER) => bot.handleChannelUpdate({ callback_query: { id: 'q', data, from: { id: from }, message: { message_id: 1, chat: { id: from } } } });
+const say = (o, from = OWNER) => bot.handleChannelUpdate({ message: { message_id: n++, chat: { id: from, type: 'private' }, from: { id: from, first_name: 'М' }, ...o } });
+const toChannel = () => calls.filter((c) => /^send/.test(c.method) && String(c.params.chat_id) === CHAN);
+const texts = () => calls.filter((c) => c.method === 'sendMessage' && String(c.params.chat_id) === String(OWNER)).map((c) => c.params.text).join('\n');
+const buttons = () => calls.flatMap((c) => (c.params.reply_markup?.inline_keyboard || []).flat());
+const last = () => ch.getPost(db.get('SELECT MAX(id) m FROM tg_posts').m);
 const hotel = (id) => db.get('SELECT * FROM hotels WHERE id = ?', id);
+const check = (p, hotels = [kinda], words = []) => ch.checkPost({ rubric: 'honest', rows: [], ...p }, { hotels: hotels.map(hotel), words });
+const make = async (o = {}) => { const r = await ch.makePost({ rubric: 'honest', hotelIds: [kinda], ...o }); assert.ok(r.ok, r.error); return ch.getPost(r.id); };
 
-test('/post с названием → черновик с фото и кнопками у владельца, в канал ничего', async () => {
-  await say({ text: '/post Hilton Suites' });
-  const p = last();
-  assert.equal(p.status, 'pending');
-  assert.ok(p.text.endsWith(FOOTER), 'строка владельца — последней');
-  assert.match(p.text, /Цены актуальны до 31 марта 2099\./, 'срок цены дописан');
-  const photo = calls.find((c) => c.method === 'sendPhoto');
-  assert.equal(photo.params.caption, p.text);
-  assert.match(buttonsOf(photo), /Опубликовать.*Изменить.*Не надо.*Другое фото/);
-  assert.equal(toChannel().length, 0);
-});
-
-test('личная заметка и устаревшая цена до ИИ не доходят', async () => {
-  await ch.draftPost(good);
-  assert.doesNotMatch(asked[0].system + asked[0].prompt, /777|Али/);
+// ---------- что ИИ знает ----------
+test('в ИИ не уходят цены, личная заметка и условия из просроченного прайса', async () => {
+  await make();
+  const all = asked.map((a) => a.system + a.prompt).join('\n');
+  assert.doesNotMatch(all, /2[\s ]?350|3100|\b65\b|777|Али\b|SAR/);
+  assert.match(all, /двухместный/, 'условия без сумм остаются');
   assert.equal(asked[0].purpose, 'channel');
-  answers = ['Anjum, Мекка\nДо мечети 500 м.'];
-  asked = [];
-  const r = await ch.draftPost(old);
-  assert.doesNotMatch(asked[0].prompt, /900/);
-  const note = ch.postNotes(ch.getPost(r.id));
-  assert.match(note.text, /срок вышел 1 января 2020/);
-  assert.equal(note.blocked, false);
+  assert.equal(ch.conditionsOf(hotel(old)), '', 'прайс просрочен — условий нет');
+  assert.match(ch.conditionsOf({ prices: 'люкс на 5 человек 1 200 SAR, с 01.02.2027 по 10.02.2027', prices_until: '2099-01-01' }), /на 5 человек.*01\.02\.2027/);
+});
+test('факты для канала видит редактор постов, но не клиентский бот', async () => {
+  ch.setHotelFacts(kinda, 'Лифты медленные перед намазом');
+  assert.match(ch.factsOf(hotel(kinda)), /Лифты медленные/);
+  assert.doesNotMatch(hotelsText(), /Лифты медленные/);
+  assert.doesNotMatch(hotelsText({ strict: true }), /Лифты медленные/);
+  ch.setHotelFacts(kinda, 'На машине к отелю подъехать неудобно');
+});
+test('Медина пока не участвует, отель без проверенных фактов не предлагается', () => {
+  const ids = ch.suggestHotels('honest').map((h) => h.id);
+  assert.deepEqual(ids.sort(), [kinda, ajyad].sort());
+  assert.deepEqual(ch.suggestHotels('road').map((h) => h.id), [ajyad], 'про дорогу известно только у него');
 });
 
-test('«Опубликовать» → пост в канале один раз, владельцу ссылка', async () => {
-  await tg.makePost(good);
-  const p = last();
-  await Promise.all([press(`z:${p.id}:ok`), press(`z:${p.id}:ok`)]);
-  await press(`z:${p.id}:ok`);
-  assert.equal(toChannel().length, 1);
-  assert.equal(toChannel()[0].params.caption, p.text);
-  assert.equal(last().status, 'published');
-  assert.match(texts(), /https:\/\/t\.me\/hotels_ch\/\d+/);
+// ---------- проверка текста ----------
+test('цена не проходит в любом виде, даже если её написал владелец', () => {
+  for (const s of ['Номер 2 350 SAR.', 'Номер от 2350 риалов.', 'Всего 25 000 рублей.', 'Номер 400 за ночь.', 'Стоит $90.']) assert.match(check({ title: 'Elaf Kinda', text: s }, [kinda], [s]).hard.join(), /цена/, s);
+});
+test('реклама и призывы не проходят', () => {
+  for (const s of ['Забронируйте сейчас', 'Успейте до Рамадана', 'Скидка на люксы', 'Недорогой отель', 'Самый дешёвый', 'Выгодно', 'Пишите нам', 'Лучшая цена', 'Осталось 3 номера', 'Акция на номера', 'Закажите номер']) assert.match(check({ title: 'Elaf Kinda', text: `Elaf Kinda. ${s}.` }).hard.join(), /реклам/, s);
+  for (const s of ['Чаще всего бронь идёт сразу на все ночи', 'Мы выбрали три отеля', 'Удобная дорога', 'Надёжный лифт', 'Утешение для уставших']) assert.deepEqual(check({ title: 'Elaf Kinda', text: `${s}.` }).hard, [], s);
+});
+test('ссылки и контакты — только кнопками', () => {
+  for (const s of ['https://a.ru', 't.me/haramain', '@haramain_irs', '+7 999 000-00-00']) assert.match(check({ title: 'Elaf Kinda', text: `Elaf Kinda ${s}` }).hard.join(), /ссылка/, s);
+});
+test('число не из карточки не проходит, и чужое число другому отелю не приписать', () => {
+  assert.match(check({ title: 'Elaf Kinda', text: 'До Харама 3 минуты.' }).hard.join(), /3/);
+  assert.match(check({ title: 'Elaf Kinda', text: 'До Харама три минуты.' }).hard.join(), /3/, 'и словами');
+  assert.deepEqual(check({ title: 'Elaf Kinda', text: 'До Харама пять минут.' }).hard, []);
+  const swap = { ...WHO, rubric: 'who', text: 'Elaf Kinda. Идти 7-10 минут.\n\nManazel Ajyad. Идти 5 минут.', rows: [] };
+  assert.match(check(swap, [kinda, ajyad]).hard.join(), /7, 10, 5/);
+  assert.match(check({ ...WHO, rubric: 'who', rows: [{ label: 'Manazel Ajyad', value: '5 мин' }] }, [kinda, ajyad]).hard.join(), /5/, 'и на обложке');
+  assert.deepEqual(check({ ...WHO, rubric: 'who' }, [kinda, ajyad]).hard, []);
+  assert.deepEqual(check({ title: 'Elaf Kinda', text: 'До рынка 4 минуты.' }, [kinda], ['до рынка 4 минуты']).hard, [], 'числу владельца верим');
+});
+test('отель не назван, текст длинный, религиозная тема', () => {
+  assert.match(check({ title: 'Хороший отель', text: 'Близко.' }).hard.join(), /нет названия/);
+  assert.match(check({ title: 'Elaf Kinda', text: 'а'.repeat(1000) }).hard.join(), /длиннее/);
+  assert.match(check({ title: 'Elaf Kinda', text: 'В хадисе сказано.' }).soft.join(), /религиозная/);
 });
 
-test('«Не надо» → в канал не уходит и потом', async () => {
-  await tg.makePost(good);
-  const { id } = last();
-  await press(`z:${id}:no`);
-  await press(`z:${id}:ok`);
-  assert.equal(toChannel().length, 0);
-  assert.equal(last().status, 'skipped');
+// ---------- ИИ ----------
+test('ошибку программа показывает ИИ, и он исправляет', async () => {
+  answers = [{ ...HONEST, text: `${HONEST.text}\n\nУспейте забронировать!` }, HONEST];
+  const p = await make();
+  assert.equal(asked.length, 3, 'черновик, исправление, редактор');
+  assert.match(asked[1].prompt, /реклам/);
+  assert.doesNotMatch(p.text, /Успейте/);
 });
-
-test('чужой нажал кнопку → ничего', async () => {
-  await tg.makePost(good);
-  await tg.handleUpdate({ callback_query: { id: 'q', data: `z:${last().id}:ok`, from: { id: 777 }, message: { message_id: 1, chat: { id: 777 } } } });
-  assert.equal(toChannel().length, 0);
-  assert.equal(last().status, 'pending');
-});
-
-test('ИИ выдумал цену → исправляет; не исправил → публиковать нельзя', async () => {
-  answers = [POST.replace('450', '390'), POST];
-  await tg.makePost(good);
-  assert.equal(asked.length, 2);
-  assert.match(asked[1].prompt, /цена 390/);
-  assert.match(last().text, /450/);
-
-  calls = []; asked = []; answers = [POST.replace('450', '390')];
-  await tg.makePost(good);
+test('не исправил за три раза — владелец видит причину, одобрить нельзя', async () => {
+  answers = [{ ...HONEST, text: 'Elaf Kinda. До Харама 3 минуты.' }];
+  const p = await make();
   assert.equal(asked.length, 3);
-  assert.match(texts(), /Публиковать пока нельзя/);
-  assert.doesNotMatch(buttonsOf(calls.find((c) => c.method === 'sendPhoto')), /Опубликовать/);
-  await press(`z:${last().id}:ok`);
-  assert.equal(toChannel().length, 0, 'и старой кнопкой тоже нельзя');
+  assert.match(ch.postNotes(p).text, /Публиковать нельзя[\s\S]*3/);
+  assert.equal(ch.approvePost(p.id).ok, false);
+  assert.equal(ch.getPost(p.id).status, 'pending');
 });
-
-test('проверка текста: числа, размер номера, контакты, штампы, длина', () => {
-  const h = hotel(good), c = (t, o = {}) => ch.checkPost(t, { hotel: h, ...o });
-  assert.deepEqual(c(POST), { hard: [], soft: [] });
-  assert.match(c('Hilton Suites, 7 минут пешком').hard[0], /числа 7 нет/);
-  assert.match(c('Hilton Suites\n4-местный номер — 350 SAR за ночь').hard.join(), /не того номера/);
-  assert.match(c('Hilton Suites, от 200 за ночь').hard[0], /цена 200/);
-  assert.match(c('Hilton Suites, пишите @someone').hard[0], /контакт/);
-  assert.match(c('Уникальный Hilton Suites в самом сердце Мекки').soft[0], /уникальный.*в самом сердце/);
-  assert.match(c('а'.repeat(1001), { photo: true }).hard[0], /длиннее/);
-  assert.deepEqual(c('До мечети 300 м, это рядом с мечетью').soft, [], '«мечеть» — не «мечта»');
-  assert.match(ch.checkPost('Anjum — 900 SAR за ночь', { hotel: hotel(old) }).hard[0], /действующей цены/);
-  const feb = { ...h, prices: 'Февраль 1–15:\n4-местный 450 SAR за ночь' };
-  assert.match(ch.checkPost('4-местный 450 SAR за ночь.\nЦены актуальны до 31 марта 2099.', { hotel: feb }).soft[0], /на какие даты/);
-  assert.deepEqual(ch.checkPost('1–15 февраля: 4-местный 450 SAR за ночь.', { hotel: feb }), { hard: [], soft: [] });
-  const dec = { ...h, prices: '15.12.2026–05.02.2027:\n4-местный 450 SAR за ночь' };
-  assert.deepEqual(ch.checkPost('15 декабря – 5 февраля: 4-местный 450 SAR за ночь.', { hotel: dec }), { hard: [], soft: [] }, 'дата словами — та же дата');
-  assert.match(ch.checkPost('15 декабря – 7 февраля: 4-местный 450 SAR за ночь.', { hotel: dec }).hard[0], /числа 7/);
-  assert.deepEqual(ch.checkPost('Anjum — 900 SAR за ночь', { hotel: hotel(old), words: ['цена 900 риалов'] }).hard, [], 'названному владельцем верим');
+test('редактор испортил пост — остаётся первый вариант', async () => {
+  answers = [HONEST, { ...HONEST, text: 'Elaf Kinda. До Харама 2 минуты, успейте!' }];
+  assert.equal((await make()).text, HONEST.text);
+  assert.match(asked[1].prompt, /ЧЕРНОВИК/);
 });
-
-test('черновик ждал, а цена в карточке поменялась → не публикуем', async () => {
-  await tg.makePost(good);
-  saveHotel({ id: good, prices: '4-местный 520 SAR за ночь' });
-  await press(`z:${last().id}:ok`);
-  assert.equal(toChannel().length, 0);
-  assert.match(texts(), /цена 450 — такой нет в карточке/);
-  saveHotel({ id: good, prices: '2-местный 350 SAR за ночь\n4-местный 450 SAR за ночь', prices_until: '2020-01-01' });
-  await press(`z:${last().id}:ok`);
-  assert.equal(toChannel().length, 0, 'срок вышел');
-  saveHotel({ id: good, prices_until: '2099-03-31' });
-  await press(`z:${last().id}:ok`);
-  assert.equal(toChannel().length, 1);
+test('по пустой карточке пост не пишется, но слова владельца — уже факты', async () => {
+  assert.match((await ch.makePost({ rubric: 'honest', hotelIds: [old] })).error, /мало проверенных фактов/);
+  assert.equal(asked.length, 0);
+  assert.match(check({ title: 'Elaf Kinda', text: 'В карточке указано, что рядом. Время в данных не указано.' }).soft.join(), /записях бота/);
+  answers = [{ ...HONEST, title: 'Anjum с лифтами', text: 'В Anjum есть лифты.', hotels: ['Anjum'] }];
+  assert.ok((await ch.makePost({ rubric: 'honest', hotelIds: [old], words: ['есть лифты, ждать не надо'] })).ok);
 });
-
-test('«Изменить»: ответ словами → переписал; «Текст:» → ставит как есть', async () => {
-  await tg.makePost(good);
-  const p = last();
-  await press(`z:${p.id}:edit`);
-  const ask = n - 1;
-  answers = ['Hilton Suites, Мекка\nДо мечети 300 м.'];
-  await say({ text: 'убери цену', reply_to_message: { message_id: ask } });
-  assert.match(asked.at(-1).prompt, /убери цену/);
-  assert.equal(last().id, p.id);
-  assert.doesNotMatch(last().text, /450/);
-  const before = asked.length;
-  await say({ text: 'Текст: Мой пост. Цена 999 SAR, звоните +7 999 111-22-33', reply_to_message: { message_id: ask } });
-  assert.equal(asked.length, before, 'ИИ не нужен');
-  assert.equal(last().text, 'Мой пост. Цена 999 SAR, звоните +7 999 111-22-33');
-  await press(`z:${p.id}:ok`);
-  assert.equal(toChannel()[0].params.caption, last().text);
+test('длинное тире, звёздочки и повтор заголовка программа убирает сама', async () => {
+  answers = [{ ...HONEST, text: `${HONEST.title}\n\n**Elaf Kinda** — рядом, 5 минут` }];
+  const p = await make();
+  assert.equal(p.text, 'Elaf Kinda - рядом, 5 минут');
 });
-
-test('«Другое фото» берёт только проверенные фото по кругу', async () => {
-  await tg.makePost(good);
-  const a = last().media_id;
-  await press(`z:${last().id}:photo`);
-  const b = last().media_id;
-  assert.notEqual(a, b);
-  await press(`z:${last().id}:photo`);
-  assert.equal(last().media_id, a);
-});
-
-test('нет фото и цены → пост текстом, владельцу сказано, чего нет', async () => {
-  answers = [{ text: 'Taiba Front, Медина\nДо мечети 100 м.', questions: ['Есть ли завтрак?'] }];
-  await tg.makePost(bare);
-  assert.equal(calls.filter((c) => c.method === 'sendPhoto').length, 0);
-  assert.match(texts(), /в карточке отеля она не указана[\s\S]*ещё нет проверенных фото[\s\S]*Есть ли завтрак/);
-});
-
-test('Telegram отказал → черновик цел, причина понятна; нет ответа → просим заглянуть в канал', async () => {
-  await tg.makePost(good);
-  failWith = Object.assign(new Error('Bad Request: not enough rights to send photos'), { code: 400 });
-  await press(`z:${last().id}:ok`);
-  assert.match(texts(), /Публикация сообщений/);
-  assert.equal(last().status, 'pending');
-  failWith = new Error('fetch failed');
-  await press(`z:${last().id}:ok`);
-  assert.match(texts(), /загляните в канал/);
-  failWith = null;
-  await press(`z:${last().id}:ok`);
-  assert.equal(last().status, 'published');
-});
-
-test('ИИ недоступен → сказали владельцу, черновика нет', async () => {
+test('лимит ИИ — понятная причина, пост не создаётся', async () => {
   answers = [{ ok: false, code: 'limit', message: 'x' }];
-  await tg.makePost(good);
-  assert.match(texts(), /кончился лимит ИИ/);
-  assert.equal(last(), undefined);
+  const r = await ch.makePost({ rubric: 'honest' });
+  assert.match(r.error, /лимит ИИ/);
+  assert.equal(last(), null);
+});
+test('вымышленный отель из ответа ИИ отбрасывается', async () => {
+  answers = [{ ...WHO, hotels: ['Elaf Kinda', 'Отель Мечта'] }];
+  const p = await make({ rubric: 'who', hotelIds: [] });
+  assert.deepEqual(p.hotelIds, [kinda]);
+  assert.match(ch.checkNow(p).hard.join(), /хотя бы два/);
+  answers = [{ ...WHO, rows: [{ label: 'Elaf Kinda', value: 'с завтраком' }, { label: 'Manazel Ajyad', value: '7-10 мин' }] }];
+  assert.deepEqual((await make({ rubric: 'who', hotelIds: [] })).rows.map((x) => x.value), ['5 мин', '7-10 мин'], 'на обложке сравнивается одно и то же');
 });
 
-test('данные для панели: посты и отели по порядку', async () => {
-  await tg.makePost(good);
-  await press(`z:${last().id}:ok`);
-  assert.equal(ch.listPosts()[0].hotel, 'Hilton Suites');
-  assert.equal(ch.suggestHotels().at(-1).id, good);
+// ---------- обложка ----------
+test('дорога до Харама для знака', () => {
+  assert.deepEqual(ch.roadOf({ distance: 'около 360 м, 5 минут пешком' }), { n: '5', unit: 'мин' });
+  assert.deepEqual(ch.roadOf({ distance: '7 – 10 минут' }), { n: '7-10', unit: 'мин' });
+  assert.deepEqual(ch.roadOf({ distance: '1,2 км' }), { n: '1,2', unit: 'км' });
+  assert.deepEqual(ch.roadOf({ distance: '300 м' }), { n: '300', unit: 'м' });
+  assert.equal(ch.roadOf({ distance: 'рядом' }), null);
+  assert.ok(textWidth('Щщщ', 100) > textWidth('iii', 100));
+});
+test('обложка квадратная, мелкие и непроверенные фото на неё не попадают', needFf, async () => {
+  const p = await make();
+  const i = await probe(p.cover);
+  assert.deepEqual([i.width, i.height], [1080, 1080]);
+  assert.match(p.cover_photo, /media/);
+  await ch.nextPhoto(p.id);
+  assert.equal(ch.getPost(p.id).cover_photo, '', 'мелкое фото пропущено, следующий вариант — знак без фото');
+  assert.ok(!fs.existsSync(p.cover), 'старая обложка убрана');
+  const a = await make({ hotelIds: [ajyad] });
+  assert.equal(a.cover_photo, '');
+  await drawCover({ kind: 'list', title: 'Очень '.repeat(30), rows: Array(6).fill({ label: 'Очень длинное название отеля', value: '100' }), label: 'Рубрика', brand: 'Канал'.repeat(9), photo: '' }, path.join(DIR, 'long.jpg'));
+  assert.ok(fs.existsSync(path.join(DIR, 'long.jpg')));
 });
 
-test('«сделай пост про …» и /post без названия; новый черновик заменяет старый', async () => {
-  await say({ text: 'Сделай пост про Hilton Suites' });
-  const first = last().id;
-  await say({ text: 'Сделай пост про Hilton Suites' });
-  assert.equal(ch.getPost(first).status, 'skipped');
-  await press(`z:${last().id}:ok`);
+// ---------- неделя и публикация ----------
+test('дни выхода: пн, ср, пт, вс в 20:00 по Москве, занятые пропускаются', () => {
+  const now = Date.UTC(2027, 0, 4, 9);                       // понедельник, 12:00 по Москве
+  const s = ch.freeSlots(5, now);
+  assert.equal(new Date(s[0]).toISOString(), '2027-01-04T17:00:00.000Z');
+  assert.deepEqual(s.map((t) => new Date(t).getUTCDay()), [1, 3, 5, 0, 1]);
+  db.insert('tg_posts', { rubric: 'honest', title: 'a', text: 'b', status: 'approved', slot: s[0], created_at: 1 });
+  assert.equal(ch.freeSlots(1, now)[0], s[1]);
+  assert.match(ch.whenText(s[0]), /понедельник.*4 января.*20:00/);
+});
+test('/week: четыре рубрики, четыре дня, в канал ничего; «Одобрить все» ставит в очередь', needFf, async () => {
+  const r = await bot.sendBatch();
+  assert.equal(r.ids.length, 4);
+  assert.equal(new Set(r.ids.map((id) => ch.getPost(id).rubric)).size, 4);
+  assert.equal(new Set(r.ids.map((id) => ch.getPost(id).slot)).size, 4);
+  assert.equal(calls.filter((c) => c.method === 'sendPhoto').length, 4);
+  assert.equal(toChannel().length, 0);
+  assert.deepEqual(r.ids.flatMap((id) => ch.checkNow(ch.getPost(id)).hard), []);
+  assert.deepEqual(new Set(r.ids.filter((id) => ch.getPost(id).rubric === 'honest' || ch.getPost(id).rubric === 'road').flatMap((id) => ch.getPost(id).hotelIds)).size, 2, 'про один отель дважды за неделю не пишем');
+  const all = buttons().find((b) => /Одобрить все \(4\)/.test(b.text));
+  await press(all.callback_data);
+  assert.ok(r.ids.every((id) => ch.getPost(id).status === 'approved'));
+  assert.equal(toChannel().length, 0, 'одобрили — но время ещё не пришло');
   calls = [];
-  await say({ text: '/post' });
-  const list = calls.findLast((c) => c.method === 'sendMessage').params.reply_markup.inline_keyboard.flat().map((b) => b.text);
-  assert.match(list.at(-1), /Hilton Suites 🖼 💰/, 'о нём уже писали — в конце');
-  assert.equal(list.length, 3);
+  await bot.sendBatch();
+  assert.ok(ch.comingPosts().every((p, i, a) => a.findIndex((x) => x.slot === p.slot) === i), 'два поста на один час не встают');
+});
+test('рубрике не хватает фактов — её заменяют другие, владелец знает почему', needFf, async () => {
+  const keep = hotel(ajyad).distance;
+  db.update('hotels', ajyad, { distance: '' });
+  const r = await bot.sendBatch();
+  db.update('hotels', ajyad, { distance: keep });
+  assert.equal(r.ids.length, 4);
+  assert.deepEqual([...new Set(r.ids.map((id) => ch.getPost(id).rubric))].sort(), ['honest', 'season'], 'по кругу, а не четыре одинаковых');
+  assert.match(texts(), /«Кому какой отель»: расстояние[\s\S]*«Дорога до Харама»: нет отеля/);
+});
+test('одобренный пост выходит в своё время, один раз, с кнопками; неодобренный не выходит', needFf, async () => {
+  const p = await make(), q = await make();
+  await press(`a:${p.id}`);
+  const slot = ch.getPost(p.id).slot;
+  await ch.channelTick(slot - HOUR);
+  assert.equal(toChannel().length, 0, 'рано');
+  await ch.channelTick(slot + 1000);
+  await ch.channelTick(slot + 2000);
+  assert.equal(toChannel().length, 1);
+  const { params } = toChannel()[0];
+  assert.equal(params.caption, `${HONEST.title}\n\n${HONEST.text}`);
+  assert.deepEqual(params.caption_entities, [{ type: 'bold', offset: 0, length: HONEST.title.length }]);
+  const links = params.reply_markup.inline_keyboard.flat();
+  assert.match(links[0].url, /^https:\/\/wa\.me\/79990000000\?text=/);
+  assert.match(links[1].url, /^https:\/\/t\.me\/haramain_irs\?text=/);
+  assert.match(decodeURIComponent(links[0].url), /Elaf Kinda/);
+  assert.equal(ch.getPost(p.id).status, 'published');
+  assert.match(ch.getPost(p.id).link, /t\.me\/c\/1234567890\//);
+  await ch.channelTick(ch.getPost(q.id).slot + 1000);
+  assert.equal(ch.getPost(q.id).status, 'pending');
+  assert.equal(toChannel().length, 1);
+  assert.equal((await ch.publishPost(p.id)).ok, false, 'второй раз не выйдет');
+});
+test('«Стоп»: ничего не выходит; включили — пропущенный пост переезжает на свободный день', needFf, async () => {
+  const p = await make();
+  ch.approvePost(p.id);
+  await say({ text: '/stop' });
+  await ch.channelTick(ch.getPost(p.id).slot + 1000);
+  assert.equal(toChannel().length, 0);
+  assert.equal((await ch.publishPost(p.id)).error, 'канал на паузе');
+  db.update('tg_posts', p.id, { slot: Date.now() - HOUR });
+  await say({ text: '/go' });
+  assert.ok(ch.getPost(p.id).slot > Date.now());
+  assert.equal(config().tgChannel.paused, false);
+});
+test('сервер лежал полдня — пост не выскакивает ночью, а переносится', needFf, async () => {
+  const p = await make();
+  ch.approvePost(p.id);
+  db.update('tg_posts', p.id, { slot: Date.now() - 10 * HOUR });
+  await ch.channelTick();
+  assert.equal(toChannel().length, 0);
+  assert.ok(ch.getPost(p.id).slot > Date.now());
+  await sleep(5);
+  assert.match(texts(), /Перенёс/);
+});
+test('карточка изменилась после одобрения — пост не выходит и возвращается владельцу', needFf, async () => {
+  const p = await make();
+  ch.approvePost(p.id);
+  db.update('hotels', kinda, { distance: 'около 500 м, 8 минут' });
+  await ch.channelTick(ch.getPost(p.id).slot + 1);
+  db.update('hotels', kinda, { distance: 'около 360 м, 5 минут пешком' });
+  assert.equal(toChannel().length, 0);
+  assert.equal(ch.getPost(p.id).status, 'pending');
+  await sleep(5);
+  assert.match(texts(), /не вышел: публиковать нельзя/);
+});
+test('Telegram отказал, попросил подождать, не ответил', needFf, async () => {
+  const p = await make(), again = () => { ch.approvePost(p.id); return ch.publishPost(p.id); };
+  failWith = Object.assign(new Error('Bad Request: need administrator rights in the channel chat'), { code: 400 });
+  assert.match((await again()).error, /нет права публиковать/);
+  failWith = Object.assign(new Error('Too Many Requests'), { code: 429 });
+  assert.equal((await again()).retry, true);
+  assert.equal(ch.getPost(p.id).status, 'approved', 'повторит сам');
+  failWith = new Error('fetch failed');
+  assert.match((await ch.publishPost(p.id)).error, /мог выйти/);
+  assert.equal(ch.getPost(p.id).status, 'pending', 'сам не повторяет');
+  db.update('tg_posts', p.id, { status: 'publishing' });
+  ch.recoverChannel();
+  assert.match(ch.getPost(p.id).error, /остановился/);
+});
+test('напоминание о неодобренном посте — одно; пачка по субботам — одна и не поверх неразобранной', needFf, async () => {
+  const p = await make();
+  await ch.channelTick(p.slot - HOUR); await ch.channelTick(p.slot - HOUR / 2);
+  await sleep(5);
+  assert.equal((texts().match(/не одобрен/g) || []).length, 1);
+  let made = 0;
+  const batch = async () => { made++; };
+  const sat = Date.UTC(2027, 0, 9, 9, 5);
+  await ch.channelTick(sat, { batch }); await ch.channelTick(sat + 60000, { batch }); await ch.channelTick(sat + DAY, { batch });
+  assert.equal(made, 1);
+  asked = [];
+  await bot.sendBatch({ auto: true });
+  assert.equal(asked.length, 0);
+  assert.match(texts(), /1 пост ещё ждёт/);
 });
 
-test('подключение канала: добавил владелец → «да»; добавил чужой → молчим; нет права → подсказка', async () => {
-  patchConfig({ tgChannel: { chatId: '', title: '', username: '' } });
-  const added = (from, st) => tg.handleUpdate({ my_chat_member: { chat: { id: Number(CHAN), type: 'channel', title: 'Отели' }, from: { id: from }, new_chat_member: st } });
-  await added(777, rights);
+// ---------- бот ----------
+test('правка словами, готовый текст владельца и другой пост', needFf, async () => {
+  const p = await make();
+  await press(`e:${p.id}`);
+  answers = [{ ...HONEST, title: 'Elaf Kinda коротко' }];
+  await say({ text: 'сделай короче' });
+  assert.equal(ch.getPost(p.id).title, 'Elaf Kinda коротко');
+  assert.match(asked.at(-1).prompt, /сделай короче/);
+  asked = [];
+  const shown = db.kvGet('channel_tg').links, msg = Number(Object.keys(shown).at(-1));
+  await say({ text: 'Текст: Мой заголовок про Elaf Kinda\nМой текст.', reply_to_message: { message_id: msg } });
+  assert.equal(asked.length, 0, 'готовый текст ИИ не трогает');
+  assert.equal(ch.getPost(p.id).text, 'Мой текст.');
+  await say({ text: 'Текст: Elaf Kinda\nВсего 2000 SAR', reply_to_message: { message_id: msg } });
+  assert.match(texts(), /цена, а канал у нас без цен/);
+  answers = [{ ...HONEST, title: 'Manazel Ajyad', text: 'Manazel Ajyad, идти 7-10 минут.', hotels: ['Manazel Ajyad'] }];
+  await press(`n:${p.id}`);
+  assert.equal(ch.getPost(p.id).status, 'skipped');
+  assert.deepEqual(last().hotelIds, [ajyad]);
+  assert.equal(last().slot, p.slot, 'день выхода тот же');
+});
+test('в сравнении владелец меняет состав отелей своим текстом и словами', needFf, async () => {
+  const p = await make({ rubric: 'who', hotelIds: [] });
+  db.update('hotels', bare, { distance: '16-18 минут пешком' });
+  await ch.revisePost(p.id, 'Текст: Впятером\nElaf Kinda, идти 5 минут.\nNawazi Towers, идти 16-18 минут.');
+  assert.deepEqual([...ch.getPost(p.id).hotelIds].sort(), [kinda, bare].sort());
+  assert.deepEqual(ch.checkNow(ch.getPost(p.id)).hard, []);
+  answers = [WHO];
+  await ch.revisePost(p.id, 'замени Nawazi Towers на Manazel Ajyad');
+  db.update('hotels', bare, { distance: '' });
+  assert.deepEqual([...ch.getPost(p.id).hotelIds].sort(), [kinda, ajyad].sort());
+});
+test('материал владельца: фото с подписью становится постом', needFf, async () => {
+  await say({ photo: [{ file_id: 'a' }], caption: 'Elaf Kinda, лифты медленные перед намазом' });
+  assert.deepEqual(last().hotelIds, [kinda]);
+  assert.match(last().cover_photo, /photos/);
+  assert.match(asked[0].prompt, /лифты медленные/);
+  await say({ photo: [{ file_id: 'a' }] });
+  assert.match(texts(), /О каком это отеле/);
+  asked = [];
+  await say({ text: 'Manazel Ajyad, дорога в гору' });
+  assert.deepEqual(last().hotelIds, [ajyad]);
+  assert.match(last().cover_photo, /photos/, 'фото из прошлого сообщения');
+});
+test('чужой человек бота не трогает и писем не получает', async () => {
+  const p = await make();
+  calls = [];
+  await say({ text: 'сделай пост' }, 42);
+  await press(`a:${p.id}`, 42);
+  assert.equal(ch.getPost(p.id).status, 'pending');
+  assert.equal(calls.filter((c) => c.method === 'sendMessage').length, 0);
+});
+test('канал подключается только по «да» владельца; ключ наружу не отдаётся', async () => {
+  patchConfig({ tgChannel: { chatId: '', title: '' } });
+  const add = (from) => bot.handleChannelUpdate({ my_chat_member: { chat: { id: Number(CHAN), type: 'channel', title: 'Отели Харамейн' }, from: { id: from }, new_chat_member: rights } });
+  await add(42);
   assert.equal(calls.length, 0);
-  await added(Number(OWNER), { status: 'administrator', can_post_messages: false });
-  assert.match(texts(), /Публикация сообщений/);
-  await added(Number(OWNER), rights);
-  assert.equal(config().tgChannel.chatId, '', 'без «да» не подключаем');
-  await tg.makePost(good);
-  assert.match(texts(), /Канал ещё не подключён/);
-  await press(`z:ch:${CHAN}`);
+  await add(OWNER);
+  assert.equal(config().tgChannel.chatId, '');
+  await press(`c:${CHAN}`);
   assert.equal(config().tgChannel.chatId, CHAN);
-  assert.equal(config().tgChannel.footer, FOOTER, 'настройки постов целы');
-  assert.equal((await tg.connectChannel('@people')).error, 'Это не канал');
-  assert.equal((await tg.connectChannel('https://t.me/hotels_ch')).ok, true);
+  assert.match((await bot.connectChannel('@people')).error, /не канал/);
   rights = { status: 'administrator', can_post_messages: false };
-  assert.match((await tg.connectChannel('hotels_ch')).error, /нет права/);
-  calls = [];
-  await added(777, { status: 'left' });
-  assert.match(texts(), /больше нет права/);
+  assert.match((await bot.connectChannel('t.me/hotels')).error, /нет права/);
+  rights = { status: 'administrator', can_post_messages: true };
+  assert.doesNotMatch(JSON.stringify(publicConfig().tgChannel), /AAHchannel/);
+});
+test('привязка по коду из панели; бот помощника для канала не годится', async () => {
+  patchConfig({ tgChannel: { ownerChatId: '' } });
+  await say({ text: '/start' }, 42);
+  assert.equal(config().tgChannel.ownerChatId, '');
+  await say({ text: `/start ${config().tgChannel.bindCode}` });
+  assert.equal(config().tgChannel.ownerChatId, String(OWNER));
+  patchConfig({ telegram: { token: TOKEN } });
+  await bot.syncChannelBot();
+  assert.match(bot.channelBotStatus().error, /уже занят/);
+  patchConfig({ telegram: { token: '' } });
+  await bot.syncChannelBot();
+  assert.equal(bot.channelBotStatus().state, 'connected');
+});
+test('панель: маршруты канала', needFf, async () => {
+  const { channelRoutes } = await import('../src/tgchannel/web.mjs');
+  const R = {}, err = (s, m) => Object.assign(new Error(m), { status: s });
+  channelRoutes((m, p, fn) => { R[`${m} ${p}`] = fn; }, err);
+  const p = await make(), G = () => R['GET /api/tg-channel']();
+  assert.equal(G().settings.token, undefined);
+  assert.equal(G().settings.bindCode, undefined);
+  assert.equal(G().coming[0].hard.length, 0);
+  await R['POST /api/tg-channel/post/:id/:act'](null, { id: p.id, act: 'approve' }, {});
+  assert.equal(ch.getPost(p.id).status, 'approved');
+  await assert.rejects(async () => R['POST /api/tg-channel/post/:id/:act'](null, { id: p.id, act: 'approve' }, {}), /Этот пост уже одобрен/);
+  const set = (c) => R['POST /api/tg-channel/settings'](null, {}, { tgChannel: c });
+  set({ whatsapp: '8 999 111-22-33', telegram: 'https://t.me/haramain_irs', token: 'взлом', chatId: '1' });
+  assert.equal(config().tgChannel.whatsapp, '79991112233');
+  assert.equal(config().tgChannel.telegram, 'haramain_irs');
+  assert.equal(config().tgChannel.token, TOKEN);
+  assert.equal(config().tgChannel.chatId, CHAN);
+  assert.throws(() => set({ time: '25:00' }), /20:00/);
+  assert.throws(() => set({ days: [] }), /хотя бы один день/);
 });

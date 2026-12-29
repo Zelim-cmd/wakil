@@ -3,7 +3,6 @@
 //  • даёт ответить клиенту прямо отсюда: ответьте (reply) на уведомление — текст уйдёт клиенту в WhatsApp/Instagram;
 //  • присылает черновики сообщений поставщикам и запросы по заявкам — уходят только по кнопке владельца;
 //  • учится и настраивается разговором: текстом, голосом, фото прайса, файлами экспорта чатов.
-//  • готовит посты об отелях для Telegram-канала: в канал — только по кнопке владельца (src/tgchannel.mjs);
 // Работает через «длинный опрос» (getUpdates): не нужен адрес в интернете, всё идёт с этого компьютера.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +14,7 @@ import { aiStatus, aiLimitsShort } from './ai/providers.mjs';
 import { pricesIn } from './text.mjs';
 
 // поздние импорты (чтобы не было круговых зависимостей при запуске)
-const lazy = { asks: () => import('./asks.mjs'), prices: () => import('./prices.mjs'), behavior: () => import('./behavior.mjs'), calendar: () => import('./calendar.mjs'), care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs'), channel: () => import('./tgchannel.mjs') };
+const lazy = { asks: () => import('./asks.mjs'), prices: () => import('./prices.mjs'), behavior: () => import('./behavior.mjs'), calendar: () => import('./calendar.mjs'), care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
 
 let api = null;                 // для проверок можно подменить
 let running = false, stopFlag = false, abort = null, offset = 0;
@@ -325,93 +324,6 @@ export async function showDraft(id, { fresh = false } = {}) {
   return m.message_id;
 }
 
-// ---------- посты для канала ----------
-/** Отправить пост в канал (зовёт tgchannel.mjs, только после кнопки владельца). */
-export async function postToChannel(chatId, { text, file = '' }) {
-  if (!file) return call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true });
-  if (api) return api('sendPhoto', { chat_id: chatId, file, caption: text });
-  const fd = new FormData();
-  fd.append('chat_id', String(chatId));
-  fd.append('caption', text);
-  fd.append('photo', new Blob([fs.readFileSync(file)]), path.basename(file));
-  return call('sendPhoto', {}, { form: fd, timeoutMs: 60000 });
-}
-/** Черновик поста: сначала пояснение владельцу, ниже — пост ровно таким, каким его увидят в канале, с кнопками. */
-async function showPost(id) {
-  const ch = await lazy.channel();
-  const p = ch.getPost(id);
-  if (!p || p.status !== 'pending') return null;
-  await dropButtons(p.tg_msg);
-  const { text, blocked } = ch.postNotes(p);
-  await send(text);
-  const buttons = [[...(blocked ? [] : [{ text: '📣 Опубликовать', callback_data: `z:${id}:ok` }]), { text: '✏️ Изменить', callback_data: `z:${id}:edit` }, { text: '✖️ Не надо', callback_data: `z:${id}:no` }], ch.photoCount(p) > 1 || (!ch.postPhoto(p) && ch.photoCount(p)) ? [{ text: '🖼 Другое фото', callback_data: `z:${id}:photo` }] : []];
-  const photo = ch.postPhoto(p);
-  const m = photo && p.text.length <= ch.PHOTO_LIMIT ? await sendPhoto(photo.path, p.text, { buttons }) : await send(p.text, { buttons });
-  if (!m) return null;
-  update('channel_posts', id, { tg_msg: m.message_id });
-  link(m.message_id, { z: id });
-  return m;
-}
-const dropButtons = (msgId) => (msgId ? call('editMessageReplyMarkup', { chat_id: owner(), message_id: msgId, reply_markup: { inline_keyboard: [] } }).catch(() => {}) : null);
-/** Подготовить пост об отеле и прислать владельцу. */
-export async function makePost(hotelId, { words = [], replyTo } = {}) {
-  const ch = await lazy.channel();
-  const h = get('SELECT name FROM hotels WHERE id = ?', Number(hotelId));
-  await send(`✍️ Пишу пост${h ? ` про «${h.name}»` : ''}. Пришлю сюда через минуту-две.`, { replyTo });
-  const r = await ch.draftPost(hotelId, { words });
-  if (!r.ok) return send(`Не получилось: ${r.error}.`, { replyTo });
-  for (const id of r.replaced) await dropButtons(id);
-  return showPost(r.id);
-}
-async function revisePostForOwner(id, words, replyTo) {
-  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
-  const r = await (await lazy.channel()).revisePost(id, words);
-  return r.ok ? showPost(id) : send(`Не получилось изменить: ${r.error}.`, { replyTo });
-}
-/** «/post», «/post Hilton», «сделай пост про Hilton». Без отеля — предложить, о ком ещё не писали. */
-async function cmdPost(arg, replyTo) {
-  const name = String(arg || '').replace(/^\s*(?:в|для)\s+канала?(?!\p{L})/iu, '').replace(/^\s*(?:про|об?|для)(?!\p{L})/iu, '').trim();
-  const media = await lazy.media();
-  const h = name ? media.hotelFromText(name) : null;
-  if (h) return makePost(h.id, { replyTo });
-  const like = name ? media.similarHotels(name) : [];
-  const list = like.length ? like.map((x) => ({ id: x.id, name: x.name })) : (await lazy.channel()).suggestHotels();
-  if (!list.length) return send('Карточек отелей пока нет, писать не о чем.', { replyTo });
-  return send(`${name ? `Не понял, какой это отель: «${name.slice(0, 80)}». ` : ''}О каком отеле пост?${like.length ? '' : '\n\nСначала те, о ком в канале ещё не было. 🖼 есть фото, 💰 цена действует. Другой отель: /post и название.'}`, { replyTo, buttons: list.map((x) => [{ text: `${x.name.slice(0, 50)}${x.photos ? ' 🖼' : ''}${x.price ? ' 💰' : ''}`, callback_data: `z:h${x.id}:new` }]) });
-}
-
-/** Есть ли у бота право публиковать. */
-const canPost = (st) => st?.status === 'creator' || (st?.status === 'administrator' && !!st.can_post_messages);
-const NO_RIGHT = 'нет права публиковать. В канале: «Управление каналом» → «Администраторы» → мой бот → включите «Публикация сообщений»';
-/** Проверить и подключить канал по адресу (@имя, ссылка t.me) или номеру. */
-export async function connectChannel(input) {
-  const raw = String(input || '').trim();
-  const name = /^(?:https?:\/\/)?t\.me\/([A-Za-z]\w{3,})\/?$/.exec(raw)?.[1] || /^@?([A-Za-z]\w{3,})$/.exec(raw)?.[1];
-  const id = /^-100\d{5,}$/.test(raw) ? raw : name ? `@${name}` : '';
-  if (!id) return { ok: false, error: 'Нужен адрес канала: @имя или t.me/имя. Закрытый канал подключается сам, когда вы добавите бота администратором' };
-  let chat, st;
-  try {
-    chat = await call('getChat', { chat_id: id });
-    if (chat.type !== 'channel') return { ok: false, error: 'Это не канал' };
-    me = me || await call('getMe');
-    st = await call('getChatMember', { chat_id: chat.id, user_id: me.id });
-  } catch (e) { return { ok: false, error: /chat not found|member list is inaccessible|not a member|kicked/i.test(e.message) ? 'Не вижу такого канала. Сначала добавьте туда бота администратором' : e.message }; }
-  if (!canPost(st)) return { ok: false, error: `Канал «${chat.title}» нашёл, но у меня ${NO_RIGHT}` };
-  patchConfig({ tgChannel: { chatId: String(chat.id), title: chat.title || '', username: chat.username || '' } });
-  addEvent('channel_connected', null, { title: chat.title || '' });
-  return { ok: true, title: chat.title || '' };
-}
-/** Бота добавили в канал или поменяли ему права. Подключаем только то, что добавил сам владелец, и только после его «да». */
-async function onMyChat(u) {
-  const chat = u.chat, st = u.new_chat_member;
-  if (chat?.type !== 'channel' || !owner()) return null;
-  const cur = config().tgChannel || {};
-  if (String(chat.id) === cur.chatId) return canPost(st) ? null : send(`⚠️ В канале «${cur.title || chat.title}» у меня больше ${NO_RIGHT}.`);
-  if (String(u.from?.id) !== owner() || st?.status !== 'administrator') return null;
-  if (!canPost(st)) return send(`Вы добавили меня в канал «${chat.title}», но у меня ${NO_RIGHT}.`);
-  return send(`Вы добавили меня в канал «${chat.title}». Готовить посты об отелях для него?${cur.chatId ? ` Сейчас подключён «${cur.title}», он отключится.` : ''}\n\nСам я ничего не публикую: каждый пост сначала покажу вам.`, { buttons: [[{ text: '✅ Да, подключить', callback_data: `z:ch:${chat.id}` }, { text: '✖️ Не надо', callback_data: 'z:chno' }]] });
-}
-
 const ARABIC = /[\u0600-\u06FF]/g;
 const isArabic = (t) => (String(t).match(ARABIC) || []).length >= Math.max(3, String(t).replace(/\s/g, '').length * 0.4);
 
@@ -544,7 +456,6 @@ const HELP = `Я ваш помощник Вакиль. Что я умею:
 • пришлите фото или текст прайса — покажу «было — стало», цены поменяются после «Верно»;
 • пришлите документ (PDF, Word, Excel, текст) — прайс, условия, описание отелей, инструкцию: цены покажу на проверку, остальное запомню. Подпись к файлу тоже прочитаю: «цены до 31 марта»;
 • пришлите файлы «Экспорт чата» из WhatsApp — изучу, как вы отвечаете клиентам;
-• /post — напишу пост об отеле для вашего Telegram-канала и покажу вам; в канал он уйдёт только по кнопке «Опубликовать»;
 • поставщикам сам не пишу: присылаю черновик — «Отправить», «Изменить» или «Не надо». Ответьте на черновик по-арабски — отправлю ваш текст, по-русски — перепишу.
 
 Команды:
@@ -555,13 +466,12 @@ const HELP = `Я ваш помощник Вакиль. Что я умею:
 /rooms — на сколько человек номер, если в прайсе не сказано
 /instruction — единая инструкция бота
 /exam — экзамен: как бот отвечает типичным клиентам
-/post — пост об отеле для канала (можно сразу с названием: /post Hilton)
 /report — сводка за 7 дней
 /pause — бот не отвечает клиентам · /resume — снова отвечает
 /study — изучить вашу переписку заново`;
 
 const COMMANDS = [
-  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Предложения и вопросы'], ['rooms', 'На сколько человек номер'], ['instruction', 'Единая инструкция бота'], ['exam', 'Экзамен бота'], ['post', 'Пост об отеле для канала'],
+  ['status', 'Как дела у бота'], ['chats', 'Кто ждёт вашего ответа'], ['suppliers', 'Поставщики: черновики и стоп'], ['learn', 'Предложения и вопросы'], ['rooms', 'На сколько человек номер'], ['instruction', 'Единая инструкция бота'], ['exam', 'Экзамен бота'],
   ['report', 'Сводка за 7 дней'], ['pause', 'Не отвечать клиентам'], ['resume', 'Снова отвечать клиентам'], ['study', 'Изучить мою переписку'], ['help', 'Что я умею'],
 ];
 
@@ -665,7 +575,6 @@ async function ownerText(text, { images = [], replyTo } = {}) {
 
 export async function handleUpdate(u) {
   if (u.callback_query) return onCallback(u.callback_query);
-  if (u.my_chat_member) return onMyChat(u.my_chat_member);
   const m = u.message;
   if (!m || !m.chat) return;
   const chatId = String(m.chat.id);
@@ -701,7 +610,6 @@ export async function handleUpdate(u) {
       // голосовой ответ на черновик поставщику — сначала покажем, что поняли
       if (replyLink?.w) return replyToDraft(replyLink.w, text, { voice: true, replyTo: m.message_id });
       if (replyLink?.ee) return reviseForOwner(replyLink.ee, text, m.message_id);
-      if (replyLink?.z) return revisePostForOwner(replyLink.z, text, m.message_id);
       if (replyLink?.e) {
         const key = crypto.randomBytes(4).toString('hex');
         pending.set(key, { draftId: replyLink.e, text });
@@ -725,7 +633,6 @@ export async function handleUpdate(u) {
     if (text && !m.photo && !m.document) {
       if (replyLink?.e) return sendDraftToClient(replyLink.e, text, m.message_id);
       if (replyLink?.ee) return reviseForOwner(replyLink.ee, text, m.message_id);
-      if (replyLink?.z) return revisePostForOwner(replyLink.z, text, m.message_id);
       if (replyLink?.b) return reviseProposalForOwner(replyLink.b, text, m.message_id);
       if (replyLink?.f) {
         await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
@@ -764,7 +671,6 @@ export async function handleUpdate(u) {
       if (cmd === 'exam') return cmdExam();
       if (cmd === 'suppliers') return cmdSuppliers();
       if (cmd === 'rooms') return askRooms();
-      if (cmd === 'post') return cmdPost(text.replace(/^\/\w+(?:@\w+)?/, ''), m.message_id);
       if (cmd === 'pause') { patchConfig({ behavior: { botEnabled: false } }); return send(`⏸ Бот не отвечает клиентам — отвечаете вы. Включить: /resume\n\nПоставщикам бот и так сам не пишет — только черновики вам. Остановить и черновики: /suppliers`); }
       if (cmd === 'resume') { patchConfig({ behavior: { botEnabled: true } }); return send('▶️ Бот снова отвечает клиентам.'); }
       if (cmd === 'study') {
@@ -774,9 +680,6 @@ export async function handleUpdate(u) {
       }
       return send('Не знаю такой команды. /help — что я умею.');
     }
-    // «сделай пост про Hilton» → черновик для канала
-    const post = m.photo || m.document ? null : /^\s*(?:пожалуйста,?\s+)?(?:сделай|подготовь|напиши|давай)\s+(?:мне\s+)?(?:новый\s+)?пост(?!\p{L})([\s\S]{0,120})$/iu.exec(text || '');
-    if (post) return cmdPost(post[1], m.message_id);
     // фото и видео отеля (название в подписи) и ссылка на карту
     if ((m.photo || m.video || (m.document && /^(image|video)\//.test(m.document.mime_type || ''))) && await hotelPhoto(m, text)) return;
     if (text && !m.photo && !m.document && /https:\/\/\S*(maps|goo\.gl)/i.test(text) && await hotelMapFromText(text, m.message_id)) return;
@@ -841,7 +744,7 @@ async function studyExport(name, buf) {
 async function onCallback(q) {
   if (String(q.message?.chat?.id || q.from?.id) !== owner()) return call('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
   const [kind, id, action] = String(q.data || '').split(':');
-  let note = '', close = false;
+  let note = '';
   try {
     if (kind === 'c') {
       const cid = Number(id);
@@ -964,25 +867,6 @@ async function onCallback(q) {
         const m = await send('✏️ Ответьте на это сообщение, что поправить: «короче», «спроси про даты», «скажи, что цена 900». Перепишу и покажу снова.', { replyTo: q.message?.message_id });
         if (m) link(m.message_id, { ee: d.id });
       }
-    } else if (kind === 'z') {
-      // пост для канала
-      const ch = await lazy.channel();
-      const pid = Number(id);
-      if (id === 'chno') { note = 'Хорошо, не подключаю'; close = true; }
-      else if (id === 'ch') { const r = await connectChannel(action); note = r.ok ? `Канал «${r.title}» подключён. Первый пост: /post` : r.error; close = r.ok; if (!r.ok) await send(`Не подключил: ${r.error}.`); }
-      else if (id[0] === 'h') { makePost(Number(id.slice(1))).catch((e) => log('Telegram:', e.message)); note = 'Пишу пост'; }
-      else if (action === 'ok') {
-        const r = await ch.publishPost(pid);
-        close = r.ok;
-        note = r.ok ? `Опубликовано: ${r.link}` : r.error;
-        if (!r.ok) await send(`❌ Не опубликовал: ${r.error}.`, { replyTo: q.message?.message_id }).catch(() => {});
-      } else if (action === 'no') { const r = ch.skipPost(pid); close = r.ok; note = r.ok ? 'Не публикую' : r.error; }
-      else if (action === 'photo') { const r = ch.nextPhoto(pid); if (r.ok) await showPost(pid); else note = r.error; }
-      else if (ch.getPost(pid)?.status !== 'pending') note = 'Черновик уже неактуален';
-      else {
-        const m = await send('✏️ Ответьте на это сообщение, что поправить: «короче», «убери цену», «добавь, что завтрак включён». Перепишу и покажу снова.\n\nЕсть свой готовый текст? Начните ответ со слова «Текст:», поставлю как есть.', { replyTo: q.message?.message_id });
-        if (m) link(m.message_id, { z: pid });
-      }
     } else if (kind === 'm') {
       const a = await lazy.agent();
       const r = a.setChatMode(Number(id), action);
@@ -1010,7 +894,7 @@ async function onCallback(q) {
   } catch (e) { note = 'Ошибка: ' + e.message; }
   await call('answerCallbackQuery', { callback_query_id: q.id, text: note.slice(0, 190) }).catch(() => {});
   // у сообщений с решением (оплата, урок, отправка) убираем кнопки и дописываем итог; остальное — короткой подсказкой
-  const final = ['p', 's', 'q', 'd', 'k', 'r', 'i', 'v', 'x', 't', 'n', 'a'].includes(kind) || close || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
+  const final = ['p', 's', 'q', 'd', 'k', 'r', 'i', 'v', 'x', 't', 'n', 'a'].includes(kind) || (kind === 'h' && action === 'off') || (kind === 'l' && id !== 'list');
   if (final && q.message) {
     await call('editMessageReplyMarkup', { chat_id: owner(), message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     if (note) await send(`✔️ ${note}`, { replyTo: q.message.message_id }).catch(() => {});
@@ -1023,7 +907,7 @@ async function loop() {
   while (!stopFlag) {
     try {
       abort = new AbortController();
-      const ups = await call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query', 'my_chat_member'] }, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(65000)]) });
+      const ups = await call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(65000)]) });
       backoff = 2000;
       status = { state: 'connected', error: '' };
       for (const u of ups) {

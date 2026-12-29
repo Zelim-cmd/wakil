@@ -1,41 +1,119 @@
-// Панель → Канал: подключение Telegram-канала с отелями, как писать посты, подготовить пост, что уже было.
-// Пользуется общими помощниками из app.js ($, api, esc, toast, fieldHtml, collect, busy…).
+// Панель → Канал: подключение, «Стоп», посты на неделю с обложками, факты об отелях, как писать.
+// Пользуется общими помощниками из app.js ($, api, esc, toast, fieldHtml, collect, busy, every…).
 'use strict';
 
-const POST_STATUS = { pending: ['Ждёт вас в Telegram', 'gold'], publishing: ['Публикуется', 'blue'], published: ['В канале', 'green'], skipped: ['Не публиковали', ''] };
+const chDot = (on, wait) => `<span class="dot ${on ? 'on' : wait ? 'wait' : 'bad'}"></span>`;
+const CH_DAYS = [[1, 'Пн'], [2, 'Вт'], [3, 'Ср'], [4, 'Чт'], [5, 'Пт'], [6, 'Сб'], [0, 'Вс']];
 
-function channelCardHtml(d) {
-  const c = d.settings, t = d.telegram;
-  if (t.state !== 'connected' || !t.bound) return `<div class="card"><h2>📣 Канал</h2><p>Посты приходят вам через Telegram-помощника, а он ещё не подключён.</p><a class="btn primary" href="#connect">Подключить помощника</a></div>`;
-  if (c.chatId) return `<div class="card"><h2>📣 Канал</h2><p><span class="dot on"></span> Подключён: <b>${esc(c.title || c.chatId)}</b>${c.username ? ` · <a href="https://t.me/${esc(c.username)}" target="_blank" rel="noopener">t.me/${esc(c.username)}</a>` : ''}</p>
-    <p class="muted small">Сам бот ничего не публикует: каждый пост сначала приходит вам, в канал он уходит по кнопке «Опубликовать».</p>
-    <button class="btn danger" id="chOff">Отключить канал</button></div>`;
-  return `<div class="card"><h2>📣 Подключить канал</h2><ol>
-      <li>В Telegram откройте свой канал → «Управление каналом» → «Администраторы» → «Добавить администратора».</li>
-      <li>Найдите <b>@${esc(t.bot)}</b>. Из прав оставьте только <b>«Публикация сообщений»</b>.</li>
+/** Три шага подключения: показываем только тот, который сейчас нужен. */
+function chConnectHtml(d) {
+  const b = d.bot, c = d.settings;
+  const tokenRow = `<div class="row"><input id="chToken" class="grow" placeholder="123456789:AAH…" autocomplete="off"><button class="btn primary" id="chTokenSave">Подключить</button></div>`;
+  if (!c.hasToken) return `<div class="card"><h2>Шаг 1 из 3. Бот канала</h2><ol>
+      <li>В Telegram откройте <a href="https://t.me/BotFather" target="_blank" rel="noopener"><b>@BotFather</b></a> и отправьте <code>/newbot</code>. Нужен <b>новый</b> бот, не тот, что у помощника.</li>
+      <li>Назовите его, например, «Канал Харамейн». Адрес бота должен заканчиваться на <code>bot</code>.</li>
+      <li>Скопируйте длинный ключ из ответа и вставьте сюда:</li></ol>${tokenRow}</div>`;
+  if (b.state === 'error') return `<div class="card"><h2>Шаг 1 из 3. Бот канала</h2><p>${chDot(false)} ${esc(b.error)}</p>${tokenRow}</div>`;
+  if (!b.bound) return `<div class="card"><h2>Шаг 2 из 3. Познакомьтесь с ботом</h2><p>Откройте бота и нажмите <b>Start</b>. Ссылка с секретным кодом, поэтому хозяином станете только вы.</p>
+      <p><a class="btn primary" href="${esc(b.link)}" target="_blank" rel="noopener">Открыть @${esc(b.bot)}</a></p><button class="btn small" id="chTokenOff">Взять другого бота</button></div>`;
+  if (!c.chatId) return `<div class="card"><h2>Шаг 3 из 3. Канал</h2><ol>
+      <li>Откройте свой канал, нажмите на его название, потом «Администраторы» и «Добавить администратора».</li>
+      <li>Найдите <b>@${esc(b.bot)}</b>. Из прав оставьте только <b>«Публикация сообщений»</b>.</li>
       <li>Бот сам спросит вас в Telegram, подключить ли канал. Нажмите «Да».</li></ol>
     <details><summary class="small">Бот не спросил?</summary><div class="row" style="margin-top:8px"><input id="chAddr" class="grow" placeholder="@адрес_канала" autocomplete="off"><button class="btn" id="chOn">Подключить по адресу</button></div></details></div>`;
+  return `<div class="card"><p style="margin:0">${chDot(b.state === 'connected', true)} Канал <b>${esc(c.title)}</b>${c.username ? ` · <a href="https://t.me/${esc(c.username)}" target="_blank" rel="noopener">t.me/${esc(c.username)}</a>` : ' (закрытый)'}, бот @${esc(b.bot)}${b.state === 'connected' ? '' : `. ${esc(b.error || 'подключаюсь')}`}</p>
+    <details style="margin-top:8px"><summary class="small">Отключить</summary><div class="row" style="margin-top:8px"><button class="btn" id="chOff">Отключить канал</button><button class="btn" id="chTokenOff">Сменить бота</button></div></details></div>`;
+}
+const chList = (cls, list) => (list.length ? `<div class="small ch-note ${cls}">${list.map((x) => `<div>${esc(x)}</div>`).join('')}</div>` : '');
+function chPostHtml(p) {
+  const wait = p.status === 'pending';
+  return `<div class="card ch-post" data-id="${p.id}">
+    ${p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
+    <div class="ch-body"><div class="row"><span class="tag ${wait ? 'gold' : 'green'}">${wait ? 'Ждёт вас' : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${esc(p.rubric)}</span></div>
+      <div class="small"><b>${esc(p.when || 'день не выбран')}</b></div>
+      <div class="ch-text"><b>${esc(p.title)}</b>\n\n${esc(p.text)}</div>
+      ${p.buttons.length ? `<div class="row">${p.buttons.map((b) => `<span class="tag blue">${esc(b)}</span>`).join('')}</div>` : ''}
+      ${p.error ? chList('bad', [p.error]) : ''}${chList('bad', p.hard)}${chList('warn', p.soft)}${p.questions.length ? chList('', p.questions.map((q) => `Не знаю: ${q}`)) : ''}
+      <div class="row ch-acts">${wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
+        : p.status === 'approved' ? '<button class="btn" data-act="unapprove">Снять</button>' : ''}</div></div></div>`;
 }
 
 PAGES.channel = async () => {
-  const d = await api('/api/tg-channel');
-  const cfg = { tgChannel: d.settings };
-  const ready = d.telegram.state === 'connected' && d.telegram.bound;
-  main.innerHTML = `<div class="page-head"><div class="grow"><h1>Канал</h1><p class="muted">Бот пишет короткие посты об отелях по вашим карточкам и присылает их вам в Telegram.</p></div></div>
-    <div class="grid c2"><div>${channelCardHtml(d)}
-      <div class="card"><h2>✍️ Новый пост</h2>${d.hotels.length ? `<p class="muted small">Сначала те отели, о которых в канале ещё не было. 🖼 есть проверенные фото, 💰 цена действует.</p>
-        <div class="row"><select id="chHotel" class="grow">${d.hotels.map((h) => `<option value="${h.id}">${esc(h.name)}${h.photos ? ' 🖼' : ''}${h.price ? ' 💰' : ''}${h.postedAt ? ' · уже был' : ''}</option>`).join('')}</select>
-        <button class="btn primary" id="chMake" ${ready ? '' : 'disabled'}>Написать</button></div>` : '<p class="muted">Карточек отелей пока нет.</p>'}</div>
-      <div class="card"><h2>🗂 Последние посты</h2>${d.posts.map((p) => { const [label, color] = POST_STATUS[p.status] || [p.status, '']; return `<details class="lesson" style="display:block"><summary><b>${esc(p.hotel || 'отель удалён')}</b> <span class="tag ${color}">${esc(label)}</span> <small class="muted">${fTime(p.decided_at || p.created_at)}</small></summary>
-        <div class="small" style="white-space:pre-wrap;margin:8px 0">${esc(p.text)}</div>${p.link ? `<a class="small" href="${esc(p.link)}" target="_blank" rel="noopener">Открыть в канале</a>` : ''}</details>`; }).join('') || '<p class="muted small">Пока не было.</p>'}</div></div>
-    <div><div class="card" id="chForm"><h2>📏 Как писать</h2>
-      ${fieldHtml({ k: 'tgChannel.footer', label: 'Последняя строка каждого поста: куда писать за бронью', type: 'textarea', rows: 2, ph: 'Забронировать: wa.me/79990000000', hint: 'Ставится как есть, бот её не меняет.' }, cfg)}
-      ${fieldHtml({ k: 'tgChannel.prices', label: 'Ставить цену, если её срок в карточке не вышел', type: 'check' }, cfg)}
-      ${fieldHtml({ k: 'tgChannel.voice', label: 'Голос канала', type: 'textarea', rows: 6, ph: 'Опишите словами или вставьте один-два поста, которые вам нравятся' }, cfg)}
-      ${fieldHtml({ k: 'tgChannel.rules', label: 'Ваши правила для постов', type: 'textarea', rows: 5, ph: 'Например: всегда писать, есть ли автобус до мечети' }, cfg)}
+  const d = await api('/api/tg-channel'), c = d.settings, cfg = { tgChannel: c };
+  const ready = c.hasToken && d.bot.bound && c.chatId, lacks = d.rubrics.filter((r) => r.problem);
+  const waiting = d.coming.filter((p) => p.status === 'pending' && !p.hard.length).length;
+  main.innerHTML = `<div class="page-head"><div class="grow"><h1>Канал</h1><p class="muted">Посты об отелях без цен и рекламы. Без вашего «Одобрить» в канал не уходит ничего.</p></div>
+      ${ready ? `<button class="btn ${d.paused ? 'primary' : 'danger'}" id="chPause">${d.paused ? '▶️ Включить канал' : '⏸ Стоп'}</button>` : ''}</div>
+    ${d.paused ? '<div class="card ch-note warn">Канал остановлен: ничего не выходит. Одобренные посты сохранены.</div>' : ''}
+    ${chConnectHtml(d)}
+    <div class="card"><div class="row"><h2 class="grow" style="margin:0;min-width:180px">Посты на неделю</h2>
+      ${d.making ? '<span class="muted"><span class="spin"></span> Пишу посты, на каждый минута-две</span>' : `${waiting > 1 ? `<button class="btn" id="chAll">Одобрить все (${waiting})</button>` : ''}<button class="btn primary" id="chBatch">Собрать пачку</button>`}</div>
+      ${d.coming.length ? '' : '<p class="muted">Пока пусто. Нажмите «Собрать пачку»: бот напишет по посту на каждый день выхода.</p>'}
+      ${!d.making && d.batch?.problems?.length ? `<div class="small ch-note ${d.batch.made ? 'warn' : 'bad'}" style="margin-top:8px"><b>${d.batch.made ? 'В последней пачке не всё получилось' : 'Последняя пачка не собралась'}:</b>${d.batch.problems.map((p) => `<div>${esc(p)}</div>`).join('')}</div>` : ''}
+      ${lacks.length ? `<details style="margin-top:8px"><summary class="small">Чего не хватает для рубрик (${lacks.length})</summary>${lacks.map((r) => `<div class="small">«${esc(r.label)}»: ${esc(r.problem)}</div>`).join('')}</details>` : ''}</div>
+    <div class="ch-posts">${d.coming.map(chPostHtml).join('')}</div>
+    <div class="grid c2" style="margin-top:14px"><div>
+      <div class="card"><h2>Один пост на выбор</h2>
+        <label class="f"><span>Рубрика</span><select id="chRubric">${d.rubrics.map((r) => `<option value="${r.key}">${esc(r.label)}: ${esc(r.about)}</option>`).join('')}</select></label>
+        <label class="f" id="chHotelRow"><span>Отель</span><select id="chHotel"><option value="">пусть выберет бот</option>${d.hotels.map((h) => `<option value="${h.id}">${esc(h.name)}${h.distance ? '' : ' (нет расстояния)'}</option>`).join('')}</select></label>
+        <label class="f"><span>Ваши слова или материал</span><textarea id="chWords" rows="3" placeholder="Например: лифты медленные перед намазом, завтрак с 5 утра"></textarea></label>
+        <button class="btn primary" id="chMake" ${d.making ? 'disabled' : ''}>Написать</button></div>
+      <div class="card"><h2>Факты об отелях для постов</h2><p class="muted small">Пишите только проверенное: дорога, лифты, номера, завтрак, минусы. Клиентам в переписке бот это не показывает.</p>
+        ${d.hotels.length ? `<label class="f"><span>Отель</span><select id="chFactHotel">${d.hotels.map((h) => `<option value="${h.id}">${h.facts ? '✅ ' : ''}${esc(h.name)}</option>`).join('')}</select></label>
+        <p class="small muted" id="chFactInfo"></p><label class="f"><span>Факты</span><textarea id="chFacts" rows="6" placeholder="Дорога в гору, с коляской тяжело&#10;Обычные номера до 4 человек"></textarea></label><button class="btn" id="chFactSave">Сохранить факты</button>` : '<p class="muted">Карточек отелей Мекки пока нет.</p>'}</div>
+      <div class="card"><h2>Уже в канале</h2>${d.done.map((p) => `<div class="lesson"><div class="txt"><b>${esc(p.title)}</b><div class="muted small">${esc(p.rubric)}, ${fTime(p.at)}</div></div>${p.link ? `<a class="btn small" href="${esc(p.link)}" target="_blank" rel="noopener">Открыть</a>` : ''}</div>`).join('') || '<p class="muted small">Пока ничего не выходило.</p>'}</div>
+    </div><div><div class="card" id="chForm"><h2>Настройки</h2>
+      <div class="f"><span>Дни выхода</span><div class="row">${CH_DAYS.map(([v, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-day="${v}" ${(c.days || []).map(Number).includes(v) ? 'checked' : ''}> ${l}</label>`).join('')}</div></div>
+      ${fieldHtml({ k: 'tgChannel.time', label: 'Время выхода, по Москве', ph: '20:00' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.autoBatch', label: 'Каждую субботу в 12:00 самому присылать пачку на неделю', type: 'check' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.whatsapp', label: 'WhatsApp для кнопки под постом', ph: '7 999 000-00-00' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.telegram', label: 'Telegram для кнопки под постом', ph: '@haramain_irs' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.name', label: 'Название на обложке', hint: 'Пока канал не подключён. Потом берётся имя самого канала.' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.voice', label: 'Голос канала', type: 'textarea', rows: 4, ph: 'Опишите словами или вставьте один-два поста, которые вам нравятся' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.rules', label: 'Ваши правила для постов', type: 'textarea', rows: 4, ph: 'Например: всегда писать, есть ли автобус' }, cfg)}
+      ${fieldHtml({ k: 'tgChannel.facts', label: 'Проверенные факты для рубрики «Вопросы и сезон»', type: 'textarea', rows: 5, ph: 'Например: заезд в отелях Мекки обычно с 16:00' }, cfg)}
       <button class="btn primary" id="chSave">Сохранить</button></div></div></div>`;
-  $('#chSave').onclick = (e) => busy(e.target, async () => { await api('/api/settings', collect($('#chForm'))); toast('Сохранено'); });
-  if ($('#chMake')) $('#chMake').onclick = (e) => busy(e.target, async () => { try { await api('/api/tg-channel/draft', { hotelId: Number($('#chHotel').value) }); toast('Пишу. Черновик придёт вам в Telegram через минуту-две'); } catch (err) { toast(err.message, true); } });
-  if ($('#chOn')) $('#chOn').onclick = (e) => busy(e.target, async () => { try { const r = await api('/api/tg-channel/connect', { chat: $('#chAddr').value }); toast(`Подключён: ${r.title}`); route(); } catch (err) { toast(err.message, true); } });
-  if ($('#chOff')) $('#chOff').onclick = async () => { if (!confirm('Отключить канал? Посты в нём останутся, новые публиковаться не будут.')) return; await api('/api/tg-channel/disconnect', {}); route(); };
+
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = () => busy(el, fn); };
+  const post = async (url, body = {}, msg = '') => { const r = await api(`/api/tg-channel/${url}`, body); if (msg) toast(msg); return r; };
+  const redraw = async () => { const y = main.scrollTop, w = window.scrollY; await PAGES.channel(); main.scrollTop = y; window.scrollTo(0, w); };
+  on('#chTokenSave', async () => { const r = await post('token', { token: $('#chToken').value }); if (r.bot.state === 'error') toast(r.bot.error, true); await redraw(); });
+  on('#chTokenOff', async () => { if (confirm('Отключить этого бота? Канал и привязку нужно будет сделать заново, посты сохранятся.')) { await post('token', { token: '' }); await redraw(); } });
+  on('#chOn', async () => { const r = await post('connect', { chat: $('#chAddr').value }); toast(`Подключён: ${r.title}`); await redraw(); });
+  on('#chOff', async () => { if (confirm('Отключить канал? Посты в нём останутся, новые выходить не будут.')) { await post('disconnect'); await redraw(); } });
+  on('#chPause', async () => { await post('pause', { on: !d.paused }, d.paused ? 'Канал снова работает' : 'Остановил, ничего не выйдет'); await redraw(); });
+  on('#chBatch', async () => { await post('batch', {}, 'Собираю. Посты появятся здесь по одному'); await redraw(); });
+  on('#chAll', async () => {
+    let ok = 0; const bad = [];
+    for (const p of d.coming.filter((x) => x.status === 'pending' && !x.hard.length)) { try { await post(`post/${p.id}/approve`); ok++; } catch (e) { bad.push(e.message); } }
+    toast(bad.length ? `Одобрено: ${ok}. ${bad[0]}` : `Одобрено: ${ok}`, !!bad.length); await redraw();
+  });
+  on('#chMake', async () => { await post('make', { rubric: $('#chRubric').value, hotelId: $('#chHotelRow').hidden ? 0 : Number($('#chHotel').value), words: $('#chWords').value }, 'Готово'); await redraw(); });
+  on('#chSave', async () => { const b = collect($('#chForm')); b.tgChannel.days = $$('[data-day]:checked', $('#chForm')).map((i) => Number(i.dataset.day)); await post('settings', b, 'Сохранено'); });
+  $('#chRubric').onchange = () => { $('#chHotelRow').hidden = !['honest', 'road'].includes($('#chRubric').value); };
+  if ($('#chFactHotel')) {
+    const cur = () => d.hotels.find((h) => h.id === Number($('#chFactHotel').value));
+    const show = () => { const h = cur(); $('#chFacts').value = h.facts; $('#chFactInfo').textContent = `До Харама: ${h.distance || 'не указано'}. Фото: ${h.photos || 'нет'}.`; };
+    $('#chFactHotel').onchange = show; show();
+    on('#chFactSave', async () => { const h = cur(); await post(`hotel/${h.id}`, { facts: $('#chFacts').value }, 'Сохранено'); h.facts = $('#chFacts').value.trim(); });
+  }
+  $$('.ch-post [data-act]').forEach((b) => (b.onclick = () => {
+    const id = b.closest('.ch-post').dataset.id, act = b.dataset.act;
+    if (act === 'revise') return modal(`<h2>Что поправить?</h2><textarea id="chFix" rows="5" placeholder="Например: короче, и добавь, что лифты медленные&#10;Или готовый текст: «Текст: …», первая строка станет заголовком"></textarea>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="chFixGo">Переписать</button><button class="btn" data-close>Отмена</button></div>`, () => {
+      $('#chFixGo').onclick = () => busy($('#chFixGo'), async () => { await post(`post/${id}/revise`, { words: $('#chFix').value }, 'Переписал'); closeModal(); await redraw(); });
+    });
+    return busy(b, async () => { await post(`post/${id}/${act}`, {}, { approve: 'Одобрено', skip: 'Убрал', another: 'Написал другой' }[act] || ''); await redraw(); });
+  }));
+  // пока бот пишет или ждём шага в Telegram — страница обновляется сама, но не под руками
+  const sign = (x) => JSON.stringify([x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.status, p.cover]), x.done.length]);
+  const was = sign(d);
+  chWatch = async () => {
+    if (!location.hash.startsWith('#channel') || !$('#modal').classList.contains('hidden')) return;
+    if (/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    const n = await api('/api/tg-channel').catch(() => null);
+    if (n && sign(n) !== was) await redraw();
+  };
+  if (!pageTimers.length) every(4000, () => chWatch());
 };
+let chWatch = async () => {};

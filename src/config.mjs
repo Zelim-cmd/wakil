@@ -129,13 +129,16 @@ export function defaults() {
     telegramUser: { apiId: '', apiHash: '', phone: '' },   // личный аккаунт Telegram владельца — читать группы поставщиков
     notify: { whatsappOwner: false },   // дублировать уведомления на личный WhatsApp (с номера бота)
     telegram: { token: '', ownerChatId: '', ownerName: '', botUsername: '', bindCode: crypto.randomBytes(5).toString('hex') },
-    // Telegram-канал с отелями (src/tgchannel.mjs): черновик поста — владельцу, в канал — только по его кнопке
+    // Telegram-канал с отелями (src/tgchannel/): свой бот, посты без цен и призывов, выходят только после одобрения владельца
     tgChannel: {
-      chatId: '', title: '', username: '',
-      footer: '',               // последняя строка каждого поста: куда писать за бронью
-      voice: '',                // как звучит канал: своими словами или пример поста
-      rules: '',                // правила владельца для постов
-      prices: true,             // ставить цену, если её срок в карточке не вышел
+      token: '', botUsername: '', ownerChatId: '', ownerName: '', bindCode: crypto.randomBytes(5).toString('hex'),
+      chatId: '', title: '', username: '',   // сам канал: заполняется, когда владелец подключил его кнопкой
+      name: 'Отели Харамейн',                // имя на обложке, пока канал не подключён
+      paused: false,                         // «Стоп»: ничего не публикуем
+      days: [1, 3, 5, 0], time: '20:00',     // дни и время выхода (0 — воскресенье), по Москве
+      autoBatch: true, batchDay: 6, batchHour: 12,   // раз в неделю сам присылает пачку: суббота, 12:00 по Москве
+      whatsapp: '', telegram: '',            // кнопки под постом: номер WhatsApp и имя в Telegram
+      voice: '', rules: '', facts: '',       // голос канала, правила владельца, проверенные факты для «Вопросов»
     },
     voice: { engine: 'local', model: 'onnx-community/whisper-small', apiKey: '', cloudModel: 'gemini-3.5-flash-lite', ownerVoices: true,
       languages: ['ru', 'ar', 'en', 'tr', 'kk', 'uz', 'ky', 'tt', 'az', 'tg', 'fr', 'de', 'id', 'ms', 'ur', 'fa', 'uk'] },

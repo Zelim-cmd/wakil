@@ -248,3 +248,15 @@ input[type=range] { width: 100%; }
 .pic input { position: absolute; top: 6px; left: 6px; width: 20px; height: 20px; accent-color: var(--primary); }
 .pic:has(input:not(:checked)) img { opacity: .35; }
 @media (max-width: 760px) { .ba2 { grid-template-columns: 1fr; } .duties td:not(:first-child), .duties th:not(:first-child) { width: 72px; } .bh-top .conv { height: 440px; } }
+
+/* Канал: посты с обложками */
+.ch-posts { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); margin-top: 14px; align-items: start; }
+.ch-post { padding: 0; overflow: hidden; margin: 0 !important; }
+.ch-post img { display: block; width: 100%; aspect-ratio: 1; }
+.ch-nocover { aspect-ratio: 3; display: grid; place-items: center; background: #eef2f1; color: #40514c; }
+.ch-body { padding: 14px; display: grid; gap: 10px; }
+.ch-text { white-space: pre-wrap; word-break: break-word; }
+.ch-acts { gap: 6px; }
+.ch-note { padding: 8px 10px; border-radius: 8px; background: #eef2f1; }
+.ch-note.warn { background: var(--gold-soft); color: var(--gold); }
+.ch-note.bad { background: var(--red-soft); color: var(--red); }

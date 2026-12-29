@@ -31,6 +31,9 @@ const { aiList } = await import('./ai/providers.mjs');
 // Студия (ролики для Instagram): если что-то в ней сломается, Вакиль всё равно отвечает клиентам
 let studio = null, studioBot = null;
 try { studio = await import('./studio/index.mjs'); studioBot = await import('./studio/bot.mjs'); } catch (e) { console.error('Студия не загрузилась:', e); }
+// Telegram-канал с отелями: тоже отдельно от ответов клиентам
+let channel = null;
+try { channel = await import('./tgchannel/bot.mjs'); } catch (e) { console.error('Канал не загрузился:', e); }
 
 loadConfig();
 openDb(paths.db);
@@ -74,7 +77,7 @@ async function syncTgUser() {
   } catch (e) { log('Telegram (аккаунт):', e.message); }
 }
 await syncTgUser();
-onConfigChange(() => { syncWaQr(); syncTgUser(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); studioBot?.syncStudioBot().catch((e) => log('Студия:', e)); });
+onConfigChange(() => { syncWaQr(); syncTgUser(); tunnel.syncTunnel(); telegram.syncTelegram().catch((e) => log('Telegram:', e)); studioBot?.syncStudioBot().catch((e) => log('Студия:', e)); channel?.syncChannelBot().catch((e) => log('Канал:', e)); });
 if (!config().channels.waQr.enabled) {
   // чтобы панель показывала «выключен», даже пока модуль не загружен
   hub.register('waqr', { send: async () => ({ ok: false, error: 'WhatsApp (QR) выключен' }), status: () => ({ state: 'off' }) });
@@ -85,6 +88,7 @@ tunnel.syncTunnel();
 telegram.syncTelegram().catch((e) => log('Telegram:', e));
 try { studio?.recoverStudio(); } catch (e) { log('Студия:', e); }
 studioBot?.syncStudioBot().catch((e) => log('Студия:', e));
+channel?.syncChannelBot().then(() => channel.recoverChannel()).catch((e) => log('Канал:', e));
 // модель распознавания голосовых загружаем заранее, чтобы первое голосовое клиента не ждало
 setTimeout(preloadVoice, 5000);
 // документы, которые не успели разобрать до перезапуска, — дочитываем
@@ -138,6 +142,8 @@ async function tick() {
     } catch {}
   } catch (e) { log('Расписание:', e); } finally { ticking = false; }
 }
+// канал с отелями: свои часы, чтобы долгая работа над постами не задерживала клиентов
+if (channel) setInterval(() => channel.tickChannel().catch((e) => log('Канал:', e)), 60000);
 setInterval(tick, 60000);
 setTimeout(tick, 15000);
 
@@ -149,6 +155,7 @@ async function shutdown() {
   try { tunnel.stop(); } catch {}
   try { telegram.stopTelegram(); } catch {}
   try { studioBot?.stopStudioBot(); } catch {}
+  try { channel?.stopChannelBot(); } catch {}
   try { closeDb(); } catch {}
   process.exit(0);
 }
