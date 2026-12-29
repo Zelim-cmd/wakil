@@ -11,7 +11,9 @@ import { voiceCfg } from './tts.mjs';
 import { checkPublishing } from './instagram.mjs';
 
 let api = null;
-let running = false, stopFlag = false, abort = null, offset = 0, me = null;
+let running = false, abort = null, offset = 0, me = null;
+/** Номер подключения: старый опрос видит, что он уже не нынешний, и уходит. connecting — подключаемся прямо сейчас. */
+let session = 0, connecting = null;
 let status = { state: 'off', error: '' };
 const cfgT = () => config().studio?.telegram || {};
 const owner = () => String(cfgT().ownerChatId || '');
@@ -320,18 +322,19 @@ async function onEvent({ type, project: p, message }) {
 }
 
 // ---------- опрос Telegram ----------
-async function loop() {
+async function loop(mine) {
   let backoff = 2000;
-  while (!stopFlag) {
+  while (mine === session) {
     try {
       abort = new AbortController();
       const ups = await call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(65000)]) });
+      if (mine !== session) break;
       backoff = 2000;
       status = { state: 'connected', error: '' };
       // по очереди: альбом из 10 фото не должен перепутаться
-      for (const u of ups) { offset = u.update_id + 1; await handleStudioUpdate(u).catch((e) => log('Студия (Telegram):', e.message)); }
+      for (const u of ups) { if (mine !== session) break; offset = u.update_id + 1; await handleStudioUpdate(u).catch((e) => log('Студия (Telegram):', e.message)); }
     } catch (e) {
-      if (stopFlag) break;
+      if (mine !== session) break;
       if (e.code === 401) { status = { state: 'error', error: 'Неверный токен бота' }; break; }
       if (e.code === 409) status = { state: 'error', error: 'Этот бот уже запущен в другом месте — для Студии нужен отдельный бот' };
       else if (e.name !== 'TimeoutError') status = { state: 'connecting', error: e.message };
@@ -339,32 +342,47 @@ async function loop() {
       backoff = Math.min(60000, backoff * 2);
     }
   }
-  running = false;
+  if (mine === session) running = false;
 }
 
 let unsub = null;
 let startedToken = '';
+/**
+ * Подключить бота по ключу из настроек. Зовут отсюда и оттуда (сохранили ключ, поменяли любую настройку, запустился Вакиль),
+ * часто по нескольку раз подряд, а опрос должен идти один: двум Telegram отвечает 409, и бот молчит.
+ */
 export async function syncStudioBot() {
   const c = cfgT();
   if (!c.token || config().studio?.enabled === false) { stopStudioBot(); status = { state: 'off', error: '' }; return; }
   if (c.token === config().telegram?.token) { stopStudioBot(); status = { state: 'error', error: 'Это тот же бот, что у помощника Вакиля. Для Студии создайте отдельного бота в @BotFather.' }; return; }
-  if (running && startedToken === c.token) return;
+  if (startedToken === c.token && (running || connecting)) return connecting;
   stopStudioBot();
+  if (startedToken !== c.token) { offset = 0; me = null; }   // другой бот — у него свои номера сообщений и своё имя
   startedToken = c.token;
+  const job = connect(session).finally(() => { if (connecting === job) connecting = null; });
+  connecting = job;
+  return job;
+}
+async function connect(mine) {
   try {
-    me = await call('getMe');
-    if (me.username && me.username !== c.botUsername) patchConfig({ studio: { telegram: { botUsername: me.username } } });
+    const bot = await call('getMe');
+    if (mine !== session) return;            // пока подключались, ключ сменили или убрали
+    me = bot;
+    if (me.username && me.username !== cfgT().botUsername) patchConfig({ studio: { telegram: { botUsername: me.username } } });
     await call('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })) }).catch(() => {});
+    if (mine !== session) return;
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
+    if (mine !== session) return;
     status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный токен бота' : e.message };
     log('Студия (Telegram):', status.error);
     return;
   }
-  stopFlag = false; running = true; status = { state: 'connected', error: '' };
+  if (mine !== session) return;
+  running = true; status = { state: 'connected', error: '' };
   unsub ||= studio.onStudioEvent(onEvent);
   log('Студия: Telegram-бот подключён — @' + me.username);
-  loop();
+  loop(mine);
 }
-export function stopStudioBot() { stopFlag = true; try { abort?.abort(); } catch {} running = false; }
+export function stopStudioBot() { session++; connecting = null; try { abort?.abort(); } catch {} running = false; }
 export function unbindStudioBot() { patchConfig({ studio: { telegram: { ownerChatId: '', ownerName: '', bindCode: crypto.randomBytes(5).toString('hex') } } }); }

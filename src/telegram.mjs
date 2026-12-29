@@ -17,7 +17,9 @@ import { pricesIn } from './text.mjs';
 const lazy = { asks: () => import('./asks.mjs'), prices: () => import('./prices.mjs'), behavior: () => import('./behavior.mjs'), calendar: () => import('./calendar.mjs'), care: () => import('./care.mjs'), media: () => import('./media.mjs'), instruction: () => import('./instruction.mjs'), exam: () => import('./exam.mjs'), broker: () => import('./broker.mjs'), documents: () => import('./documents.mjs'), agent: () => import('./agent.mjs'), learning: () => import('./learning.mjs'), analytics: () => import('./analytics.mjs'), study: () => import('./study.mjs'), voice: () => import('./voice.mjs'), hub: () => import('./channels/hub.mjs') };
 
 let api = null;                 // для проверок можно подменить
-let running = false, stopFlag = false, abort = null, offset = 0;
+let running = false, abort = null, offset = 0;
+/** Номер подключения: старый опрос видит, что он уже не нынешний, и уходит. connecting — подключаемся прямо сейчас. */
+let session = 0, connecting = null;
 let me = null;
 let status = { state: 'off', error: '' };
 const pending = new Map();      // голосовой ответ клиенту ждёт подтверждения: key → { contactId, text }
@@ -902,12 +904,13 @@ async function onCallback(q) {
 }
 
 // ---------- опрос Telegram ----------
-async function loop() {
+async function loop(mine) {
   let backoff = 2000;
-  while (!stopFlag) {
+  while (mine === session) {
     try {
       abort = new AbortController();
       const ups = await call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(65000)]) });
+      if (mine !== session) break;
       backoff = 2000;
       status = { state: 'connected', error: '' };
       for (const u of ups) {
@@ -915,7 +918,7 @@ async function loop() {
         handleUpdate(u).catch((e) => log('Telegram:', e.message));
       }
     } catch (e) {
-      if (stopFlag) break;
+      if (mine !== session) break;
       if (e.code === 401) { status = { state: 'error', error: 'Неверный токен бота' }; break; }
       if (e.code === 409) status = { state: 'error', error: 'Этот бот уже запущен в другом месте (другой компьютер или программа)' };
       else if (e.name !== 'TimeoutError') status = { state: 'connecting', error: e.message };
@@ -923,32 +926,47 @@ async function loop() {
       backoff = Math.min(60000, backoff * 2);
     }
   }
-  running = false;
+  if (mine === session) running = false;
 }
 
 let startedToken = '';
+/**
+ * Подключить бота по ключу из настроек. Зовут отсюда и оттуда (сохранили ключ, поменяли любую настройку, запустился Вакиль),
+ * часто по нескольку раз подряд, а опрос должен идти один: двум Telegram отвечает 409, и бот молчит.
+ */
 export async function syncTelegram() {
   const c = cfgT();
   if (!c.token) { stopTelegram(); status = { state: 'off', error: '' }; return; }
-  if (running && startedToken === c.token) return;
+  if (startedToken === c.token && (running || connecting)) return connecting;
   stopTelegram();
+  if (startedToken !== c.token) { offset = 0; me = null; }   // другой бот — у него свои номера сообщений и своё имя
   startedToken = c.token;
+  const job = connect(session).finally(() => { if (connecting === job) connecting = null; });
+  connecting = job;
+  return job;
+}
+async function connect(mine) {
   try {
-    me = await call('getMe');
-    if (me.username && me.username !== c.botUsername) patchConfig({ telegram: { botUsername: me.username } });
+    const bot = await call('getMe');
+    if (mine !== session) return;            // пока подключались, ключ сменили или убрали
+    me = bot;
+    if (me.username && me.username !== cfgT().botUsername) patchConfig({ telegram: { botUsername: me.username } });
     await call('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })) }).catch(() => {});
+    if (mine !== session) return;
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
+    if (mine !== session) return;
     status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный токен бота' : e.message };
     log('Telegram:', status.error);
     return;
   }
-  stopFlag = false; running = true; status = { state: 'connected', error: '' };
+  if (mine !== session) return;
+  running = true; status = { state: 'connected', error: '' };
   log('Telegram-помощник подключён: @' + me.username);
-  loop();
+  loop(mine);
 }
 export function stopTelegram() {
-  stopFlag = true;
+  session++; connecting = null;
   try { abort?.abort(); } catch {}
   running = false;
 }
