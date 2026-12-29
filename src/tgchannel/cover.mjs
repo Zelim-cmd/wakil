@@ -1,22 +1,24 @@
-// Обложка поста «Указатель»: сверху настоящее фото, снизу дорожный знак с главным числом. Без фото — знак на всю картинку.
-// Рисует ffmpeg (он уже стоит для Студии): фото обрезаем, знак и надписи — слой ASS. Картинки отелей ИИ не рисует никогда.
+// Обложка поста «Арка» (выбор владельца 29.12.2026): кремовый фон, фото в стрельчатой арке, тёмно-синие буквы, золото для главного числа.
+// Цвета и шрифт — с листовок Haramain IRS. Рисует ffmpeg (он уже стоит для Студии): фото обрезаем, арку и надписи кладём слоем ASS.
+// Картинки отелей ИИ не рисует никогда; нет фото — арка тёмно-синяя.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runFf, probe, FONTS_DIR } from '../studio/ffmpeg.mjs';
 import { assColor, assText } from '../studio/text.mjs';
 
-const SIZE = 1080, LEFT = 84, RIGHT = 996, WIDTH = RIGHT - LEFT;
-const GREEN = '#0A5A3C', WHITE = '#FFFFFF';
-const FONT = 'PT Sans Narrow', FILES = { true: 'PTSansNarrow-Bold.ttf', false: 'PTSansNarrow-Regular.ttf' };
-const LINE = 1.294;                       // высота строки шрифта: размер в ASS = размер букв × это число
-export const MIN_PHOTO = 700;             // уже — на обложке будет мутно
+export const W = 1080, H = 1350;          // 4:5 — в ленте телефона крупнее квадрата
+const LEFT = 72, WIDTH = W - 2 * LEFT, TOP = 72, END = 1190;   // END — низ надписей, ниже только название канала
+const CREAM = '#F3ECE4', NAVY = '#14233A', GOLD = '#966A22', LIGHT = '#E2BC72';   // LIGHT — золото на тёмно-синем
+const BOLD = 'Montserrat Bold', HEAVY = 'Montserrat ExtraBold', FILES = { [BOLD]: 'Montserrat-Bold.ttf', [HEAVY]: 'Montserrat-ExtraBold.ttf' };
+const ASC = 1.109, LINE = 1.562;          // метрики шрифта: размер в ASS = размер букв × LINE, до базовой линии — ASC
+const TRACK = -0.02;                      // буквы чуть плотнее, как на образце
 
-// ---------- ширина текста: чтобы длинное название отеля не вылезло за рамку ----------
+// ---------- ширина текста: чтобы длинное название отеля не вылезло за край ----------
 const fonts = new Map();
-function font(bold) {
-  if (fonts.has(bold)) return fonts.get(bold);
-  const b = fs.readFileSync(path.join(FONTS_DIR, FILES[bold]));
+function font(name) {
+  if (fonts.has(name)) return fonts.get(name);
+  const b = fs.readFileSync(path.join(FONTS_DIR, FILES[name]));
   const T = {};
   for (let i = 0; i < b.readUInt16BE(4); i++) { const o = 12 + 16 * i; T[b.toString('latin1', o, o + 4)] = b.readUInt32BE(o + 8); }
   const units = b.readUInt16BE(T.head + 18), nH = b.readUInt16BE(T.hhea + 34);
@@ -35,112 +37,188 @@ function font(bold) {
     return 0;
   };
   const f = (ch) => b.readUInt16BE(T.hmtx + 4 * Math.min(glyph(ch.codePointAt(0)), nH - 1)) / units;
-  fonts.set(bold, f);
+  fonts.set(name, f);
   return f;
 }
-export const textWidth = (s, size, bold = true) => [...String(s)].reduce((w, ch) => w + font(bold)(ch), 0) * size;
-const fit = (s, size, max, bold = true) => Math.min(size, size * max / (textWidth(s, size, bold) || 1));
-/** Разбить заголовок на строки; не помещается — буквы меньше. */
-function wrap(text, size, maxLines) {
-  for (let s = size; ; s -= 4) {
-    const lines = [''];
-    for (const w of String(text).trim().replace(/\s+/g, ' ').replace(/(\d) (?=\p{L})/gu, '$1\u00a0').split(' ')) {   // «10 ночей» не разрываем
-      const next = lines.at(-1) ? `${lines.at(-1)} ${w}` : w;
-      if (textWidth(next, s) <= WIDTH || !lines.at(-1)) lines[lines.length - 1] = next; else lines.push(w);
+export const textWidth = (s, size, face = BOLD) => [...String(s)].reduce((w, ch) => w + font(face)(ch) + TRACK, 0) * size;
+const fit = (s, size, max, face) => Math.min(size, (size * max) / (textWidth(s, size, face) || 1));
+/** Разбить текст на ровные строки; не помещается — буквы меньше. */
+function wrap(text, size, maxLines, width = WIDTH, face = BOLD) {
+  // не разрываем «10 ночей», «в Рамадан», «можно ли», а тире не начинает строку
+  const words = String(text || '').trim().replace(/\s+/g, ' ').replace(/ (?=[-–—] )/g, '\u00a0').replace(/(\d) (?=\p{L})/gu, '$1\u00a0').replace(/ (?=(?:ли|же|бы)(?:[ ,?]|$))/gu, '\u00a0')
+    .replace(/(?<=(?:^|[ \u00a0])(?!(?:ли|же|бы) )\p{L}{1,2}) /gu, '\u00a0').split(' ').filter(Boolean);
+  const split = (s, max) => {
+    const lines = [];
+    for (const w of words) {
+      const next = lines.length ? `${lines.at(-1)} ${w}` : w;
+      if (lines.length && textWidth(next, s, face) <= max) lines[lines.length - 1] = next; else lines.push(w);
     }
-    if ((lines.length <= maxLines && lines.every((l) => textWidth(l, s) <= WIDTH)) || s <= 40) return { lines: lines.slice(0, maxLines), size: s };
+    return lines;
+  };
+  for (let s = size; ; s -= 2) {
+    let lines = split(s, width);
+    if ((lines.length > maxLines || lines.some((l) => textWidth(l, s, face) > width)) && s > 26) continue;
+    // строки примерно одной длины: сужаем колонку, пока число строк не растёт
+    for (let max = width * 0.96; max > width * 0.5; max -= width * 0.04) { const t = split(s, max); if (t.length > lines.length || t.some((l) => textWidth(l, s, face) > max)) break; lines = t; }
+    return { lines: lines.slice(0, maxLines), size: s, face };
   }
 }
+/** Название отеля: в одну строку, если буквы остаются крупными, иначе в две. */
+const nameLines = (s) => { const one = wrap(s, 128, 1, WIDTH, HEAVY); return one.size >= 100 ? one : wrap(s, 116, 2, WIDTH, HEAVY); };
 
-// ---------- слой знака ----------
+/** Готовые строки одна под другой, все одним размером. */
+const stack = (list) => ({ lines: list.slice(0, 2), size: Math.min(48, ...list.slice(0, 2).map((s) => fit(s, 48, WIDTH))), face: BOLD });
+
+// ---------- слой надписей и арок ----------
+/** Стрельчатая арка: прямые бока, сверху остриё; r — высота закруглённой части. */
+const rise = (w) => Math.min(w * 0.5, 330);
 function layer() {
   const ev = [];
-  const line = (n, style, tags, body) => ev.push(`Dialogue: ${n},0:00:00.00,0:00:09.00,${style},,0,0,0,,{${tags}}${body}`);
-  const shape = (p, color, alpha = 0) => line(ev.length, 'S', `\\an7\\pos(0,0)\\1c${assColor(color)}&\\1a&H${alpha.toString(16).padStart(2, '0').toUpperCase()}&\\p1`, p);
-  const rect = (x0, y0, x1, y1, color = WHITE, alpha = 0) => shape(`m ${x0} ${y0} l ${x1} ${y0} ${x1} ${y1} ${x0} ${y1}`, color, alpha);
-  const round = (x0, y0, x1, y1, r, color) => { const k = Math.round(r * 0.448); shape(`m ${x0 + r} ${y0} l ${x1 - r} ${y0} b ${x1 - k} ${y0} ${x1} ${y0 + k} ${x1} ${y0 + r} l ${x1} ${y1 - r} b ${x1} ${y1 - k} ${x1 - k} ${y1} ${x1 - r} ${y1} l ${x0 + r} ${y1} b ${x0 + k} ${y1} ${x0} ${y1 - k} ${x0} ${y1 - r} l ${x0} ${y0 + r} b ${x0} ${y0 + k} ${x0 + k} ${y0} ${x0 + r} ${y0}`, color); };
-  return {
-    rect,
-    /** Щит знака с белой рамкой. */
-    board(top) { rect(0, top, SIZE, SIZE, GREEN); round(26, top + 26, SIZE - 26, SIZE - 26, 34, WHITE); round(33, top + 33, SIZE - 33, SIZE - 33, 27, GREEN); },
-    arrow(x, y, h) { const w = h * 0.73, a = w * 0.32, m = y + h * 0.44; const r = Math.round; shape(`m ${r(x + w / 2)} ${y} l ${r(x + w)} ${r(m)} ${r(x + w - a)} ${r(m)} ${r(x + w - a)} ${y + h} ${r(x + a)} ${y + h} ${r(x + a)} ${r(m)} ${x} ${r(m)}`, WHITE); return x + w; },
-    /** y — середина строки. */
-    text(s, x, y, size, { bold = true, right = false } = {}) { line(ev.length, 'T', `\\an${right ? 6 : 4}\\pos(${Math.round(x)},${Math.round(y)})\\fs${Math.round(size * LINE)}\\b${bold ? 1 : 0}`, assText(s)); },
+  const line = (style, tags, body) => ev.push(`Dialogue: ${ev.length},0:00:00.00,0:00:09.00,${style},,0,0,0,,{${tags}}${body}`);
+  const n = (...v) => v.map((x) => Math.round(x * 8)).join(' ');            // \\p4: координаты с точностью до 1/8 точки
+  const shape = (d, color) => line('S', `\\an7\\pos(0,0)\\1c${assColor(color)}&\\p4`, d);
+  const L = {
+    arch(x, y, w, h, color, r = rise(w)) {
+      shape(`m ${n(x, y + h)} l ${n(x, y + r)} b ${n(x, y + r * 0.52, x + w * 0.24, y + r * 0.26, x + w / 2, y)} b ${n(x + w * 0.76, y + r * 0.26, x + w, y + r * 0.52, x + w, y + r)} l ${n(x + w, y + h)}`, color);
+    },
+    /** Срезать у прямоугольного фото верхние углы так, чтобы получилась арка. */
+    mask(x, y, w, color = CREAM, r = rise(w)) {
+      const m = 2;                                                            // чуть шире фото, чтобы по краю не осталось полоски
+      shape(`m ${n(x - m, y - m)} l ${n(x + w / 2, y - m)} l ${n(x + w / 2, y)} b ${n(x + w * 0.24, y + r * 0.26, x, y + r * 0.52, x, y + r)} l ${n(x - m, y + r)}`, color);
+      shape(`m ${n(x + w + m, y - m)} l ${n(x + w / 2, y - m)} l ${n(x + w / 2, y)} b ${n(x + w * 0.76, y + r * 0.26, x + w, y + r * 0.52, x + w, y + r)} l ${n(x + w + m, y + r)}`, color);
+    },
+    /** base — базовая линия, x — левый край (или середина). */
+    text(s, x, base, size, { face = BOLD, color = NAVY, center = false } = {}) {
+      line(face === HEAVY ? 'H' : 'T', `\\an${center ? 8 : 7}\\pos(${x.toFixed(1)},${(base - ASC * size).toFixed(1)})\\fs${(size * LINE).toFixed(1)}\\fsp${(size * TRACK).toFixed(2)}\\1c${assColor(color)}&`, assText(s));
+    },
+    /** Строки сверху вниз от y; вернёт, где они закончились. */
+    lines(t, x, y, lead, o = {}) { const step = t.size * lead; t.lines.forEach((l, i) => L.text(l, x, y + i * step + step / 2 + t.size * 0.35, t.size, { face: t.face, ...o })); return y + t.lines.length * step; },
+    brand(name, dark = false) { L.arch(LEFT, 1250, 30, 40, dark ? LIGHT : GOLD, 18); L.text(name, LEFT + 46, 1281, fit(name, 32, WIDTH - 46), { color: dark ? CREAM : NAVY }); },
     ass() {
-      const st = (n) => `Style: ${n},${FONT},60,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`;
-      return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${SIZE}\nPlayResY: ${SIZE}\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${st('S')}\n${st('T')}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${ev.join('\n')}\n`;
+      const st = (k, f) => `Style: ${k},${f},60,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`;
+      return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${st('S', BOLD)}\n${st('T', BOLD)}\n${st('H', HEAVY)}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${ev.join('\n')}\n`;
     },
   };
-}
-function footer(L, { label, brand }) {
-  const b = fit(brand, 40, WIDTH * 0.55, false);
-  L.text(brand, RIGHT, 985, b, { bold: false, right: true });
-  L.text(label, LEFT, 985, fit(label, 40, WIDTH - textWidth(brand, b, false) - 40, false), { bold: false });
-}
-/** Знак «отель ↑ Харам — 5 мин». */
-function signLayer(o, top) {
-  const L = layer(), big = !top;
-  L.board(top);
-  L.text(o.name, LEFT, big ? 190 : top + 105, fit(o.name, big ? 140 : 92, WIDTH));
-  const [y, h, place, unit] = big ? [380, 470, 130, 110] : [top + 200, 178, 92, 92];
-  const x = L.arrow(LEFT + (big ? 10 : 20), y, h) + (big ? 60 : 36);
-  L.text(o.place, x, big ? y + 100 : y + h / 2, place);
-  if (o.n) {
-    // с фото число справа от слова «Харам», без фото места больше — под ним
-    const uw = textWidth(o.unit, unit), from = big ? x : x + textWidth(o.place, place) + 36, mid = big ? y + 330 : y + h / 2;
-    const n = fit(o.n, big ? 320 : 210, RIGHT - uw - 18 - from);
-    L.text(o.unit, RIGHT, mid + (n - unit) * 0.25, unit, { right: true });
-    L.text(o.n, RIGHT - uw - 18, mid, n, { right: true });
-  }
-  footer(L, o);
-  return L.ass();
-}
-/** Знак-список: заголовок и до четырёх строк «слева — справа». */
-function listLayer(o, top) {
-  const L = layer(), rows = o.rows.slice(0, 4);
-  L.board(top);
-  const t = wrap(o.title, top ? 90 : rows.length ? 120 : 170, top ? 2 : rows.length ? 3 : 4), step = t.size * 1.02;
-  let y = rows.length || top ? top + (top ? 68 : 92) + step / 2 : 500 - ((t.lines.length - 1) * step) / 2;
-  for (const l of t.lines) { L.text(l, LEFT, y, t.size); y += step; }
-  if (rows.length) {
-    const from = y - step / 2 + 24, h = Math.min(top ? 150 : 190, (948 - from) / rows.length);
-    // все строки одним размером: так ровнее
-    const size = Math.min(...rows.map((r) => fit(`${r.label}   ${r.value}`, Math.min(h * 0.66, 88), WIDTH)));
-    rows.forEach((r, i) => {
-      L.rect(LEFT, Math.round(from + i * h), RIGHT, Math.round(from + i * h) + 4, WHITE, 0x73);
-      L.text(r.label, LEFT, from + (i + 0.5) * h + 2, size);
-      if (r.value) L.text(r.value, RIGHT, from + (i + 0.5) * h + 2, size, { right: true });
-    });
-  }
-  footer(L, o);
-  return L.ass();
+  return L;
 }
 
-/** Годится ли фото для обложки: '' — да, иначе причина для владельца. */
+// ---------- четыре вида обложки: каждый возвращает фото со своими местами ----------
+/** Один отель: большая арка, под ней название и подпись. Без фото в арке стоит дорога до Харама. */
+function single(L, o) {
+  const t = o.name ? nameLines(o.title) : wrap(o.title, 88, 3, WIDTH, HEAVY), sub = Array.isArray(o.sub) ? stack(o.sub.filter(Boolean)) : wrap(o.sub, 48, 2);
+  const tall = t.lines.length * t.size * 1.04 + (sub.lines.length ? 18 + sub.lines.length * sub.size * 1.24 : 0), y = END - tall, h = y - 36 - TOP;
+  if (o.photo) L.mask(LEFT, TOP, WIDTH); else L.arch(LEFT, TOP, WIDTH, h, NAVY);
+  if (!o.photo && o.big) {
+    const size = fit(o.big, 300, WIDTH - 200, HEAVY), mid = TOP + h * 0.62;
+    L.text(o.big, W / 2, mid + size * 0.35, size, { face: HEAVY, color: LIGHT, center: true });
+    L.text(o.unit, W / 2, mid + size * 0.35 + 90, fit(o.unit, 52, WIDTH - 160), { color: CREAM, center: true });
+  }
+  const at = L.lines(t, LEFT, y, 1.04);
+  L.lines(sub, LEFT, at + 18, 1.24);
+  L.brand(o.brand);
+  return o.photo ? [{ file: o.photo, x: LEFT, y: TOP, w: WIDTH, h: Math.round(h) }] : [];
+}
+/** Сравнение: у каждого своя арка. Без отелей (вопросы) значение стоит внутри арки. */
+function columns(L, o) {
+  const items = o.items.slice(0, 4), k = items.length, gap = 24, w = Math.floor((WIDTH - gap * (k - 1)) / k);
+  const top = L.lines(wrap(o.title, 88, 3, WIDTH, HEAVY), LEFT, 60, 1.04) + 40;
+  // названия и числа — одним размером у всех: так ровнее
+  const each = (field, size, lines, width, face) => { const s = Math.min(...items.map((x) => wrap(x[field], size, lines, width, face).size)); return items.map((x) => wrap(x[field], s, lines, width, face)); };
+  const labels = each('label', k > 3 ? 36 : 44, 2, w, BOLD), rows = Math.max(...labels.map((l) => l.lines.length));
+  const values = o.inside ? each('value', [0, 150, 96, 72, 56][k], 3, w - 48, HEAVY) : each('value', 96, 1, w - 6, HEAVY);
+  const under = !o.inside && items.some((x) => x.value);
+  let y = END - (o.caption ? 52 : 0) - (under ? values[0].size + 20 : 0) - rows * labels[0].size * 1.12;
+  const h = Math.round(y - 30 - top), photos = [];
+  items.forEach((x, i) => {
+    const left = LEFT + i * (w + gap);
+    if (x.photo) { photos.push({ file: x.photo, x: left, y: Math.round(top), w, h }); L.mask(left, Math.round(top), w); } else L.arch(left, Math.round(top), w, h, NAVY);
+    L.lines(labels[i], left, y, 1.12);
+    if (under) L.text(x.value, left, y + rows * labels[i].size * 1.12 + 20 + values[i].size * 0.76, values[i].size, { face: HEAVY, color: GOLD });
+    if (o.inside) L.lines(values[i], left + w / 2, top + h * 0.6 - (values[i].lines.length * values[i].size * 1.08) / 2, 1.08, { color: LIGHT, center: true });
+  });
+  if (o.caption) L.text(o.caption, LEFT, END - 8, fit(o.caption, 38, WIDTH));
+  L.brand(o.brand);
+  return photos;
+}
+/** Ночи окнами: по одному окну на ночь; те, что продают только вместе, слиты в одну золотую полосу. */
+function nights(L, o) {
+  const top = L.lines(wrap(o.title, 96, 3, WIDTH, HEAVY), LEFT, 60, 1.04) + 46, gap = 14, cw = (WIDTH - 9 * gap) / 10;
+  const text = o.rows.map((r) => wrap(`${r.label}: ${r.value}`, 48, 2)), rows = o.rows.map((r) => Math.ceil(r.n / 10)), total = rows.reduce((a, b) => a + b, 0);
+  const free = END - top - text.reduce((a, t) => a + 24 + t.lines.length * t.size * 1.2, 0) - 52 * (o.rows.length - 1) - 20 * (total - rows.length);
+  const h = Math.min(230, free / total);
+  let y = top;
+  o.rows.forEach((r, i) => {
+    for (let left = r.n; left > 0; left -= 10, y += h + 20) for (let c = 0; c < Math.min(10, left); c++) {
+      if (r.whole) L.arch(LEFT + (c * WIDTH) / 10 - 0.5, y, WIDTH / 10 + 1, h, GOLD, 44); else L.arch(LEFT + c * (cw + gap), y, cw, h, NAVY, 40);
+    }
+    y = L.lines(text[i], LEFT, y + 4, 1.2) + 52;
+  });
+  L.brand(o.brand);
+  return [];
+}
+/** Одна мысль без фото и чисел: заголовок внутри большой арки. */
+function poster(L, o) {
+  L.arch(LEFT, TOP, WIDTH, H - TOP, NAVY);
+  const t = wrap(o.title, 104, 6, WIDTH - 128, HEAVY);
+  L.lines(t, LEFT + 64, 1130 - t.lines.length * t.size * 1.06, 1.06, { color: CREAM });
+  L.arch(LEFT + 64, 1222, 30, 40, LIGHT, 18);
+  L.text(o.brand, LEFT + 110, 1253, fit(o.brand, 32, WIDTH - 180), { color: CREAM });
+  return [];
+}
+const VIEWS = { single, columns, nights, poster };
+
+/** Годится ли фото для обложки: '' — да, иначе причина для владельца. Растягивать больше чем в 2,35 раза нельзя — мутно. */
 export async function photoProblem(file) {
   try {
     const p = await probe(file);
     if (p.kind !== 'image') return 'это не фото';
-    return Math.min(p.width, p.height * 2) < MIN_PHOTO ? `фото мелкое (${p.width}×${p.height}), на обложке будет мутно` : '';
+    // мелкие широкие картинки в прайсах — это карты со спутника, а не отель
+    return Math.max(WIDTH / p.width, 800 / p.height) > 2.35 || (p.width < 700 && p.width / p.height > 1.5) ? `фото мелкое (${p.width}×${p.height}), на обложке будет мутно` : '';
   } catch { return 'фото не открылось'; }
 }
 
+const lettered = new Map();
 /**
- * Нарисовать обложку 1080×1080 (JPEG).
- * kind 'sign': { name, place, n, unit }; kind 'list': { title, rows: [{ label, value }] }. Везде: label — рубрика, brand — имя канала, photo — файл или ''.
+ * Картинка из прайса, а не снимок: поверх фото крупно впечатано название (арка разрежет его на куски) или это готовая листовка с ценами.
+ * Надпись узнаём так: в средней полосе много чисто белого с резкими краями, а вверху белого нет. Проверено на 56 фото из прайсов.
+ */
+export async function isLettered(file) {
+  const key = `${file}|${fs.statSync(file).mtimeMs}`;
+  if (lettered.has(key)) return lettered.get(key);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-look-')), w = 400, h = 200;
+  try {
+    const p = await probe(file);
+    let yes = p.width === 1080 && [1080, 1350].includes(p.height);                       // размеры макетов для Instagram
+    if (!yes) {
+      const raw = path.join(tmp, 'p.raw');
+      await runFf(['-v', 'error', '-y', '-i', path.resolve(file), '-vf', `scale=${w}:${h},format=rgb24`, '-frames:v', '1', '-f', 'rawvideo', raw], { timeoutMs: 30000 });
+      const b = fs.readFileSync(raw), white = (x, y) => { const o = (y * w + x) * 3; return Math.min(b[o], b[o + 1], b[o + 2]) >= 244; };
+      const look = (y0, y1) => { let on = 0, edges = 0; for (let y = y0; y < y1; y++) for (let x = 41; x < 360; x++) { on += white(x, y); edges += white(x, y) !== white(x - 1, y); } return { share: on / ((y1 - y0) * 319), edges: edges / (y1 - y0) }; };
+      const band = look(85, 130);
+      yes = band.share >= 0.1 && band.edges >= 12 && look(5, 60).share < 0.01;
+    }
+    lettered.set(key, yes);
+    return yes;
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+/**
+ * Нарисовать обложку 1080×1350 (JPEG). Везде: title, brand.
+ * view 'single': { name: true, если title — название отеля, sub, photo, big и unit — дорога для арки без фото };
+ * 'columns': { items: [{ label, value, photo }], caption, inside }; 'nights': { rows: [{ label, value, n, whole }] }; 'poster'.
  */
 export async function drawCover(o, out) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-cover-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-cover-'));
   try {
-    const top = o.photo ? (o.kind === 'sign' ? 560 : 330) : 0;
-    fs.writeFileSync(path.join(dir, 'sign.ass'), (o.kind === 'sign' ? signLayer : listLayer)(o, top));
-    fs.mkdirSync(path.join(dir, 'fonts'));
-    for (const f of Object.values(FILES)) fs.copyFileSync(path.join(FONTS_DIR, f), path.join(dir, 'fonts', f));
-    const draw = 'ass=sign.ass:fontsdir=fonts';
-    const input = o.photo ? ['-i', path.resolve(o.photo)] : ['-f', 'lavfi', '-i', `color=c=${GREEN.replace('#', '0x')}:s=${SIZE}x${SIZE}`];
-    const vf = o.photo ? `scale=${SIZE}:${top}:force_original_aspect_ratio=increase:flags=lanczos,crop=${SIZE}:${top},setsar=1,pad=${SIZE}:${SIZE}:0:0,format=yuv444p,${draw}` : `format=yuv444p,${draw}`;
+    const L = layer(), photos = VIEWS[o.view](L, o);
+    fs.writeFileSync(path.join(tmp, 'cover.ass'), L.ass());
+    fs.mkdirSync(path.join(tmp, 'fonts'));
+    for (const f of Object.values(FILES)) fs.copyFileSync(path.join(FONTS_DIR, f), path.join(tmp, 'fonts', f));
+    const chain = [`[0:v]format=yuv444p[b0]`];
+    photos.forEach((p, i) => chain.push(`[${i + 1}:v]scale=${p.w}:${p.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${p.w}:${p.h},setsar=1,format=yuv444p[p${i}]`, `[b${i}][p${i}]overlay=${p.x}:${p.y}:format=yuv444[b${i + 1}]`));
+    chain.push(`[b${photos.length}]ass=cover.ass:fontsdir=fonts[out]`);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    await runFf(['-v', 'error', '-y', ...input, '-vf', vf, '-frames:v', '1', '-q:v', '2', path.resolve(out)], { cwd: dir, timeoutMs: 60000 });
+    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${CREAM.replace('#', '0x')}:s=${W}x${H}`, ...photos.flatMap((p) => ['-i', path.resolve(p.file)]), '-filter_complex', chain.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '2', path.resolve(out)], { cwd: tmp, timeoutMs: 60000 });
     return out;
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

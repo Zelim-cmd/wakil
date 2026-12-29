@@ -15,7 +15,7 @@ const { addHotelMedia } = await import('../src/media.mjs');
 const { runFf, probe, ffmpegStatus } = await import('../src/studio/ffmpeg.mjs');
 const ch = await import('../src/tgchannel/posts.mjs');
 const bot = await import('../src/tgchannel/bot.mjs');
-const { textWidth, drawCover } = await import('../src/tgchannel/cover.mjs');
+const { textWidth, drawCover, photoProblem, isLettered } = await import('../src/tgchannel/cover.mjs');
 
 const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' };
 const OWNER = 555000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
@@ -177,7 +177,7 @@ test('вымышленный отель из ответа ИИ отбрасыв�
 });
 
 // ---------- обложка ----------
-test('дорога до Харама для знака', () => {
+test('дорога до Харама для обложки', () => {
   assert.deepEqual(ch.roadOf({ distance: 'около 360 м, 5 минут пешком' }), { n: '5', unit: 'мин' });
   assert.deepEqual(ch.roadOf({ distance: '7 – 10 минут' }), { n: '7-10', unit: 'мин' });
   assert.deepEqual(ch.roadOf({ distance: '1,2 км' }), { n: '1,2', unit: 'км' });
@@ -185,18 +185,72 @@ test('дорога до Харама для знака', () => {
   assert.equal(ch.roadOf({ distance: 'рядом' }), null);
   assert.ok(textWidth('Щщщ', 100) > textWidth('iii', 100));
 });
-test('обложка квадратная, мелкие и непроверенные фото на неё не попадают', needFf, async () => {
+test('обложка 4:5, мелкие и непроверенные фото на неё не попадают', needFf, async () => {
   const p = await make();
   const i = await probe(p.cover);
-  assert.deepEqual([i.width, i.height], [1080, 1080]);
+  assert.deepEqual([i.width, i.height], [1080, 1350]);
   assert.match(p.cover_photo, /media/);
   await ch.nextPhoto(p.id);
-  assert.equal(ch.getPost(p.id).cover_photo, '', 'мелкое фото пропущено, следующий вариант — знак без фото');
+  assert.equal(ch.getPost(p.id).cover_photo, '', 'мелкое фото пропущено, следующий вариант — без фото');
   assert.ok(!fs.existsSync(p.cover), 'старая обложка убрана');
   const a = await make({ hotelIds: [ajyad] });
   assert.equal(a.cover_photo, '');
-  await drawCover({ kind: 'list', title: 'Очень '.repeat(30), rows: Array(6).fill({ label: 'Очень длинное название отеля', value: '100' }), label: 'Рубрика', brand: 'Канал'.repeat(9), photo: '' }, path.join(DIR, 'long.jpg'));
-  assert.ok(fs.existsSync(path.join(DIR, 'long.jpg')));
+  const map = path.join(DIR, 'map.jpg');
+  await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=574x348', '-frames:v', '1', map]);
+  assert.match(await photoProblem(map), /мелкое/, 'карта из прайса на обложку не идёт');
+  // фото, на котором уже крупно написано название: сами не берём, а снимок с белым небом — берём
+  const make2 = async (name, vf, size = '1600x700') => { const f = path.join(DIR, name); await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x406080:s=${size}`, '-vf', vf, '-frames:v', '1', f]); return f; };
+  const bars = Array.from({ length: 14 }, (_, k) => `drawbox=x=${200 + k * 85}:y=300:w=30:h=150:c=white:t=fill`).join(',');
+  assert.equal(await isLettered(await make2('title.jpg', bars)), true);
+  assert.equal(await isLettered(await make2('sky.jpg', `drawbox=x=0:y=0:w=1600:h=330:c=white:t=fill,${bars}`)), false);
+  assert.equal(await isLettered(await make2('plain.jpg', 'null')), false);
+  assert.equal(await isLettered(await make2('flyer.jpg', 'null', '1080x1350')), true, 'листовка с ценами');
+});
+test('сравнение: фото только если они есть у каждого отеля, пустых арок не бывает', needFf, async () => {
+  answers = [WHO];
+  const p = await make({ rubric: 'who', hotelIds: [] });
+  assert.equal(p.hotelIds.length, 2);
+  assert.equal(p.cover_photo, '', 'у Manazel Ajyad годного фото нет');
+  const id = db.insert('hotel_media', { hotel_id: ajyad, path: photo, kind: 'image', ok: 1, created_at: 1 });
+  assert.equal((await make({ rubric: 'who', hotelIds: [] })).cover_photo, '#0');
+  db.run('DELETE FROM hotel_media WHERE id = ?', id);
+});
+test('все виды обложки рисуются, даже с очень длинными словами', needFf, async () => {
+  const long = 'Очень длинное название отеля '.repeat(4), brand = 'Канал'.repeat(9), item = { label: long, value: 'любое число ночей', photo };
+  const views = [{ view: 'single', name: true, title: long, sub: long, photo }, { view: 'single', name: true, title: 'Elaf', sub: '', photo: '', big: '16-18', unit: 'минут пешком до Харама' }, { view: 'single', title: long, photo },
+    { view: 'columns', title: long, items: [item, item, item, { ...item, photo: '' }], caption: 'минут до Харама' }, { view: 'columns', inside: true, title: long, items: [item] },
+    { view: 'nights', title: long, rows: [{ label: long, value: long, n: 19 }, { label: 'a', value: 'b', n: 10, whole: true }] }, { view: 'poster', title: long }];
+  for (const [i, v] of views.entries()) {
+    const out = path.join(DIR, `view${i}.jpg`);
+    await drawCover({ brand, ...v }, out);
+    const s = await probe(out);
+    assert.deepEqual([s.width, s.height], [1080, 1350], v.view);
+  }
+});
+test('надпись на обложке проверяется, как и текст; название отеля в ней не повторяется', async () => {
+  const hotels = [db.get('SELECT * FROM hotels WHERE id = ?', kinda)], p = { rubric: 'honest', title: HONEST.title, text: HONEST.text };
+  assert.deepEqual(ch.checkPost({ ...p, cover_title: '5 минут до Харама' }, { hotels }).hard, []);
+  assert.match(ch.checkPost({ ...p, cover_title: '3 минуты до Харама' }, { hotels }).hard.join(), /числа 3 нет/);
+  assert.match(ch.checkPost({ ...p, cover_title: 'Успейте до Рамадана' }, { hotels }).hard.join(), /реклам/);
+  answers = [{ ...HONEST, cover: 'Elaf Kinda: близко, но подъехать трудно' }];
+  assert.equal((await make()).cover_title, 'Близко, но подъехать трудно');
+});
+test('вид поста: подписи жирные, вывод цитатой, в панели чужая разметка не срабатывает', () => {
+  const id = db.insert('tg_posts', { rubric: 'honest', hotel_ids: JSON.stringify([kinda]), title: 'Близко <b>', text: 'Улица такая-то.\n\nДорога. 5 минут пешком.\n\nElaf Kinda. Рядом.\n\nПитание отдельно.\n\nПодойдёт тем, кто <script>.', status: 'pending', created_at: 1 });
+  const p = ch.getPost(id), { text, entities } = ch.postLook(p);
+  assert.deepEqual(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)]), [['bold', 'Близко <b>'], ['bold', 'Дорога.'], ['bold', 'Elaf Kinda.'], ['blockquote', 'Подойдёт тем, кто <script>.']]);
+  const html = ch.postHtml(p);
+  assert.match(html, /^<b>Близко &lt;b&gt;<\/b>/);
+  assert.match(html, /<blockquote>Подойдёт тем, кто &lt;script&gt;\.<\/blockquote>$/);
+  assert.equal(html.replace(/<\/?(?:b|blockquote)>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), text, 'слова не теряются');
+});
+test('подпись абзаца не повторяется вторым словом', async () => {
+  answers = [{ ...HONEST, text: 'Дорога. Дорога занимает 5 минут пешком.\n\nНомера. Номера на двоих.' }];
+  assert.equal((await make()).text, 'Дорога. Занимает 5 минут пешком.\n\nНомера. На двоих.');
+});
+test('Рамадан: в фактах для канала нет «первых 20 ночей», по датам их 19', () => {
+  assert.match(ch.seasonFacts(), /С 8 февраля по 27 февраля: отели продают по ночам/);
+  assert.doesNotMatch(ch.seasonFacts(), /20 ночей/);
 });
 
 // ---------- неделя и публикация ----------

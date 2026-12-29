@@ -8,7 +8,7 @@ import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sen
 
 const forClient = (p) => {
   const c = ['pending', 'approved'].includes(p.status) ? ch.checkNow(p) : { hard: [], soft: [] };
-  return { id: p.id, rubric: ch.RUBRICS[p.rubric]?.label || p.rubric, title: p.title, text: p.text, status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
+  return { id: p.id, rubric: ch.RUBRICS[p.rubric]?.label || p.rubric, title: p.title, html: ch.postHtml(p), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
 let batching = false;

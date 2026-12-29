@@ -12,7 +12,8 @@ import { ask } from '../ai/providers.mjs';
 import { listHotels, hotelKey, CITY_LABEL } from '../knowledge.mjs';
 import { hotelMedia } from '../media.mjs';
 import { pricesIn, numbersIn, plain } from '../text.mjs';
-import { drawCover, photoProblem } from './cover.mjs';
+import { datesIn, nightsOf } from '../calendar.mjs';
+import { drawCover, photoProblem, isLettered } from './cover.mjs';
 
 export const RUBRICS = {
   honest: { label: 'Отель честно', about: 'один отель: чем хорош, какой у него минус, кому подойдёт' },
@@ -51,7 +52,7 @@ export function conditionsOf(h) {
     .replace(/(?<![\d.])(?!20[2-4]\d(?!\d))\d{3,}(?![\d]|\.\d)/g, '…')
     .replace(/…(?:\s*…)+/g, '…').replace(/[ \t]{2,}/g, ' ').trim().slice(0, 1500);
 }
-/** Сколько до Харама — для знака: минуты, а если их нет — расстояние. */
+/** Сколько до Харама — для обложки: минуты, а если их нет — расстояние. */
 export function roadOf(h) {
   const t = String(h?.distance || '');
   const m = /(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)\s*мин/iu.exec(t) || /(\d+(?:[.,]\d+)?)\s*(км)(?!\p{L})/iu.exec(t) || /(\d{2,4})\s*(м)(?!\p{L})/iu.exec(t);
@@ -66,7 +67,7 @@ export function factsOf(h) {
 const ROAD_WORDS = /дорог|пешком|идти|ид[её]те|в гору|под гору|подъ[её]м|спуск|ступен|лестниц|автобус|шаттл|тоннел|переход|толп/i;
 /** Хватает ли проверенных фактов на пост об одном отеле: по пустой карточке ИИ пишет воду. */
 const enough = (h, rubric) => (rubric === 'road' ? !!h.distance && ROAD_WORDS.test(h.channel_facts || '') : !!String(h.channel_facts || '').trim());
-const rich = (h) => (h.distance ? 2 : 0) + (h.channel_facts ? 4 : 0) + (conditionsOf(h) ? 1 : 0);
+const rich = (h) => (h.distance ? 2 : 0) + (h.channel_facts ? 4 + Math.min(4, Math.floor(h.channel_facts.length / 60)) : 0) + (conditionsOf(h) ? 1 : 0);
 /** Начинаем с Мекки (решение владельца); отель без города считаем мекканским. */
 export const channelHotels = () => listHotels({ activeOnly: true }).filter((h) => !h.city || h.city === 'makkah');
 export function setHotelFacts(id, text) { update('hotels', Number(id), { channel_facts: String(text || '').trim().slice(0, 4000), updated_at: Date.now() }); }
@@ -75,7 +76,7 @@ const dm = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('ru-RU', { d
 export function seasonFacts() {
   const rm = config().business.ramadan || {}, out = [];
   if (rm.to && rm.to >= today()) out.push(`Рамадан ${rm.from.slice(0, 4)}: с ${dm(rm.from)} по ${dm(rm.to)}. Даты расчётные: начало объявляют по луне, всё может сдвинуться на день.
-Первые 20 ночей (с ${dm(rm.from)} по ${dm(rm.lastFrom)}): отели продают по ночам, можно взять любое число ночей.
+С ${dm(rm.from)} по ${dm(rm.lastFrom)}: отели продают по ночам, можно взять любое число ночей.
 Последние 10 ночей (с ${dm(rm.lastFrom)} по ${dm(rm.to)}): большинство отелей продаёт только все 10 вместе, и лишь некоторые делят их на две половины по 5 ночей.`);
   if (String(config().business.weekend || [4, 5]) === '4,5') out.push('Выходные ночи в отелях Мекки: с четверга на пятницу и с пятницы на субботу. Остальные считаются буднями.');
   const faq = all("SELECT text FROM lessons WHERE kind = 'faq' AND status = 'active' ORDER BY id DESC LIMIT 40").map((l) => l.text).filter((x) => !pricesIn(x).length);
@@ -86,7 +87,7 @@ export function seasonFacts() {
 const W = (s) => new RegExp(`(?<!\\p{L})(?:${s})(?!\\p{L})`, 'giu');
 const AD = W('(?:за)?брониру(?:й|йте|ем вам)|успе(?:й|йте|вайте)|спешите|(?:по)?торопитесь|скид(?:к|оч)\\p{L}*|акци(?:я|и|ю|ей|й|ям|ями|ях)|распродаж\\p{L}*|выгодн\\p{L}*|[дуп]?\\p{L}{0,3}деш[её]в\\p{L}*|недорог\\p{L}*|(?:лучш|низк|хорош|приятн)\\p{L}* цен\\p{L}*|спецпредложени\\p{L}*|бонус\\p{L}*|закаж(?:и|ите)|купи(?:те)?|покупайте|звоните|позвоните|(?:на)?пишите(?: нам)?|обращайтесь|оставь?(?:те)? заявк\\p{L}*|последний шанс|только сегодня|остал(?:ось|ся|ись) \\d+ (?:мест|номер)\\p{L}*|лучший отель|номер один|ждём вас|приглашаем');
 const CLICHE = W('уникальн\\p{L}*|потрясающ\\p{L}*|незабываем\\p{L}*|райск\\p{L}*|непревзойд[её]нн\\p{L}*|идеальн\\p{L}*|роскошн\\p{L}*|изысканн\\p{L}*|эксклюзивн\\p{L}*|безупречн\\p{L}*|жемчужин\\p{L}*|(?:в )?само[мг]о? сердц\\p{L}*|мечт[аыеу]|стоит отметить|в современном мире|не просто');
-const DULL = W('вместимост\\p{L}*|при планировании|осуществля\\p{L}*|явля(?:ет|ют)ся|в случае необходимости|влияет на быт|рацион\\p{L}*|нюанс\\p{L}*|размещени\\p{L}*');
+const DULL = W('(?:пеш\\p{L}+ )?доступност\\p{L}*|находится в мекке|вместимост\\p{L}*|при планировании|осуществля\\p{L}*|явля(?:ет|ют)ся|в случае необходимости|влияет на быт|рацион\\p{L}*|нюанс\\p{L}*|размещени\\p{L}*');
 const FAITH = W('хадис\\p{L}*|аят\\p{L}*|сур[аыуе]|коран\\p{L}*|сунн[аыуе]|пророк\\p{L}*|фетв\\p{L}*|награ[дж]\\p{L}*|грех\\p{L}*');
 const KITCHEN = W('карточк\\p{L}*|в данных|(?:не )?указан[аоы]?|по (?:имеющейся|нашей) информации|нет (?:данных|информации)|(?:не )?мож(?:ем|но) подтвердить|не подтвержден\\p{L}*|мы не (?:знаем|добавляем|пишем|скажем)|пока нельзя сказать');
 const CONTACT = /https?:\/\/|\b(?:t|wa)\.me\/|(?<![\p{L}\d.])@\w{4,}|\+\s?\d[\d\s()-]{7,}/iu;
@@ -107,13 +108,38 @@ const quote = (l) => l.map((w) => `«${w}»`).join(', ');
 const namedIn = (part, hotels) => { const k = ` ${hotelKey(part)} `; return hotels.filter((h) => k.includes(` ${hotelKey(h.name)} `)); };
 
 export const fullText = (p) => [p.title, p.text].map((s) => String(s || '').trim()).filter(Boolean).join('\n\n');
+// ---------- вид поста: подписи жирным, вывод — цитатой ----------
+const LEAD = /^(?:Дорога|Туда|Обратно|Автобус|Район|Номера?|Питание|Минусы?|Перед намазом|В часы намаза|В Рамадан)(?=\.\s)/u;
+const VERDICT = /^(?:(?:Не )?[Пп]одойд[её]т|Коротко:|Совет:)/u;
+/** Текст поста и разметка для Telegram. Сам текст хранится без разметки: владелец правит обычные слова. */
+export function postLook(p, hotels = hotelsOf(p)) {
+  const text = fullText(p), title = String(p.title || '').trim().length, entities = [{ type: 'bold', offset: 0, length: title }];
+  const names = hotels.map((h) => h.name).sort((a, b) => b.length - a.length);
+  const parts = [...text.matchAll(/[^\n](?:.|\n(?!\s*\n))*/g)].filter((m) => m.index > title);
+  parts.forEach((m, i) => {
+    const offset = m.index, part = m[0].trimEnd();
+    if (i && i === parts.length - 1 && VERDICT.test(part)) { entities.push({ type: 'blockquote', offset, length: part.length }); return; }
+    const name = names.find((n) => part.startsWith(`${n}. `) || part.startsWith(`${n}: `)), lead = name || LEAD.exec(part)?.[0];
+    if (lead) entities.push({ type: 'bold', offset, length: lead.length + 1 });
+  });
+  return { text, entities: entities.filter((e) => e.length) };
+}
+const safe = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** То же для панели: владелец видит пост таким, каким он выйдет. */
+export function postHtml(p) {
+  const { text, entities } = postLook(p);
+  let out = '', at = 0;
+  for (const e of entities) { const tag = e.type === 'bold' ? 'b' : 'blockquote'; out += `${safe(text.slice(at, e.offset))}<${tag}>${safe(text.slice(e.offset, e.offset + e.length))}</${tag}>`; at = e.offset + e.length; }
+  return out + safe(text.slice(at));
+}
+
 /**
  * Можно ли публиковать. hard — нельзя (цена, реклама, число не из карточки, контакт, не влезает), soft — предупредить владельца.
  * words — слова владельца об этом посте: названным им числам верим, но цены и призывы не пропускаем и от него: это правило канала.
  */
 export function checkPost(p, { hotels = [], words = [] } = {}) {
   const hard = [], soft = [];
-  const full = fullText(p), rows = p.rows || [], shown = [full, ...rows.map((r) => `${r.label} ${r.value}`)].join('\n');
+  const full = fullText(p), rows = p.rows || [], shown = [full, p.cover_title || '', ...rows.map((r) => `${r.label} ${r.value}`)].join('\n');
   if (!String(p.title || '').trim() || !String(p.text || '').trim()) return { hard: ['текст пустой'], soft };
   if (full.length > TEXT_LIMIT) hard.push(`текст длиннее, чем помещается под фото: ${full.length} знаков, а можно ${TEXT_LIMIT}`);
   if (pricesIn(shown).length || PER_NIGHT.test(shown) || /[₽$﷼]/.test(shown)) hard.push('в тексте цена, а канал у нас без цен');
@@ -126,6 +152,7 @@ export function checkPost(p, { hotels = [], words = [] } = {}) {
   const look = (part, list) => { const ok = known([...list.map(factsOf), ...base, ...words]); for (const n of [...digits(part), ...spokenFacts(part)]) if (!ok.has(n)) odd.add(n); };
   // число сверяем с карточкой того отеля, о котором говорит абзац; отель не назван — с любым из отелей поста
   for (const part of full.split(/\n+/).filter((s) => s.trim())) { const named = namedIn(part, hotels); look(part, named.length ? named : hotels); }
+  if (p.cover_title) look(p.cover_title, hotels);                              // надпись на обложке — тоже слова поста
   for (const r of rows) { const named = namedIn(r.label, hotels); look(`${named.length ? '' : r.label} ${r.value}`, named.length ? named : hotels); }
   if (odd.size) hard.push(`${odd.size > 1 ? 'чисел' : 'числа'} ${[...odd].join(', ')} нет в ${p.rubric === 'season' ? 'проверенных фактах' : hotels.length > 1 ? 'карточках этих отелей' : 'карточке отеля'}`);
   if (p.rubric === 'who') {
@@ -154,8 +181,8 @@ export const POST_SCHEMA = {
     title: { type: 'string', description: 'заголовок поста: до 60 знаков, конкретный, без точки в конце' },
     text: { type: 'string', description: 'текст поста без заголовка, абзацы через пустую строку, без разметки' },
     hotels: { type: 'array', items: { type: 'string' }, description: 'названия отелей из поста, ровно как в карточках; пусто, если пост не об отелях' },
-    cover: { type: 'string', description: 'заголовок на обложке: до 40 знаков' },
-    rows: { type: 'array', description: 'строки на обложке, до трёх', items: { type: 'object', properties: { label: { type: 'string', description: 'слева, до 18 знаков' }, value: { type: 'string', description: 'справа, до 12 знаков, лучше число' } }, required: ['label', 'value'] } },
+    cover: { type: 'string', description: 'надпись на обложке: до 45 знаков' },
+    rows: { type: 'array', description: 'строки на обложке, до трёх', items: { type: 'object', properties: { label: { type: 'string', description: 'подпись, до 18 знаков' }, value: { type: 'string', description: 'до 16 знаков, лучше число' } }, required: ['label', 'value'] } },
     questions: { type: 'array', items: { type: 'string' }, description: 'владельцу: каких фактов не хватило (0-3 коротких вопроса)' },
   },
   required: ['title', 'text', 'hotels', 'cover', 'rows', 'questions'],
@@ -163,29 +190,40 @@ export const POST_SCHEMA = {
 
 // Образцы — тексты, которые одобрил владелец; отели и числа в них нарочно заменены, чтобы ИИ не принял их за факты.
 const TASK = {
-  honest: `ЗАДАНИЕ: рубрика «Отель честно». Один отель. По порядку: где стоит и сколько идти; какие номера и что с питанием, если это известно; потом минусы и что с ними делать; в конце кому отель подойдёт, а кому нет.
-Минусов в фактах нет - не пиши о них вообще, а спроси в questions.
+  honest: `ЗАДАНИЕ: рубрика «Отель честно». Один отель.
+ПОРЯДОК: первый абзац - одна фраза, где стоит отель: улица или что рядом. Нет в фактах ни того, ни другого - начинай сразу с «Дорога.», а не с «находится в Мекке». Дальше короткие абзацы, каждый начинается со своей подписи и точки: «Дорога.», «Номера.», «Питание.», «Минусы.». Последний абзац начинается со слова «Подойдёт» и одной фразой говорит, каким людям этот отель: не «кому важна доступность и выбор номеров», а «тем, кто едет впятером и хочет жить в одном номере».
+После подписи сразу говори суть: не «Номера. Номера на двоих», а «Номера. На двоих».
+Подпись ставь, только если по ней есть факты. Минусов в фактах нет - не пиши о них вообще, а спроси в questions. В «Минусах» скажи и то, что с ними делать.
 ОБРАЗЕЦ (бери манеру, а не факты)
 Аль-Мисаль: до Харама близко, но есть два минуса
 
-Отель стоит на такой-то улице. До Харама N минут пешком. Перед намазом и в Рамадан из-за толпы выходит дольше.
+Такая-то улица, рядом с таким-то местом.
 
-Номера на двоих, троих и четверых, часть с видом на Харам. Завтрак входит в проживание.
+Дорога. N минут пешком. Перед намазом и в Рамадан дольше из-за толпы.
 
-Теперь минусы. Гости пишут, что на машине к отелю подъехать неудобно, так что чемоданы лучше брать на колёсах. А один гость попал на просевший матрас. Мы бы проверили кровати сразу при заселении.
+Номера. На двоих, троих и четверых, часть с видом на Харам.
 
-Подойдёт тем, кому тяжело далеко ходить. Обычные номера здесь максимум на четверых.
-НА ОБЛОЖКЕ: rows оставь пустым, дорогу до Харама программа поставит сама.`,
-  road: `ЗАДАНИЕ: рубрика «Дорога до Харама». Один отель, и речь только о дороге: сколько идти туда и обратно, в гору или по ровному, есть ли автобус, где тяжело и что с этим делать, кому такая дорога подойдёт. О номерах и питании не пиши.
+Питание. Завтрак входит, в Рамадан вместо него ифтар.
+
+Минусы. На машине подъезжать неудобно, чемоданы лучше брать на колёсах. Один гость попал на просевший матрас, проверьте кровать при заселении.
+
+Подойдёт тем, кому важна короткая дорога до Харама.
+НА ОБЛОЖКЕ: название отеля программа поставит сама. cover - подпись под ним, без названия отеля: сколько до Харама и главное, что надо знать («N минут до Харама, но подъезд неудобный»). rows оставь пустым.`,
+  road: `ЗАДАНИЕ: рубрика «Дорога до Харама». Один отель, и речь только о дороге: сколько идти туда и обратно, в гору или по ровному, есть ли автобус, где тяжело и что с этим делать. О номерах и питании не пиши.
+ПОРЯДОК: короткие абзацы, каждый начинается со своей подписи и точки: «Туда.», «Обратно.», «Автобус.», «В часы намаза.». Подписи нужны, когда под каждой есть что рассказать. Фактов на две-три фразы - напиши их обычными абзацами без подписей: «Туда. Дорога идёт вниз» и «Обратно. Дорога идёт в гору» читается как анкета, лучше «Туда дорога идёт вниз, а обратно придётся подниматься». Последний абзац - кому такая дорога по силам, со слова «Подойдёт», но только если это прямо следует из фактов.
 ОБРАЗЕЦ (бери манеру, а не факты)
 Аль-Мисаль: туда легко, обратно в гору
 
-До Харама N минут пешком. Туда дорога идёт вниз, и её почти не замечаешь.
+От Аль-Мисаль до Харама N минут пешком.
 
-Обратно те же N минут превращаются в подъём. (Дальше - что мешает на этой дороге и что с этим делать, если это есть в фактах.)
-НА ОБЛОЖКЕ: rows оставь пустым, дорогу до Харама программа поставит сама.`,
-  who: `ЗАДАНИЕ: рубрика «Кому какой отель». Возьми одну жизненную ситуацию: едете впятером, с пожилыми родителями, с детьми, хотите готовить сами, нужен завтрак в отеле, хотите жить ближе. Подбери два-три отеля, которые в неё подходят по фактам и при этом чем-то отличаются: дорогой, размером номеров, питанием. Одинаковые рядом не ставь.
-Каждому отелю - свой абзац, он начинается с названия и говорит, что здесь иначе, чем у соседей. Потом скажи, какой в каком случае брать, и дай один практичный совет. Не говори, что других таких отелей нет: ты видишь не все.
+Туда. Дорога идёт вниз, и её почти не замечаешь.
+
+Обратно. Те же N минут превращаются в подъём.
+
+В часы намаза. (Что мешает на этой дороге и что с этим делать, если это есть в фактах.)
+НА ОБЛОЖКЕ: название отеля программа поставит сама. cover - подпись под ним, без названия отеля и без минут: какая это дорога («Туда вниз, обратно в гору»). rows оставь пустым.`,
+  who: `ЗАДАНИЕ: рубрика «Кому какой отель». Возьми одну жизненную ситуацию: едете впятером, с пожилыми родителями, с детьми, хотите готовить сами, нужен завтрак в отеле, хотите жить ближе. Подбери два-три отеля, которые в неё подходят по фактам и при этом чем-то отличаются: дорогой, размером номеров, питанием. Одинаковые рядом не ставь. При прочих равных бери те, у которых есть фото для обложки; о фото в посте не пиши.
+ПОРЯДОК: первый абзац - одна-две фразы о ситуации. Дальше каждому отелю свой абзац: он начинается с названия ровно как в карточке и точки, потом две-три короткие фразы, что здесь иначе, чем у соседей. Последний абзац начинается со слова «Коротко:» и одной фразой говорит, какой в каком случае брать: сначала желание читателя («хотите ближе», «едете большой семьёй»), потом отель. Желания разные, свойства номера заново не перечисляй; отель, который ничем не выигрывает, в этой фразе можно не называть. Не приписывай одному отелю то, что по карточкам есть и у соседа: если завтрак или ифтар входит в двух отелях, выбор между ними не в питании. Не говори, что других таких отелей нет: ты видишь не все.
 ОБРАЗЕЦ (бери манеру, а не факты)
 Впятером в одном номере
 
@@ -195,17 +233,18 @@ const TASK = {
 
 Дар-Образец. Полулюкс до N гостей, идти дольше. Зато завтрак входит в проживание.
 
-Заранее спросите, сколько в номере кроватей и ванных. Впятером это чувствуется каждый день.
-НА ОБЛОЖКЕ: rows - по строке на каждый отель, label: название как в карточке, value: то, по чему их сравнивают («7 мин», «до 5 человек»).`,
-  season: `ЗАДАНИЕ: рубрика «Вопросы и сезон». Выбери один вопрос, который задают перед поездкой, и ответь на него по фактам ниже. Заголовок - сам вопрос словами читателя. Первая фраза отвечает на него прямо, и дальше текст ей не противоречит. Потом подробности и что сделать читателю. Отелей, которых нет в фактах, не называй.
+Коротко: хотите ближе - Аль-Мисаль, хотите завтракать в отеле - Дар-Образец.
+НА ОБЛОЖКЕ: cover - ситуация и выбор («Впятером: питание или близость?»). rows - по строке на каждый отель, label: название как в карточке, value: то, по чему их сравнивают («7 мин», «до 5 человек»).`,
+  season: `ЗАДАНИЕ: рубрика «Вопросы и сезон». Выбери один вопрос, который задают перед поездкой, и ответь на него по фактам ниже. Заголовок - сам вопрос словами читателя. Первая фраза отвечает на него прямо, и дальше текст ей не противоречит. Потом подробности. Последний абзац начинается со слова «Совет:» и говорит, что сделать читателю, но только если это следует из фактов. Отелей, которых нет в фактах, не называй.
 ОБРАЗЕЦ (бери манеру, а не факты и не тему)
 Во сколько заселяют
 
 Обычно после N часов дня. Рейсы часто прилетают утром, и до заселения остаётся полдня.
 
-Вещи можно оставить на стойке и сразу идти на умру. Ранний заезд отель даёт, только если номер уже свободен, поэтому обещать его заранее никто не может.
+Ранний заезд отель даёт, только если номер уже свободен, поэтому обещать его заранее никто не может.
 
-НА ОБЛОЖКЕ: rows - до трёх строк с датами или числами из ответа, например label «Первые 20 ночей», value «любые даты». Нечего вынести - пусто.`,
+Совет: оставьте вещи на стойке и сразу идите на умру.
+НА ОБЛОЖКЕ: cover - вопрос коротко. rows - до трёх строк с датами или числами из ответа, например label «Заезд», value «с N:00». Если пост о том, сколько ночей можно взять, строка - это отрезок времени: label - его даты или число ночей («8-27 февраля», «Последние 10 ночей»), value - как его продают («любое число ночей», «обычно все вместе»). Нечего вынести - пусто.`,
 };
 
 function buildSystem() {
@@ -241,19 +280,32 @@ const EDITOR = `Перечитай черновик как строгий ред
 - Каждое предложение сообщает читателю новое. Повторы, пересказ сказанного выше и общие советы («уточните», «учитывайте», «заранее продумайте») убери.
 - Так говорит живой человек. Канцелярит замени простыми словами: не «выбирайте при потребности в питании», а «берите, если не хотите искать, где поесть»; не «вместимость», а «сколько человек поместится».
 - Заголовок конкретный: из него понятно, что внутри. Слова «нюансы», «особенности», «всё о» не годятся.
-- «Кому подойдёт» - одна-две фразы, без повтора того, что уже сказано.
+- «Подойдёт» и «Коротко» - одна-две фразы, без повтора того, что уже сказано.
+- Подписи в начале абзацев («Дорога.», «Номера.», название отеля с точкой, «Подойдёт», «Коротко:», «Совет:») и порядок абзацев оставь.
+- «Подойдёт» говорит о людях и поездке, а не о свойствах отеля.
+- В сравнении сверь заголовок, обложку и вывод с абзацами: если самый близкий отель ещё и с питанием, вопрос «ближе или с питанием?» ложный, сравни по тому, чем отели правда отличаются.
 - Факты, числа и названия не меняй, новых не добавляй. Текст и так хорош - верни как есть.`;
 const AI_FAIL = { limit: 'кончился лимит ИИ, попробуйте позже', auth: 'ИИ не подключён (панель → Подключения → ИИ)', missing: 'программа ИИ не установлена (панель → Подключения → ИИ)' };
 const tidy = (s) => plain(s).replace(/\s*[—–]\s*(?=\d)/g, (m) => (/\s/.test(m) ? ' - ' : '-')).replace(/[—–]/g, '-').trim();
 const cut = (s, n) => { const t = tidy(s).replace(/\s+/g, ' '); return t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, ''); };
 
+/** Надпись на обложке. У одного отеля название и так крупно — из подписи его убираем. */
+function coverText(s, rubric, hotels) {
+  let t = cut(s, 60).replace(/\.$/, '');
+  if (rubric === 'honest' || rubric === 'road') for (const n of [hotels[0]?.name, coverName(hotels[0]?.name)]) if (n && t.toLowerCase().startsWith(n.toLowerCase())) t = t.slice(n.length).replace(/^[\s:.,-]+/, '');
+  return t && t[0].toUpperCase() + t.slice(1);
+}
 /** Написать или переписать. Ошибки программа показывает ИИ и просит исправить — до двух раз. */
 async function compose({ rubric, hotels, words = [], previous = null }) {
   const pick = rubric === 'who';                        // какие из отелей сравнить, выбирает ИИ
   const pool = pick && !hotels.length ? channelHotels().filter((h) => h.distance).sort((a, b) => rich(b) - rich(a)).slice(0, 40) : hotels;
   const parts = [`СЕГОДНЯ ${new Date(Date.now() + MSK).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} (в посте не упоминай)`, TASK[rubric]];
   if (rubric === 'season') parts.push(`ФАКТЫ\n${seasonFacts()}`);
-  else parts.push(`${pool.length > 1 ? 'КАРТОЧКИ ОТЕЛЕЙ' : 'КАРТОЧКА ОТЕЛЯ'}\n${pool.map((h) => { const f = factsOf(h); return pick ? f.slice(0, 900) : f; }).join('\n\n')}`);
+  else {
+    const shot = new Set();                               // по одному, чтобы не занять весь сервер
+    if (pick) for (const h of pool) if ((await photosOf(h)).length) shot.add(h.id);
+    parts.push(`${pool.length > 1 ? 'КАРТОЧКИ ОТЕЛЕЙ' : 'КАРТОЧКА ОТЕЛЯ'}\n${pool.map((h) => { const f = factsOf(h); return pick ? `${f.slice(0, 900)}${shot.has(h.id) ? '\nФото для обложки: есть' : ''}` : f; }).join('\n\n')}`);
+  }
   const recent = all("SELECT title FROM tg_posts WHERE status != 'skipped' ORDER BY id DESC LIMIT 14").map((r) => r.title);
   if (recent.length && !previous) parts.push(`УЖЕ ПИСАЛИ (эти темы не повторяй)\n${recent.map((t) => `• ${t}`).join('\n')}`);
   if (previous) parts.push(`ТЕКСТ СЕЙЧАС\n${fullText(previous)}`);
@@ -263,7 +315,7 @@ async function compose({ rubric, hotels, words = [], previous = null }) {
   /** Ответ ИИ → пост: почистить, оставить только настоящие отели, проверить. */
   const read = (d) => {
     const title = cut(d.title, 90).replace(/\.$/, '');
-    let text = tidy(d.text);
+    let text = tidy(d.text).replace(/^(Дорога|Номера|Питание|Минусы)\. \1 (?:- )?(\p{Ll})/gmu, (m, w, c) => `${w}. ${c.toUpperCase()}`);   // «Номера. Номера на двоих»
     if (title && text.toLowerCase().startsWith(title.toLowerCase())) text = text.slice(title.length).replace(/^[.\s]+/, '');
     // ИИ иногда повторяет заголовок другими словами отдельной строкой
     const [first, ...rest] = text.split(/\n\s*\n/);
@@ -279,7 +331,7 @@ async function compose({ rubric, hotels, words = [], previous = null }) {
       const same = said.every(Boolean) && new Set(said.map((v) => v.replace(/[\d\s.,-]+/g, ' ').replace(/(?<=гост|человек)\p{L}+/gu, '').trim().toLowerCase())).size === 1;
       rows = list.map((h, k) => ({ label: h.name, value: same ? said[k] : way(h) }));
     }
-    const p = { ok: true, rubric, title, text, rows, cover: cut(d.cover || title, 60).replace(/\.$/, ''), hotels: list, questions: (Array.isArray(d.questions) ? d.questions : []).map((q) => String(q).trim()).filter(Boolean).slice(0, 3) };
+    const p = { ok: true, rubric, title, text, rows, cover_title: coverText(d.cover || title, rubric, list), hotels: list, questions: (Array.isArray(d.questions) ? d.questions : []).map((q) => String(q).trim()).filter(Boolean).slice(0, 3) };
     p.check = checkPost(p, { hotels: list, words });
     return p;
   };
@@ -297,7 +349,7 @@ async function compose({ rubric, hotels, words = [], previous = null }) {
   }
   // новый пост ИИ ещё раз перечитывает как редактор; стало хуже — остаётся первый вариант
   if (!previous && !best.check.hard.length) {
-    const r = await call(`${base}\n\nЧЕРНОВИК\n${JSON.stringify({ title: best.title, text: best.text, hotels: best.hotels.map((h) => h.name), cover: best.cover, rows: best.rows, questions: best.questions }, null, 1)}\n\n${EDITOR}`);
+    const r = await call(`${base}\n\nЧЕРНОВИК\n${JSON.stringify({ title: best.title, text: best.text, hotels: best.hotels.map((h) => h.name), cover: best.cover_title, rows: best.rows, questions: best.questions }, null, 1)}\n\n${EDITOR}`);
     if (r.ok) { const next = read(r.data || {}); if (bad(next) <= bad(best)) best = { ...next, questions: next.questions.length ? next.questions : best.questions }; }
   }
   return best;
@@ -321,26 +373,56 @@ export function checkNow(p) {
 }
 
 // ---------- фото и обложка ----------
-const photosFor = (p) => hotelsOf(p).flatMap((h) => hotelMedia(h.id).filter((m) => m.kind === 'image'));
-/** Подходящие фото: сначала то, что владелец прислал для этого поста, потом проверенные фото отелей. '' — без фото. */
+const goodPhotos = async (files) => { const list = []; for (const f of files) if (f && fs.existsSync(f) && !list.includes(f) && !(await photoProblem(f))) list.push(f); return list; };
+/** Фото отеля для обложки: крупные и без впечатанных надписей. */
+async function photosOf(h) { const list = []; for (const f of await goodPhotos(hotelMedia(h.id).filter((m) => m.kind === 'image').map((m) => m.path))) if (!(await isLettered(f))) list.push(f); return list; }
+/** Из чего выбрать картинку: фото владельца к этому посту, проверенные фото отеля; '' — без фото. В сравнении у каждого отеля своё фото, вариант — «#0», «#1»…; хоть у одного фото нет — рисуем без фото, чтобы не было пустых арок. */
 async function photoList(p) {
-  const list = [];
-  for (const f of [p.photo, ...photosFor(p).map((m) => m.path)]) if (f && fs.existsSync(f) && !list.includes(f) && !(await photoProblem(f))) list.push(f);
-  return [...list, ''];
+  const own = await goodPhotos([p.photo]), each = await Promise.all(hotelsOf(p).map(photosOf));
+  if (p.rubric !== 'who') return [...new Set([...own, ...each.flat()]), ''];
+  const n = each.length && each.every((l) => l.length) ? Math.max(...each.map((l) => l.length)) : 0;
+  return [...own, ...Array.from({ length: n }, (_, i) => `#${i}`), ''];
 }
-async function paint(id, photo) {
-  const p = getPost(id), [h] = hotelsOf(p), way = roadOf(h);
-  const sign = (p.rubric === 'honest' || p.rubric === 'road') && h;
-  const out = path.join(dir(), `cover-${id}-${crypto.randomBytes(3).toString('hex')}.jpg`);
-  try {
-    await drawCover({ kind: sign && way ? 'sign' : 'list', photo, name: h?.name, place: h?.city === 'madinah' ? 'Мечеть' : 'Харам', ...(way || {}), title: sign ? h.name : p.cover_title || p.title, rows: sign ? [] : p.rows, label: RUBRICS[p.rubric].label, brand: brand() }, out);
-  } catch (e) { log('Канал: обложка —', e.message); return false; }
+/** «Al Shohada Hotel» на обложке — просто «Al Shohada»: слово Hotel ничего не добавляет. */
+const coverName = (n) => { const s = String(n || '').trim().replace(/\s+Hotel$/i, ''); return s.includes(' ') ? s : String(n || '').trim(); };
+const UNIT_WORD = { мин: 'минут', км: 'км', м: 'м' };
+const onFoot = (list) => list.every((h) => /пешком/i.test(h.distance || ''));
+/** Сколько ночей в подписи строки: «последние 10 ночей», «8-27 февраля». */
+function nightsIn(r) {
+  const s = r.label, n = /(\d{1,2})\s+ноч/iu.exec(s), d = n ? null : datesIn(s);
+  return n ? Number(n[1]) : d ? nightsOf(d.from, d.to).length : 0;
+}
+/** Что нарисовать: вид обложки зависит от рубрики и от того, есть ли фото. */
+async function coverOf(p, pick) {
+  const hotels = hotelsOf(p), [h] = hotels, photo = pick.startsWith('#') ? '' : pick, title = p.cover_title || p.title, base = { brand: brand(), title };
+  if ((p.rubric === 'honest' || p.rubric === 'road') && h) {
+    const w = roadOf(h), unit = w && `${UNIT_WORD[w.unit]}${onFoot([h]) ? ' пешком' : ''} до Харама`;
+    if (!photo && !w) return { ...base, view: 'poster', title: `${coverName(h.name)}: ${title[0].toLowerCase()}${title.slice(1)}` };
+    return { ...base, view: 'single', name: true, title: coverName(h.name), sub: p.rubric === 'road' ? [photo && w && `${w.n} ${unit}`, p.cover_title] : p.cover_title || (w && photo ? `${w.n} ${unit}` : ''), photo, ...(w ? { big: w.n, unit } : {}) };
+  }
+  if (photo) return { ...base, view: 'single', photo, sub: p.rubric === 'who' ? hotels.map((x) => coverName(x.name)).join(', ') : p.rows.slice(0, 2).map((r) => `${r.label}: ${r.value}`).join(', ') };
+  if (p.rubric === 'who') {
+    const k = pick ? Number(pick.slice(1)) : -1, ways = hotels.map(roadOf);
+    const values = hotels.map((x) => p.rows.find((r) => hotelKey(r.label) === hotelKey(x.name))?.value || '');
+    const road = values.every((v, i) => ways[i] && v === `${ways[i].n} ${ways[i].unit}`), same = road && new Set(ways.map((w) => w.unit)).size === 1;
+    const items = await Promise.all(hotels.map(async (x, i) => { const own = k < 0 ? [] : await photosOf(x); return { label: coverName(x.name), value: same ? ways[i].n : values[i], photo: own.length ? own[k % own.length] : '' }; }));
+    return { ...base, view: 'columns', items, inside: k < 0 && values.every(Boolean), caption: road ? `${same ? `${UNIT_WORD[ways[0].unit]} ` : ''}${onFoot(hotels) ? 'пешком ' : ''}до Харама` : '' };
+  }
+  const rows = p.rows.filter((r) => r.label && r.value).slice(0, 3);
+  // отрезки времени рисуем ночами-окнами; строку без ночей («Половина периода») рядом с двумя отрезками опускаем, она есть в тексте
+  const spans = rows.map((r) => ({ ...r, n: nightsIn(r), whole: /вместе|сразу|целиком|пакет/i.test(r.value) })).filter((r) => r.n > 0);
+  if (spans.length && (spans.length > 1 || rows.length === 1) && spans.reduce((a, r) => a + r.n, 0) <= 40 && /ноч/i.test([title, ...rows.map((r) => r.label + r.value)].join(' '))) return { ...base, view: 'nights', rows: spans };
+  return rows.length ? { ...base, view: 'columns', inside: true, items: rows } : { ...base, view: 'poster' };
+}
+async function paint(id, pick) {
+  const p = getPost(id), out = path.join(dir(), `cover-${id}-${crypto.randomBytes(3).toString('hex')}.jpg`);
+  try { await drawCover(await coverOf(p, pick), out); } catch (e) { log('Канал: обложка —', e.message); return false; }
   if (p.cover) fs.rmSync(p.cover, { force: true });
-  update('tg_posts', id, { cover: out, cover_photo: photo });
+  update('tg_posts', id, { cover: out, cover_photo: pick });
   return true;
 }
 const repaint = async (id) => { const p = getPost(id), list = await photoList(p); return paint(id, list.includes(p.cover_photo) && p.cover ? p.cover_photo : list[0]); };
-/** Следующее фото по кругу; последний вариант — знак без фото. */
+/** Следующее фото по кругу; последний вариант — без фото. */
 export async function nextPhoto(id) {
   const p = getPost(id);
   if (!p || p.status !== 'pending') return GONE;
@@ -419,7 +501,7 @@ export function makePost({ rubric = 'honest', hotelIds = [], words = [], photo =
     try {
       const r = await compose({ rubric, hotels, words });
       if (!r.ok) return r;
-      const id = insert('tg_posts', { rubric, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover, photo, words: JSON.stringify(words), questions: JSON.stringify(r.questions), status: 'pending', slot: slot === undefined ? freeSlots(1)[0] || null : slot, created_at: Date.now() });
+      const id = insert('tg_posts', { rubric, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover_title, photo, words: JSON.stringify(words), questions: JSON.stringify(r.questions), status: 'pending', slot: slot === undefined ? freeSlots(1)[0] || null : slot, created_at: Date.now() });
       await repaint(id);
       return { ok: true, id };
     } catch (e) { log('Канал, пост:', e.message); return { ok: false, error: e.message }; }
@@ -456,11 +538,11 @@ export function revisePost(id, words) {
     const who = p.rubric === 'who', named = who ? namedIn(words, channelHotels()) : [], had = hotelsOf(p);
     if (own) {
       const [title, ...rest] = own.split('\n'), hotels = named.length ? named : had;
-      r = { ok: true, title: title.trim(), text: rest.join('\n').trim(), hotels, rows: who ? hotels.map((h) => { const w = roadOf(h); return { label: h.name, value: w ? `${w.n} ${w.unit}` : '' }; }) : p.rows, cover: p.cover_title, questions: [] };
+      r = { ok: true, title: title.trim(), text: rest.join('\n').trim(), hotels, rows: who ? hotels.map((h) => { const w = roadOf(h); return { label: h.name, value: w ? `${w.n} ${w.unit}` : '' }; }) : p.rows, cover_title: p.cover_title, questions: [] };
     } else r = await compose({ rubric: p.rubric, hotels: [...had, ...named.filter((h) => !had.some((x) => x.id === h.id))], words: said, previous: p });
     if (!r.ok) return r;
     // пока ИИ писал, владелец мог одобрить пост — тогда не трогаем
-    const n = run("UPDATE tg_posts SET hotel_ids = ?, title = ?, text = ?, rows = ?, cover_title = ?, words = ?, questions = ?, error = '' WHERE id = ? AND status = 'pending'", JSON.stringify(r.hotels.map((h) => h.id)), r.title, r.text, JSON.stringify(r.rows), r.cover, JSON.stringify(said), JSON.stringify(r.questions), p.id).changes;
+    const n = run("UPDATE tg_posts SET hotel_ids = ?, title = ?, text = ?, rows = ?, cover_title = ?, words = ?, questions = ?, error = '' WHERE id = ? AND status = 'pending'", JSON.stringify(r.hotels.map((h) => h.id)), r.title, r.text, JSON.stringify(r.rows), r.cover_title, JSON.stringify(said), JSON.stringify(r.questions), p.id).changes;
     if (!n) return GONE;
     await repaint(p.id);
     return { ok: true, id: p.id };

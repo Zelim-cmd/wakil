@@ -32,10 +32,10 @@ async function send(text, { buttons = null, replyTo = null } = {}) {
   if (!owner()) return null;
   return call('sendMessage', { chat_id: owner(), text: String(text).slice(0, 4000), link_preview_options: { is_disabled: true }, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}), ...(buttons ? { reply_markup: kb(buttons) } : {}) });
 }
-/** Обложка + текст: первая строка жирная, под постом — кнопки. */
+/** Обложка + текст: заголовок и подписи жирные, вывод — цитатой, под постом — кнопки. */
 async function sendPost(chatId, p, buttons) {
-  const caption = ch.fullText(p);
-  const params = { chat_id: chatId, caption, caption_entities: [{ type: 'bold', offset: 0, length: p.title.trim().length }], ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
+  const { text: caption, entities } = ch.postLook(p);
+  const params = { chat_id: chatId, caption, caption_entities: entities, ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
   if (api) return api('sendPhoto', { ...params, photo: p.cover });
   const form = new FormData();
   for (const [k, v] of Object.entries(params)) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -60,7 +60,7 @@ const HELP = `📣 Я веду ваш канал об отелях.
 ✅ Одобрить - пост выйдет в свой день
 ✏️ Изменить - скажите словами или голосом, что поправить
 🔁 Другой пост - та же рубрика, другой отель или тема
-🖼 Другое фото - следующее фото или знак без фото
+🖼 Другое фото - следующее фото или обложка без фото
 ✖️ Не надо
 
 Без «Одобрить» в канал не уходит ничего.
