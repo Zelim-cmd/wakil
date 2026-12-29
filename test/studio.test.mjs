@@ -373,3 +373,9 @@ test('Telegram-бот Студии: материалы → задание → «
     await until(() => tg.some((c) => c.method === 'sendMessage' && /Опубликовано/.test(c.params.text)));
   } finally { fetchMock = null; }
 });
+
+test('монтаж на сервере уступает боту: самый низкий приоритет', async () => {
+  const { ffCommand } = await import('../src/studio/ffmpeg.mjs');
+  assert.deepEqual(ffCommand('/x/ffmpeg', 'darwin'), ['/x/ffmpeg', []]);
+  if (process.platform === 'linux') assert.deepEqual(ffCommand('/x/ffmpeg'), ['/usr/bin/nice', ['-n', '19', '/x/ffmpeg']]);
+});

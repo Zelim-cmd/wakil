@@ -65,11 +65,15 @@ export async function ensureFfmpeg() {
 }
 export function ffmpegStatus() { return { ready: !!ffmpegPath(), error: ffmpegPath() ? '' : lastError || 'программа монтажа не найдена' }; }
 
+/** Чем запускать монтаж. На сервере рядом работает бот, а процессор один: монтаж берёт только свободное время, клиенты не ждут. */
+export function ffCommand(bin, platform = process.platform) { return platform === 'linux' && fs.existsSync('/usr/bin/nice') ? ['/usr/bin/nice', ['-n', '19', bin]] : [bin, []]; }
 /** Запустить ffmpeg. Возвращает stderr (там все сведения); при ошибке — исключение с хвостом журнала. */
 export async function runFf(args, { timeoutMs = 20 * 60000, allowFail = false, cwd } = {}) {
   const bin = await ensureFfmpeg();
   return new Promise((resolve, reject) => {
-    const c = spawn(bin, ['-hide_banner', '-nostdin', ...args], { windowsHide: true, cwd });
+    const [cmd, before] = ffCommand(bin), c = spawn(cmd, [...before, '-hide_banner', '-nostdin', ...args], { windowsHide: true, cwd });
+    // если на сервере кончится память, система закроет монтаж, а не бота
+    if (process.platform === 'linux' && c.pid) try { fs.writeFileSync(`/proc/${c.pid}/oom_score_adj`, '1000'); } catch {}
     let err = '';
     const timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} }, timeoutMs);
     c.stderr.on('data', (d) => { err += d; if (err.length > 400000) err = err.slice(-200000); });
