@@ -13,11 +13,14 @@ const db = await import('../src/db.mjs');
 const tg = await import('../src/telegram.mjs');
 const st = await import('../src/studio/bot.mjs');
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const realFetch = globalThis.fetch;
+const realTimeout = globalThis.setTimeout, realFetch = globalThis.fetch;
+const sleep = (ms) => new Promise((r) => realTimeout(r, ms));
+let pauses = [];                         // какие паузы ботов были; в проверке они идут в десять раз быстрее
+globalThis.setTimeout = (fn, ms, ...a) => { if (!(ms >= 2000)) return realTimeout(fn, ms, ...a); pauses.push(ms); return realTimeout(fn, ms / 10, ...a); };
 const live = new Set();                  // опросы, которые идут прямо сейчас
 let polls = [], maxPolls = 0;            // все опросы по порядку; сколько их шло одновременно
 let inbox = {}, broken = new Set();      // ключ → что пришло боту; ключи, на которых опрос один раз падает
+let silent = 0, wrong = '', greets = []; // сколько раз Telegram не ответит на подключение; неверный ключ; кто подключался
 let onCall = null;                       // подглядеть за вызовом: (ключ, метод)
 
 const answer = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -45,6 +48,11 @@ async function fakeTelegram(url, { body, signal } = {}) {
   if (method === 'getUpdates') return getUpdates(token, JSON.parse(body), signal);
   onCall?.(token, method);
   await sleep(10);
+  if (method === 'getMe') {
+    greets.push(token);
+    if (silent > 0) { silent--; throw new TypeError('fetch failed'); }
+    if (token === wrong) return no(401, 'Unauthorized');
+  }
   return ok(method === 'getMe' ? { id: 1, username: `bot_${token}` } : method === 'sendMessage' ? { message_id: 1 } : true);
 }
 
@@ -55,12 +63,12 @@ before(() => {
   globalThis.fetch = fakeTelegram;
   onConfigChange(() => { tg.syncTelegram(); st.syncStudioBot(); });      // так подключено в main.mjs
 });
-after(async () => { tg.stopTelegram(); st.stopStudioBot(); await sleep(100); globalThis.fetch = realFetch; db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
+after(async () => { tg.stopTelegram(); st.stopStudioBot(); await sleep(100); globalThis.fetch = realFetch; globalThis.setTimeout = realTimeout; db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
 beforeEach(async () => {
-  onCall = null; inbox = {}; broken.clear();
+  onCall = null; inbox = {}; broken.clear(); silent = 0; wrong = '';
   patchConfig({ telegram: { token: '', botUsername: '' }, studio: { telegram: { token: '', botUsername: '' } } });
   await sleep(80);
-  polls = []; maxPolls = 0;
+  polls = []; maxPolls = 0; greets = []; pauses = [];
 });
 
 const BOTS = [
@@ -124,12 +132,81 @@ for (const b of BOTS) {
     broken.add('A');
     b.setKey('A');
     await sleep(120);
-    assert.deepEqual(polls.map((p) => p.token), ['A'], 'опрос упал и ждёт две секунды');
+    assert.deepEqual(polls.map((p) => p.token), ['A'], 'опрос упал и ждёт');
+    assert.deepEqual(pauses, [2000]);
     b.setKey('B');
-    await sleep(2200);
+    await sleep(350);
     assert.deepEqual(keys(), ['A', 'B']);
     assert.equal(polls.filter((p) => p.token === 'A').length, 1);
     assert.equal(maxPolls, 1);
+    assert.equal(b.status().state, 'connected');
+  });
+
+  test(`${b.name}: Telegram не ответил при запуске — бот пробует снова сам, всё реже, и подключается`, async () => {
+    silent = 2;
+    b.setKey('C');
+    await sleep(80);
+    assert.equal(b.status().state, 'error');
+    assert.match(b.status().error, /Telegram не отвечает.*снова.*ключ менять не нужно/i, 'в панели понятно, что делать ничего не надо');
+    await sleep(900);
+    assert.deepEqual(greets, ['C', 'C', 'C']);
+    assert.deepEqual(pauses, [2000, 4000]);
+    assert.equal(b.status().state, 'connected');
+    assert.equal(b.status().error, '');
+    assert.equal(maxPolls, 1);
+  });
+
+  test(`${b.name}: пока ждал повтора, настройки сохранили — подключился сразу и один раз`, async () => {
+    silent = 1;
+    b.setKey('A');
+    await sleep(80);
+    patchConfig({ business: { name: 'Умра' } });
+    await sleep(80);
+    assert.equal(b.status().state, 'connected');
+    await sleep(300);
+    assert.deepEqual(greets, ['A', 'A'], 'отложенный повтор уже не нужен');
+    assert.equal(maxPolls, 1);
+  });
+
+  test(`${b.name}: Telegram лежит, а настройки сохраняют — повторы не множатся`, async () => {
+    silent = 2;
+    b.setKey('D');
+    await sleep(80);
+    patchConfig({ business: { name: 'Умра-Сервис' } });
+    await sleep(200);
+    assert.deepEqual(greets, ['D', 'D'], 'прежний повтор отменён, ждём только новый');
+    await sleep(350);
+    assert.deepEqual(greets, ['D', 'D', 'D']);
+    assert.equal(b.status().state, 'connected');
+    assert.equal(maxPolls, 1);
+  });
+
+  test(`${b.name}: пока ждал повтора, ключ сменили или убрали — старый не подключается`, async () => {
+    silent = 1;
+    b.setKey('A');
+    await sleep(80);
+    b.setKey('B');
+    await sleep(350);
+    assert.deepEqual(greets, ['A', 'B']);
+    assert.deepEqual(keys(), ['B']);
+    assert.equal(maxPolls, 1);
+    silent = 1; greets = [];
+    b.setKey('A');
+    await sleep(80);
+    b.setKey('');
+    await sleep(350);
+    assert.deepEqual(greets, ['A']);
+    assert.equal(b.status().state, 'off');
+  });
+
+  test(`${b.name}: ключ неверный — не повторяет, ждёт новый`, async () => {
+    wrong = 'A';
+    b.setKey('A');
+    await sleep(350);
+    assert.deepEqual(greets, ['A']);
+    assert.deepEqual(b.status().error, 'Неверный токен бота');
+    b.setKey('B');
+    await sleep(80);
     assert.equal(b.status().state, 'connected');
   });
 }

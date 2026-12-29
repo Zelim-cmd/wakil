@@ -14,6 +14,7 @@ let api = null;
 let running = false, abort = null, offset = 0, me = null;
 /** Номер подключения: старый опрос видит, что он уже не нынешний, и уходит. connecting — подключаемся прямо сейчас. */
 let session = 0, connecting = null;
+let retryMs = 2000;             // через сколько пробовать снова, если Telegram не ответил на подключение
 let status = { state: 'off', error: '' };
 const cfgT = () => config().studio?.telegram || {};
 const owner = () => String(cfgT().ownerChatId || '');
@@ -357,7 +358,7 @@ export async function syncStudioBot() {
   if (c.token === config().telegram?.token) { stopStudioBot(); status = { state: 'error', error: 'Это тот же бот, что у помощника Вакиля. Для Студии создайте отдельного бота в @BotFather.' }; return; }
   if (startedToken === c.token && (running || connecting)) return connecting;
   stopStudioBot();
-  if (startedToken !== c.token) { offset = 0; me = null; }   // другой бот — у него свои номера сообщений и своё имя
+  if (startedToken !== c.token) { offset = 0; me = null; retryMs = 2000; }   // другой бот — у него свои номера сообщений и своё имя
   startedToken = c.token;
   const job = connect(session).finally(() => { if (connecting === job) connecting = null; });
   connecting = job;
@@ -374,12 +375,16 @@ async function connect(mine) {
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
     if (mine !== session) return;
-    status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный токен бота' : e.message };
-    log('Студия (Telegram):', status.error);
+    if (e.code === 401 || e.code === 404) { status = { state: 'error', error: 'Неверный токен бота' }; log('Студия (Telegram):', status.error); return; }
+    // связи нет или Telegram лежит: иначе после перезапуска бот молчал бы, пока кто-нибудь не сохранит настройки
+    status = { state: 'error', error: 'Telegram не отвечает. Вакиль пробует снова сам, ключ менять не нужно' };
+    log('Студия (Telegram):', `не подключился (${e.message}), пробую снова через ${retryMs / 1000} с`);
+    setTimeout(() => { if (mine === session) syncStudioBot(); }, retryMs).unref();
+    retryMs = Math.min(60000, retryMs * 2);
     return;
   }
   if (mine !== session) return;
-  running = true; status = { state: 'connected', error: '' };
+  running = true; retryMs = 2000; status = { state: 'connected', error: '' };
   unsub ||= studio.onStudioEvent(onEvent);
   log('Студия: Telegram-бот подключён — @' + me.username);
   loop(mine);
