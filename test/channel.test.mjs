@@ -967,6 +967,84 @@ test('ключ вставили в панель: опрос Telegram один, �
   patchConfig({ tgChannel: { ...before } });
   await sleep(120);
 });
+/** Telegram не отвечает на подключение: silent — сколько раз подряд, wrong — неверный ключ. Паузы от двух секунд идут в десять раз быстрее. */
+async function badLink(fn) {
+  const { onConfigChange } = await import('../src/config.mjs');
+  onConfigChange(() => { bot.syncChannelBot(); });      // так подключено в main.mjs
+  const before = config().tgChannel, realTimeout = globalThis.setTimeout;
+  const t = { silent: 0, wrong: '', greets: [], pauses: [], key: (d) => (d ? TOKEN.replace('123456789', d) : ''), set: (d) => patchConfig({ tgChannel: { token: t.key(d) } }), state: () => bot.channelBotStatus() };
+  bot.stopChannelBot();
+  await sleep(80);
+  maxPolls = 0;
+  globalThis.setTimeout = (f, ms, ...a) => { if (!(ms >= 2000)) return realTimeout(f, ms, ...a); t.pauses.push(ms); return realTimeout(f, ms / 10, ...a); };
+  bot.setChannelTelegramApi(async (method, params) => {
+    if (method !== 'getMe') return fakeApi(method, params);
+    const token = config().tgChannel.token;
+    t.greets.push(token.split(':')[0]);
+    await sleep(10);
+    if (t.silent > 0) { t.silent--; throw new TypeError('fetch failed'); }
+    if (token === t.wrong) throw Object.assign(new Error('Unauthorized'), { code: 401 });
+    return fakeApi(method, params);
+  });
+  try { await fn(t); } finally {
+    globalThis.setTimeout = realTimeout;
+    bot.setChannelTelegramApi(fakeApi);
+    patchConfig({ tgChannel: { ...before } });
+    await sleep(120);
+  }
+}
+test('Telegram не ответил при запуске: бот канала пробует снова сам, всё реже, и подключается', () => badLink(async (t) => {
+  t.silent = 2;
+  t.set('11111');
+  await sleep(80);
+  assert.equal(t.state().state, 'error');
+  await sleep(900);
+  assert.deepEqual(t.greets, ['11111', '11111', '11111']);
+  assert.deepEqual(t.pauses, [2000, 4000]);
+  assert.equal(t.state().state, 'connected');
+  assert.equal(t.state().error, '');
+  assert.equal(maxPolls, 1);
+}));
+test('бот канала ждёт повтора: в панели понятно, что ключ менять не нужно; настройки сохранили — повторы не множатся', () => badLink(async (t) => {
+  t.silent = 2;
+  t.set('22222');
+  await sleep(80);
+  assert.match(t.state().error, /Telegram не отвечает.*снова.*ключ менять не нужно/i);
+  patchConfig({ tgChannel: { paused: false } });
+  await sleep(200);
+  assert.deepEqual(t.greets, ['22222', '22222'], 'прежний повтор отменён, ждём только новый');
+  await sleep(350);
+  assert.deepEqual(t.greets, ['22222', '22222', '22222']);
+  assert.equal(t.state().state, 'connected');
+  assert.equal(maxPolls, 1);
+}));
+test('бот канала ждёт повтора, а ключ сменили или убрали: старый не подключается', () => badLink(async (t) => {
+  t.silent = 1;
+  t.set('33333');
+  await sleep(80);
+  t.set('');
+  await sleep(300);
+  assert.deepEqual(t.greets, ['33333']);
+  assert.equal(t.state().state, 'off');
+  t.silent = 2; t.greets = []; t.pauses = [];
+  t.set('33333');
+  await sleep(80);
+  t.set('44444');
+  await sleep(350);
+  assert.deepEqual(t.greets, ['33333', '44444', '44444']);
+  assert.deepEqual(t.pauses, [2000, 2000], 'у нового ключа паузы считаются заново');
+  assert.equal(maxPolls, 1);
+}));
+test('неверный ключ бота канала: не повторяет, ждёт новый', () => badLink(async (t) => {
+  t.wrong = t.key('55555');
+  t.set('55555');
+  await sleep(350);
+  assert.deepEqual(t.greets, ['55555']);
+  assert.equal(t.state().error, 'Неверный ключ бота');
+  t.set('66666');
+  await sleep(80);
+  assert.equal(t.state().state, 'connected');
+}));
 test('панель: маршруты канала', needFf, async () => {
   const { channelRoutes } = await import('../src/tgchannel/web.mjs');
   const R = {}, err = (s, m) => Object.assign(new Error(m), { status: s });

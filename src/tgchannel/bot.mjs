@@ -24,6 +24,7 @@ let api = null;
 let running = false, abort = null, offset = 0, me = null, startedToken = '';
 /** Номер подключения: старый опрос видит, что он уже не нынешний, и уходит. connecting — подключаемся прямо сейчас. */
 let session = 0, connecting = null;
+let retryMs = 2000;             // через сколько пробовать снова, если Telegram не ответил на подключение
 let status = { state: 'off', error: '' };
 const cfg = () => ch.channelCfg();
 const owner = () => String(cfg().ownerChatId || '');
@@ -748,6 +749,7 @@ export async function syncChannelBot() {
   if (!token) { stopChannelBot(); status = { state: 'off', error: '' }; return; }
   if (token === config().telegram?.token || token === config().studio?.telegram?.token) { stopChannelBot(); status = { state: 'error', error: 'Этот бот уже занят в Вакиле. Для канала создайте отдельного бота в @BotFather' }; return; }
   if (startedToken === token && (running || connecting)) return connecting;
+  if (startedToken !== token) retryMs = 2000;
   stopChannelBot();
   startedToken = token; offset = 0; me = null;
   const job = connect(session).finally(() => { if (connecting === job) connecting = null; });
@@ -764,13 +766,16 @@ async function connect(mine) {
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
     if (mine !== session) return;
-    status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный ключ бота' : e.message };
-    log('Канал (Telegram):', status.error);
-    startedToken = '';
+    if (e.code === 401 || e.code === 404) { status = { state: 'error', error: 'Неверный ключ бота' }; log('Канал (Telegram):', status.error); return; }
+    // связи нет или Telegram лежит: иначе после перезапуска бот молчал бы, пока кто-нибудь не сохранит настройки
+    status = { state: 'error', error: 'Telegram не отвечает. Вакиль пробует снова сам, ключ менять не нужно' };
+    log('Канал (Telegram):', `не подключился (${e.message}), пробую снова через ${retryMs / 1000} с`);
+    setTimeout(() => { if (mine === session) syncChannelBot(); }, retryMs).unref();
+    retryMs = Math.min(60000, retryMs * 2);
     return;
   }
   if (mine !== session) return;
-  running = true; status = { state: 'connected', error: '' };
+  running = true; retryMs = 2000; status = { state: 'connected', error: '' };
   log('Канал: Telegram-бот подключён — @' + me.username);
   loop(mine);
 }
