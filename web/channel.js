@@ -28,30 +28,37 @@ const chList = (cls, list) => (list.length ? `<div class="small ch-note ${cls}">
 function chPostHtml(p) {
   const wait = p.status === 'pending';
   return `<div class="card ch-post" data-id="${p.id}">
-    ${p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
+    ${p.video ? (p.video.url ? `<video class="ch-video" src="${p.video.url}" controls preload="metadata" playsinline></video>` : '<div class="ch-nocover">Видео из Telegram, здесь не показать</div>') : p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
     <div class="ch-body"><div class="row"><span class="tag ${wait ? 'gold' : 'green'}">${wait ? 'Ждёт вас' : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${esc(p.rubric)}</span></div>
-      <div class="small"><b>${esc(p.when || 'день не выбран')}</b></div>
+      <div class="small"><b>${esc(p.when || (p.own ? 'выйдет, когда вы подтвердите' : 'день не выбран'))}</b></div>
       <div class="ch-text ${p.rich ? 'rich' : ''}">${p.html}</div>
+      ${p.extra.length ? `<div class="ch-extra">${p.extra.map((x) => (x.kind === 'video' ? '<div class="ch-nocover">Ещё видео</div>' : `<img src="${x.url}" alt="Фото к посту" loading="lazy">`)).join('')}</div>` : ''}
       ${p.buttons.length ? `<div class="row">${p.buttons.map((b) => `<span class="tag blue">${esc(b)}</span>`).join('')}</div>` : ''}
-      ${p.error ? chList('bad', [p.error]) : ''}${chList('bad', p.hard)}${chList('warn', p.soft)}${p.questions.length ? chList('', p.questions.map((q) => `Не знаю: ${q}`)) : ''}
-      <div class="row ch-acts">${wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
+      ${p.error ? chList('bad', [p.error]) : ''}${chList('bad', p.hard)}${chList('warn', p.soft)}${p.questions.length ? chList('', p.questions.map((q) => `Не знаю: ${q}`)) : ''}${chList('', p.notes)}
+      <div class="row ch-acts">${wait && p.own ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="approve" ${p.hard.length ? 'disabled' : ''}>На ближайший день</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой вариант</button>${p.video ? '' : '<button class="btn" data-act="photo">Другая обложка</button>'}${p.extra.length || p.hidden ? `<button class="btn" data-act="extras">${p.hidden ? 'Вернуть фото' : 'Без остальных фото'}</button>` : ''}<button class="btn" data-act="skip">Не надо</button>`
+        : wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
         : p.status === 'approved' ? '<button class="btn" data-act="unapprove">Снять</button>' : ''}</div></div></div>`;
 }
 
 PAGES.channel = async () => {
   const d = await api('/api/tg-channel'), c = d.settings, cfg = { tgChannel: c };
   const ready = c.hasToken && d.bot.bound && c.chatId, lacks = d.rubrics.filter((r) => r.problem);
-  const waiting = d.coming.filter((p) => p.status === 'pending' && !p.hard.length).length;
-  main.innerHTML = `<div class="page-head"><div class="grow"><h1>Канал</h1><p class="muted">Посты об отелях без цен и рекламы. Без вашего «Одобрить» в канал не уходит ничего.</p></div>
+  const waiting = d.coming.filter((p) => p.status === 'pending' && !p.own && !p.hard.length).length;
+  main.innerHTML = `<div class="page-head"><div class="grow"><h1>Канал</h1><p class="muted">Посты об отелях без цен и рекламы. Без вашего подтверждения в канал не уходит ничего.</p></div>
       ${ready ? `<button class="btn ${d.paused ? 'primary' : 'danger'}" id="chPause">${d.paused ? '▶️ Включить канал' : '⏸ Стоп'}</button>` : ''}</div>
     ${d.paused ? '<div class="card ch-note warn">Канал остановлен: ничего не выходит. Одобренные посты сохранены.</div>' : ''}
     ${chConnectHtml(d)}
+    <div class="card"><h2>Пост из вашего материала</h2>
+      <p class="muted small">Приложите текст, фото, видео, PDF или Word и напишите, какой пост хотите. Пост появится ниже: поправьте его и подтвердите. То же самое можно прислать боту в Telegram.</p>
+      <label class="f"><span>Какой пост сделать</span><textarea id="chOwnWords" rows="4" placeholder="Например: сделай короткий пост про автобус до Харама, для тех, кто едет с родителями"></textarea></label>
+      <div class="row"><label class="btn">📎 Выбрать файлы<input type="file" id="chOwnFiles" multiple hidden accept="video/*,image/*,.pdf,.docx,.doc,.xlsx,.txt,.rtf,.odt"></label><span class="small muted grow" id="chOwnList">Файлы не выбраны</span></div>
+      <button class="btn primary" id="chOwn" style="margin-top:10px">Сделать пост</button></div>
     <div class="card"><div class="row"><h2 class="grow" style="margin:0;min-width:180px">Посты на неделю</h2>
       ${d.making ? '<span class="muted"><span class="spin"></span> Пишу посты, на каждый минута-две</span>' : `${waiting > 1 ? `<button class="btn" id="chAll">Одобрить все (${waiting})</button>` : ''}<button class="btn primary" id="chBatch">Собрать пачку</button>`}</div>
       ${d.coming.length ? '' : '<p class="muted">Пока пусто. Нажмите «Собрать пачку»: бот напишет по посту на каждый день выхода.</p>'}
       ${!d.making && d.batch?.problems?.length ? `<div class="small ch-note ${d.batch.made ? 'warn' : 'bad'}" style="margin-top:8px"><b>${d.batch.made ? 'В последней пачке не всё получилось' : 'Последняя пачка не собралась'}:</b>${d.batch.problems.map((p) => `<div>${esc(p)}</div>`).join('')}</div>` : ''}
       ${lacks.length ? `<details style="margin-top:8px"><summary class="small">Чего не хватает для рубрик (${lacks.length})</summary>${lacks.map((r) => `<div class="small">«${esc(r.label)}»: ${esc(r.problem)}</div>`).join('')}</details>` : ''}</div>
-    <div class="ch-posts">${d.coming.map(chPostHtml).join('')}</div>
+    <div class="ch-posts">${[...d.coming].sort((a, b) => (b.own && !b.when) - (a.own && !a.when) || (a.own && !a.when ? b.id - a.id : 0)).map(chPostHtml).join('')}</div>
     <div class="grid c2" style="margin-top:14px"><div>
       <div class="card"><h2>Один пост на выбор</h2>
         <label class="f"><span>Рубрика</span><select id="chRubric">${d.rubrics.map((r) => `<option value="${r.key}">${esc(r.label)}: ${esc(r.about)}</option>`).join('')}</select></label>
@@ -86,8 +93,26 @@ PAGES.channel = async () => {
   on('#chBatch', async () => { await post('batch', {}, 'Собираю. Посты появятся здесь по одному'); await redraw(); });
   on('#chAll', async () => {
     let ok = 0; const bad = [];
-    for (const p of d.coming.filter((x) => x.status === 'pending' && !x.hard.length)) { try { await post(`post/${p.id}/approve`); ok++; } catch (e) { bad.push(e.message); } }
+    for (const p of d.coming.filter((x) => x.status === 'pending' && !x.own && !x.hard.length)) { try { await post(`post/${p.id}/approve`); ok++; } catch (e) { bad.push(e.message); } }
     toast(bad.length ? `Одобрено: ${ok}. ${bad[0]}` : `Одобрено: ${ok}`, !!bad.length); await redraw();
+  });
+  /** Загрузить файлы по одному; что происходит — в строке под кнопкой. */
+  const sendFiles = async (files, line) => {
+    const out = [];
+    for (const [i, f] of [...files].entries()) out.push({ name: f.name, id: (await uploadFile(`/api/tg-channel/material?name=${encodeURIComponent(f.name)}`, f, (x) => { line.textContent = `Загружаю ${i + 1} из ${files.length}: ${Math.round(x * 100)}%`; })).id });
+    return out;
+  };
+  const showFiles = (input, line) => { input.onchange = () => { line.textContent = [...input.files].map((f) => f.name).join(', ') || 'Файлы не выбраны'; }; };
+  showFiles($('#chOwnFiles'), $('#chOwnList'));
+  on('#chOwn', async () => {
+    const words = $('#chOwnWords').value;
+    if (!words.trim() && !$('#chOwnFiles').files.length) throw new Error('Приложите материал или напишите, какой пост хотите');
+    const files = await sendFiles($('#chOwnFiles').files, $('#chOwnList'));
+    $('#chOwnList').textContent = 'Читаю материал и пишу пост, это минута-две';
+    let r;
+    try { r = await post('own', { files, words }, 'Готово, пост ниже'); } catch (e) { showFiles($('#chOwnFiles'), $('#chOwnList')); $('#chOwnFiles').onchange(); throw e; }
+    await redraw();
+    $(`.ch-post[data-id="${r.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   on('#chMake', async () => { await post('make', { rubric: $('#chRubric').value, hotelId: $('#chHotelRow').hidden ? 0 : Number($('#chHotel').value), words: $('#chWords').value }, 'Готово'); await redraw(); });
   on('#chSave', async () => { const b = collect($('#chForm')); b.tgChannel.days = $$('[data-day]:checked', $('#chForm')).map((i) => Number(i.dataset.day)); await post('settings', b, 'Сохранено'); });
@@ -98,22 +123,29 @@ PAGES.channel = async () => {
     $('#chFactHotel').onchange = show; show();
     on('#chFactSave', async () => { const h = cur(); await post(`hotel/${h.id}`, { facts: $('#chFacts').value }, 'Сохранено'); h.facts = $('#chFacts').value.trim(); });
   }
+  const p0 = (id) => d.coming.find((p) => p.id === Number(id));
   $$('.ch-post [data-act]').forEach((b) => (b.onclick = () => {
     const id = b.closest('.ch-post').dataset.id, act = b.dataset.act;
     if (act === 'revise') return modal(`<h2>Что поправить?</h2><textarea id="chFix" rows="5" placeholder="Например: короче, и добавь, что лифты медленные&#10;Или готовый текст: «Текст: …», первая строка станет заголовком"></textarea>
+      ${p0(id)?.own ? '<div class="row" style="margin-top:8px"><label class="btn">📎 Добавить файлы<input type="file" id="chFixFiles" multiple hidden accept="video/*,image/*,.pdf,.docx,.doc,.xlsx,.txt,.rtf,.odt"></label><span class="small muted grow" id="chFixList">Файлы не выбраны</span></div>' : ''}
       <div class="row" style="margin-top:10px"><button class="btn primary" id="chFixGo">Переписать</button><button class="btn" data-close>Отмена</button></div>`, () => {
-      $('#chFixGo').onclick = () => busy($('#chFixGo'), async () => { await post(`post/${id}/revise`, { words: $('#chFix').value }, 'Переписал'); closeModal(); await redraw(); });
+      if ($('#chFixFiles')) showFiles($('#chFixFiles'), $('#chFixList'));
+      $('#chFixGo').onclick = () => busy($('#chFixGo'), async () => { const files = $('#chFixFiles') ? await sendFiles($('#chFixFiles').files, $('#chFixList')) : []; await post(`post/${id}/revise`, { words: $('#chFix').value, files }, 'Переписал'); closeModal(); await redraw(); });
     });
-    return busy(b, async () => { await post(`post/${id}/${act}`, {}, { approve: 'Одобрено', skip: 'Убрал', another: 'Написал другой' }[act] || ''); await redraw(); });
+    if (act === 'publish' && !confirm(`Опубликовать «${p0(id).title}» в канале прямо сейчас?`)) return undefined;
+    return busy(b, async () => { await post(`post/${id}/${act}`, { v: p0(id).v }, { approve: 'Одобрено', publish: 'Опубликован', skip: 'Убрал', another: 'Написал другой' }[act] || ''); await redraw(); });
   }));
   // пока бот пишет или ждём шага в Telegram — страница обновляется сама, но не под руками
-  const sign = (x) => JSON.stringify([x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.status, p.cover]), x.done.length]);
+  const sign = (x) => JSON.stringify([x.making, x.bot.bound, x.bot.state, x.settings.chatId, x.coming.map((p) => [p.id, p.v, p.status, p.cover]), x.done.length]);
   const was = sign(d);
   chWatch = async () => {
     if (!location.hash.startsWith('#channel') || !$('#modal').classList.contains('hidden')) return;
     if (/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    // набранное пожелание и выбранные файлы не стираем
+    const busyOwn = () => $('#chOwnWords')?.value.trim() || $('#chOwnFiles')?.files.length;
+    if (busyOwn()) return;
     const n = await api('/api/tg-channel').catch(() => null);
-    if (n && sign(n) !== was) await redraw();
+    if (n && !busyOwn() && sign(n) !== was) await redraw();
   };
   if (!pageTimers.length) every(4000, () => chWatch());
 };

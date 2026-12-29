@@ -9,6 +9,8 @@ import { kvGet, kvSet } from '../db.mjs';
 import { hotelFromText } from '../media.mjs';
 import { plural } from '../calendar.mjs';
 import * as ch from './posts.mjs';
+import { TG_DOWNLOAD, materialFile, kindOfFile, itemLabel, dropFiles, fixHaram } from './material.mjs';
+import { docProblem } from '../documents.mjs';
 
 let api = null;
 let running = false, stopFlag = false, abort = null, offset = 0, me = null, startedToken = '';
@@ -32,29 +34,41 @@ async function send(text, { buttons = null, replyTo = null } = {}) {
   if (!owner()) return null;
   return call('sendMessage', { chat_id: owner(), text: String(text).slice(0, 4000), link_preview_options: { is_disabled: true }, ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}), ...(buttons ? { reply_markup: kb(buttons) } : {}) });
 }
-/** Отправить с картинкой: name — под каким именем она уходит в Telegram. */
-async function upload(method, params, name, file) {
-  if (api) return api(method, { ...params, [name]: file });
+/** Отправить с файлами: { имя: { file, type } }. Имя — под каким файл указан в самом сообщении. */
+async function upload(method, params, files) {
+  const list = Object.entries(files);
+  if (api) return api(method, { ...params, ...Object.fromEntries(list.map(([k, f]) => [k, f.file])) });
+  if (!list.length) return call(method, params, { timeoutMs: 90000 });
   const form = new FormData();
   for (const [k, v] of Object.entries(params)) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
-  form.append(name, new Blob([fs.readFileSync(file)], { type: 'image/jpeg' }), 'post.jpg');
-  return call(method, {}, { form, timeoutMs: 90000 });
+  for (const [k, f] of list) form.append(k, new Blob([fs.readFileSync(f.file)], { type: f.type === 'video' ? 'video/mp4' : 'image/jpeg' }), f.type === 'video' ? 'post.mp4' : 'post.jpg');
+  return call(method, {}, { form, timeoutMs: list.some(([, f]) => f.type === 'video') ? 300000 : 90000 });
 }
-/** Пост целиком: обложка, заголовок, таблица, списки, вывод и кнопки — одним богатым сообщением. Telegram его не принял — фото с подписью. */
+/** Пост целиком одним богатым сообщением: обложка или видео, заголовок, таблица, списки, вывод, остальные фото и кнопки. Telegram его не принял — фото или видео с подписью. */
 async function sendPost(chatId, p, buttons) {
   const to = { chat_id: chatId, ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
+  const video = ch.leadVideo(p), files = {};
+  // видео, присланное в Telegram, отправляем по его номеру: так проходят и большие
+  const media = (id, i) => { const type = i.kind === 'video' ? 'video' : 'photo'; if (!i.fileId) files[id] = { file: i.file, type }; return { type, media: i.fileId || `attach://${id}`, ...(type === 'video' ? { ...(i.width ? { width: i.width, height: i.height } : {}), ...(i.seconds ? { duration: i.seconds } : {}), supports_streaming: true } : {}) }; };
+  const lead = video || { kind: 'photo', file: p.cover };
   if (ch.richOn()) {
-    const rich = { html: `<img src="tg://photo?id=cover"/>${ch.postRich(p)}`, media: [{ id: 'cover', media: { type: 'photo', media: 'attach://cover' } }], skip_entity_detection: true };
+    const all = [['cover', lead], ...ch.extraMedia(p).map((x, i) => [`m${i}`, x])].map(([id, x]) => ({ id, media: media(id, x) }));
+    const tags = all.map(({ id, media: m }) => (m.type === 'video' ? `<video src="tg://video?id=${id}"></video>` : `<img src="tg://photo?id=${id}"/>`)), rest = tags.slice(1);
+    const rich = { html: `${tags[0]}${ch.postRich(p)}${rest.length > 1 ? `<tg-collage>${rest.join('')}</tg-collage>` : rest.join('')}`, media: all, skip_entity_detection: true };
     // 400 — сообщение точно не вышло, можно отправить иначе; остальные ошибки разбирает publishPost
-    try { return await upload('sendRichMessage', { ...to, rich_message: rich }, 'cover', p.cover); } catch (e) { if (e.code !== 400) throw e; log('Канал: новый вид поста не принят, отправляю обычным —', e.message); }
+    try { return await upload('sendRichMessage', { ...to, rich_message: rich }, files); } catch (e) { if (e.code !== 400) throw e; log('Канал: новый вид поста не принят, отправляю обычным —', e.message); }
   }
-  const { text: caption, entities } = ch.postCaption(p);
-  return upload('sendPhoto', { ...to, caption, caption_entities: entities }, 'photo', p.cover);
+  const { text: caption, entities } = ch.postCaption(p), params = { ...to, caption, caption_entities: entities };
+  if (!video) return upload('sendPhoto', params, { photo: { file: p.cover, type: 'photo' } });
+  const { type, media: ref, ...size } = media('video', video);
+  return video.fileId ? upload('sendVideo', { ...params, ...size, video: ref }, {}) : upload('sendVideo', { ...params, ...size }, { video: { file: video.file, type } });
 }
 ch.setPublisher(async (p) => (await sendPost(cfg().chatId, p, [ch.readerButtons(p)])).message_id);
 
 // ---------- состояние: какое сообщение о каком посте, чего бот ждёт ----------
-const st = () => kvGet('channel_tg', { links: {}, await: null, photo: '', offer: null });
+// last — свой пост, который владелец видел последним: правки к нему можно писать без ответа на сообщение
+// draft — материал, который ещё собираем: { items, words, target, at }
+const st = () => kvGet('channel_tg', { links: {}, await: null, offer: null, last: null, lastAt: 0, draft: null });
 function setSt(fn) { const s = st(); fn(s); const keys = Object.keys(s.links); for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete s.links[k]; kvSet('channel_tg', s); }
 const link = (m, id) => { if (m?.message_id) setSt((s) => { s.links[m.message_id] = id; }); return m; };
 
@@ -74,8 +88,8 @@ const HELP = `📣 Я веду ваш канал об отелях.
 
 Без «Одобрить» в канал не уходит ничего.
 
-Свой материал: пришлите фото с подписью или просто текст, где есть название отеля. Сделаю из этого пост.
-Готовый текст: ответьте на пост «Текст: …», первая строка станет заголовком.
+📎 Пост из вашего материала. Пришлите текст, фото, видео, PDF, Word или голосовое и скажите, какой пост хотите. Я покажу готовый пост, поправлю по вашим словам и выпущу, когда нажмёте «Опубликовать сейчас».
+Готовый текст начните со слова «Текст:», первая строка станет заголовком, слова я не поменяю.
 
 /week - собрать пачку сейчас
 /post - один пост на выбор
@@ -85,22 +99,30 @@ const HELP = `📣 Я веду ваш канал об отелях.
 const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
 
 // ---------- черновик владельцу ----------
-const postButtons = (p, blocked) => [
+const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0]; return [
+  blocked ? null : [{ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${v}` }],
+  blocked || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
+  [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }],
+  [ch.leadVideo(p) ? null : { text: '🖼 Другая обложка', callback_data: `f:${p.id}` }, ch.extraMedia(p).length ? { text: '➖ Без остальных фото', callback_data: `g:${p.id}` } : p.material.extras === false ? { text: '➕ Вернуть фото', callback_data: `g:${p.id}` } : null, { text: '✖️ Не надо', callback_data: `x:${p.id}` }].filter(Boolean),
+]; };
+const postButtons = (p, blocked) => (p.rubric === ch.OWN ? ownButtons(p, blocked) : [
   blocked ? null : [{ text: `✅ Одобрить${p.slot ? ` (${ch.whenText(p.slot).split(',')[0]})` : ''}`, callback_data: `a:${p.id}` }],
   [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой пост', callback_data: `n:${p.id}` }],
   [{ text: '🖼 Другое фото', callback_data: `f:${p.id}` }, { text: '✖️ Не надо', callback_data: `x:${p.id}` }],
-];
+]);
 /** Показать пост владельцу ровно так, как он выйдет, и отдельным сообщением — заметки и кнопки. */
 async function showPost(id, head = '') {
   const p = ch.getPost(id);
   if (!p || !owner()) return;
-  const note = ch.postNotes(p);
-  if (p.cover && fs.existsSync(p.cover)) link(await sendPost(owner(), p, [ch.readerButtons(p)]), id);
+  const note = ch.postNotes(p), own = p.rubric === ch.OWN;
+  setSt((s) => { s.last = own ? id : null; s.lastAt = Date.now(); });
+  if (ch.leadVideo(p) || (p.cover && fs.existsSync(p.cover))) link(await sendPost(owner(), p, [ch.readerButtons(p)]), id);
   else link(await send(ch.fullText(p)), id);
-  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : '📅 День выхода не выбран';
-  link(await send([`${head}${ch.RUBRICS[p.rubric].label}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
+  const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? 'Выйдет, только когда вы подтвердите.\n✏️ Что поправить? Просто напишите или скажите голосом.' : '📅 День выхода не выбран';
+  link(await send([`${head}${ch.rubricLabel(p.rubric)}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
 }
-const waiting = () => ch.comingPosts().filter((p) => p.status === 'pending');
+/** Посты из пачки, которые ждут решения. Посты из материала владельца подтверждаются только по одному. */
+const waiting = () => ch.comingPosts().filter((p) => p.status === 'pending' && p.rubric !== ch.OWN);
 
 let batching = false, album = '';
 /** Пачка на неделю владельцу. force — по его просьбе, даже если прошлая ещё не разобрана. */
@@ -124,8 +146,8 @@ async function newPost(o) {
   if (!r.ok) return send(`⚠️ Пост не получился: ${r.error}`);
   return showPost(r.id);
 }
-async function revise(id, words) {
-  await send('✏️ Переписываю.');
+async function revise(id, words, hello = '✏️ Переписываю.') {
+  await send(hello);
   const r = await ch.revisePost(id, words);
   if (!r.ok) return send(`⚠️ Не получилось: ${r.error}`);
   return showPost(id);
@@ -133,7 +155,7 @@ async function revise(id, words) {
 
 // ---------- входящие ----------
 async function download(fileId, size) {
-  if ((size || 0) > 20 * 1024 * 1024) throw new Error('файл больше 20 МБ, такой Telegram боту не отдаёт');
+  if ((size || 0) > TG_DOWNLOAD) throw new Error('файл больше 20 МБ, такой Telegram боту не отдаёт');
   const f = await call('getFile', { file_id: fileId });
   if (api) return { buf: await api('download', { file_path: f.file_path }), ext: path.extname(f.file_path || '') };
   const r = await fetch(`https://api.telegram.org/file/bot${cfg().token}/${f.file_path}`, { signal: AbortSignal.timeout(120000) });
@@ -150,15 +172,89 @@ async function heard(m) {
   try {
     const t = await transcribeAny(file, v.mime_type || 'audio/ogg');
     if (!t.ok || !t.text) { await send(`🎤 Не смог разобрать голосовое${t.error ? ` (${t.error})` : ''}. Напишите, пожалуйста, текстом.`, { replyTo: m.message_id }); return ''; }
-    await send(`🎤 «${t.text}»`, { replyTo: m.message_id });
-    return t.text;
+    const words = fixHaram(t.text);
+    await send(`🎤 «${words}»`, { replyTo: m.message_id });
+    return words;
   } finally { fs.rmSync(file, { force: true }); }
 }
-/** Материал владельца: отель узнаём по названию в тексте. */
-function fromMaterial(text, photo = '') {
-  const h = hotelFromText(text);
-  if (!h) return null;
-  return newPost({ rubric: /дорог|идти|пешком|в гору|автобус/i.test(text) && !/номер|завтрак|питани/i.test(text) ? 'road' : 'honest', hotelIds: [h.id], words: [text], photo });
+
+// ---------- пост из материала владельца ----------
+const HOUR = 3600000;
+let settleMs = 1500, gate = null, loading = 0;
+/** Для проверок: сколько ждать остальные файлы альбома и слова к ним. */
+export function setIntakeDelay(ms) { settleMs = ms; }
+const NEW_POST = /^\s*(?:новый пост|(?:сделай|напиши|составь|собери)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+пост|пост\s+(?:про|о|об|из|для|на тему|по)(?!\p{L})))/iu;
+const WAITS_FILE = /(?:из|по|в)\s+(?:эт(?:ого|ому|их|им|ом)\s+)?(?:файл|видео|ролик|фото|снимк|pdf|пдф|документ|материал)/iu;
+/** «Да», «публикуй»: выпускаем только кнопкой под постом, чтобы не ошибиться постом. */
+const YES = /^\s*(?:(?:да|ок(?:ей)?|хорошо|отлично|супер|спасибо|класс|подходит|годится|можно|пост|его|сейчас|(?:о)?публикуй(?:те)?|выпускай(?:те)?|подтверждаю|одобряю|👍)[\s,!.]*)+$/iu;
+const ABOUT_POST = /пост|напиши|сделай|составь|расскаж|(?<!\p{L})(?:про|об|о)\s/iu;
+/** Файл из сообщения → часть материала. null — в сообщении нет файла. */
+async function itemOf(m) {
+  const d = m.document, f = m.photo?.at(-1) || m.video || m.animation || m.video_note || d;
+  if (!f) return null;
+  const name = d?.file_name || (m.photo ? 'фото.jpg' : m.video ? 'видео.mp4' : m.animation || m.video_note ? 'видео.mp4' : 'файл'), kind = m.photo ? 'photo' : d && !m.animation ? kindOfFile(name, d.mime_type) : 'video';
+  if (kind === 'doc') { const bad = docProblem(name); if (bad) throw new Error(bad); }
+  const item = { kind, name, file: '', seconds: f.duration || 0, width: f.width || 0, height: f.height || 0, ...(m.video ? { fileId: f.file_id } : {}) };
+  if ((f.file_size || 0) > TG_DOWNLOAD) {
+    if (m.video) return item;                                    // посмотреть не сможем, а опубликовать — да
+    throw new Error(kind === 'video' ? 'видео прислано файлом и больше 20 МБ. Пришлите его обычным видео, не файлом' : 'файл больше 20 МБ, такой Telegram боту не отдаёт. Загрузите его на странице «Канал» в панели');
+  }
+  const { buf, ext } = await download(f.file_id, f.file_size);
+  item.file = materialFile(path.extname(name) || ext);
+  fs.writeFileSync(item.file, buf);
+  return item;
+}
+/** Положить в черновик. Старый черновик, о котором забыли, выбрасываем. */
+function toDraft({ item = null, words = '', target = 0 }) {
+  setSt((s) => {
+    if (s.draft && Date.now() - s.draft.at > 6 * HOUR) { dropFiles(s.draft.items); s.draft = null; }
+    s.draft ||= { items: [], words: [], target: 0 };
+    if (item) s.draft.items.push(item);
+    if (words) s.draft.words.push(words);
+    if (target) s.draft.target = target;
+    s.draft.at = Date.now();
+  });
+  return settleSoon();
+}
+const takeDraft = () => { const d = st().draft; setSt((s) => { s.draft = null; }); return d; };
+/** Альбом и пересланное с комментарием приходят несколькими сообщениями: ждём, пока придут все, и только потом решаем. */
+function settleSoon() {
+  if (!gate) { let done; const wait = new Promise((r) => { done = r; }); gate = { wait, done }; }
+  const g = gate;
+  clearTimeout(g.timer);
+  g.timer = setTimeout(async () => {
+    if (loading) return;                                         // ещё качается: он и продолжит
+    gate = null;
+    try { await settle(); } catch (e) { log('Канал (Telegram):', e.message); await send(`⚠️ Не получилось: ${e.message}`).catch(() => {}); } finally { g.done(); }
+  }, settleMs);
+  return g.wait;
+}
+const DRAFT_KB = [[{ text: '✍️ Реши сам', callback_data: 'd:go' }, { text: '🗑 Убрать', callback_data: 'd:no' }]];
+async function settle() {
+  const d = st().draft;
+  if (!d || !(d.items.length || d.words.length)) return;
+  if (d.target) {                                                // добавляют к готовому посту
+    takeDraft();
+    if (d.items.length) { await send('📎 Добавляю к посту.'); const r = await ch.addMaterial(d.target, d.items); if (!r.ok) { dropFiles(d.items); return send(`⚠️ ${r.error}`); } }
+    return d.words.length ? revise(d.target, d.words.join('\n')) : showPost(d.target);
+  }
+  const words = d.words.join('\n');
+  if (!d.items.length) {
+    if (WAITS_FILE.test(words) && words.length < 300) return send('📎 Понял. Теперь пришлите сам материал: файл, фото, видео или текст.');
+    if (/https?:\/\/\S+/.test(words) && words.replace(/https?:\/\/\S+/g, '').trim().length < 40) { takeDraft(); return send('Ссылки я не открываю. Пришлите сам текст, фото, видео или файл и скажите, какой пост хотите.'); }
+  } else if (!d.words.length) return send(`📎 Принял: ${d.items.map(itemLabel).join(', ')}.\n\nКакой пост сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы.`, { buttons: DRAFT_KB });
+  return makeFromDraft();
+}
+async function makeFromDraft() {
+  const d = takeDraft();
+  if (!d || !(d.items.length || d.words.length)) return send('Материала нет, пришлите его ещё раз.');
+  await send(`✍️ Делаю пост${d.items.length ? ` из материала: ${d.items.map(itemLabel).join(', ')}` : ''}. Это минута-две.`);
+  await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
+  const r = await ch.makeOwn({ items: d.items, words: d.words });
+  if (r.ok) return showPost(r.id);
+  // материал не теряем: можно повторить одной кнопкой
+  if (r.items?.length || d.words.length) setSt((s) => { s.draft ||= { items: r.items || [], words: d.words, target: 0, at: Date.now() }; });
+  return send(`⚠️ Пост не получился: ${r.error}`, { buttons: [[{ text: '🔁 Попробовать ещё раз', callback_data: 'd:go' }, { text: '🗑 Убрать', callback_data: 'd:no' }]] });
 }
 
 export async function handleChannelUpdate(u) {
@@ -181,31 +277,43 @@ export async function handleChannelUpdate(u) {
     return;
   }
   try {
-    const aw = st().await, replyId = m.reply_to_message ? st().links[m.reply_to_message.message_id] : null, target = replyId || aw?.id;
-    if (m.photo || (m.document && /^image\/(jpeg|png|webp)$/.test(m.document.mime_type || ''))) {
-      const f = m.photo ? m.photo.at(-1) : m.document, caption = (m.caption || '').trim();
+    const aw = st().await, replyId = m.reply_to_message ? st().links[m.reply_to_message.message_id] : null, target = replyId || aw?.id, goal = target ? ch.getPost(target) : null;
+    const alien = !!m.forward_origin, caption = (m.caption || '').trim();   // пересланное — материал, а не просьба владельца
+    const isPhoto = m.photo || (m.document && kindOfFile(m.document.file_name || '', m.document.mime_type) === 'photo');
+    if (goal && goal.rubric !== ch.OWN && isPhoto) {
       if (m.media_group_id && album === m.media_group_id && !caption) return;     // из альбома берём первое фото, подпись стоит у него
       album = m.media_group_id || '';
-      const { buf, ext } = await download(f.file_id, f.file_size);
+      const f = m.photo ? m.photo.at(-1) : m.document, { buf, ext } = await download(f.file_id, f.file_size);
       const file = ch.savePhoto(buf, /^\.(jpe?g|png|webp)$/i.test(ext) ? ext.toLowerCase() : '.jpg');
-      if (target) {
-        setSt((s) => { s.await = null; });
-        const r = await ch.setPhoto(target, file);
-        if (!r.ok) return send(`⚠️ ${r.error}`);
-        return caption ? revise(target, caption) : showPost(target);
-      }
-      if (!caption) { setSt((s) => { s.photo = file; }); return send('📷 Фото получил. О каком это отеле и что про него рассказать? Напишите или скажите голосом.', { replyTo: m.message_id }); }
-      return (await fromMaterial(caption, file)) || (setSt((s) => { s.photo = file; }), send('📷 Фото получил, но не понял, какой это отель. Напишите название, как в карточке.', { replyTo: m.message_id }));
+      setSt((s) => { s.await = null; });
+      const r = await ch.setPhoto(target, file);
+      if (!r.ok) return send(`⚠️ ${r.error}`);
+      return caption ? revise(target, caption) : showPost(target);
     }
-    const said = m.voice || m.audio ? await heard(m) : text;
-    if (!said) { if (m.video || m.document) await send('Пока умею фото, текст и голосовые. Видео будет на следующем этапе.'); return; }
+    if (m.photo || m.video || m.animation || m.video_note || m.document) {
+      if (goal && goal.rubric !== ch.OWN) return send('К этому посту можно приложить только фото. Чтобы сделать пост с видео или файлом, пришлите их отдельным сообщением, не ответом на пост.');
+      setSt((s) => { s.await = null; });
+      loading++;
+      let item = null;
+      try { item = await itemOf(m); } catch (e) { await send(`⚠️ ${itemLabel({ kind: 'doc', name: m.document?.file_name || 'без имени' })}: ${e.message}`, { replyTo: m.message_id }); } finally { loading--; }
+      if (alien && caption) toDraft({ item: { kind: 'text', text: caption } });
+      return item || (caption && !alien) ? toDraft({ item, words: alien ? '' : caption, target: goal?.id || 0 }) : st().draft ? settleSoon() : undefined;
+    }
+    let said = text;
+    if (m.voice || m.audio) { loading++; try { said = await heard(m); } finally { loading--; } }
+    if (!said) return gate ? settleSoon() : undefined;
     const cmd = /^\/(\w+)/.exec(said)?.[1];
-    if (cmd) { setSt((s) => { s.await = null; s.photo = ''; }); return command(cmd); }
+    if (cmd) { setSt((s) => { s.await = null; }); return command(cmd); }
+    if (alien) return toDraft({ item: { kind: 'text', text: said } });
     if (target) { setSt((s) => { s.await = null; }); return revise(target, said); }
-    const photo = st().photo;
-    const made = fromMaterial(said, photo && fs.existsSync(photo) ? photo : '');
-    if (made) { setSt((s) => { s.photo = ''; }); return made; }
-    return send(photo ? 'Не нашёл такого отеля в карточках. Напишите название, как в панели.' : 'Чтобы поправить пост, ответьте на него. Чтобы сделать новый, напишите название отеля и что о нём рассказать, или нажмите /post.');
+    if (st().draft?.items.length || gate) return toDraft({ words: said });
+    // правка к последнему своему посту: отвечать на сообщение не нужно. Длинный текст — уже новый материал
+    const s0 = st(), ago = Date.now() - (s0.lastAt || 0), lastOwn = ago < 12 * HOUR ? ch.getPost(s0.last || 0) : null;
+    if (lastOwn?.status === 'pending' && YES.test(said)) return send('Чтобы пост вышел, подтвердите кнопкой.', { buttons: ownButtons(lastOwn, ch.postNotes(lastOwn).blocked).slice(0, 2) });
+    if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said)) return send(`Пост «${lastOwn.title}» уже стоит в очереди. Чтобы поправить, сначала снимите его. Чтобы сделать новый, начните со слов «Новый пост».`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${lastOwn.id}` }]] });
+    if (lastOwn?.status === 'pending' && !NEW_POST.test(said) && (said.length <= 500 || /^\s*текст\s*:/i.test(said))) return revise(lastOwn.id, said, `✏️ Правлю «${lastOwn.title}». Хотели новый пост - начните со слов «Новый пост».`);
+    if (said.length < 25 && !ABOUT_POST.test(said) && !hotelFromText(said)) return send('Чтобы сделать пост, пришлите материал (текст, фото, видео, PDF) и скажите, чего хотите. Чтобы поправить пост, ответьте на него. Все команды: /help');
+    return toDraft({ words: said });
   } catch (e) {
     log('Канал (Telegram):', e.message);
     await send(`⚠️ Не получилось: ${e.message}`).catch(() => {});
@@ -231,14 +339,29 @@ async function command(cmd) {
 async function onCallback(q) {
   const done = (text = '') => call('answerCallbackQuery', { callback_query_id: q.id, text: String(text).slice(0, 190) }).catch(() => {});
   if (String(q.from?.id) !== owner()) return done();
-  const [kind, a] = String(q.data || '').split(':'), id = Number(a), msg = q.message?.message_id;
+  const [kind, a, v] = String(q.data || '').split(':'), id = Number(a), msg = q.message?.message_id;
   const off = (rows = []) => call('editMessageReplyMarkup', { chat_id: owner(), message_id: msg, reply_markup: kb(rows) }).catch(() => {});
   try {
     if (kind === 'a') {
-      const r = ch.approvePost(id);
-      if (!r.ok) { await done('Не получилось'); return send(`⚠️ ${r.error}`); }
+      const r = ch.approvePost(id, v);
+      if (!r.ok) { await done('Не получилось'); await send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : undefined; }
       await done('Одобрено');
       return off([[{ text: `✅ Выйдет: ${ch.whenText(r.slot)}`, callback_data: `s:${id}` }], [{ text: '↩️ Снять', callback_data: `u:${id}` }]]);
+    }
+    if (kind === 'P') {
+      await done('Публикую');
+      const r = await ch.publishNow(id, v);
+      if (!r.ok) { await send(`${r.retry ? '⏳' : '⚠️'} ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : r.retry ? off() : undefined; }
+      await off([[{ text: '📣 Опубликован', url: r.link }]]);
+      return send(`📣 Вышел пост «${ch.getPost(id).title}»\n${r.link}`);
+    }
+    if (kind === 'g') { const r = ch.toggleExtras(id); await done(r.ok ? 'Меняю' : r.error); if (!r.ok) return; await off(); return showPost(id); }
+    if (kind === 'd') {
+      await done(); await off();
+      if (a === 'go') return makeFromDraft();
+      const d = takeDraft();
+      if (d) dropFiles(d.items);
+      return send('🗑 Убрал.');
     }
     if (kind === 'A') {
       const [from, to] = a.split('-').map(Number), ok = [], bad = [];
@@ -247,7 +370,7 @@ async function onCallback(q) {
       return send([ok.length && `✅ Одобрено:\n${ok.map((x) => `• ${x}`).join('\n')}`, bad.length && `⚠️ Не одобрено:\n${bad.map((x) => `• ${x}`).join('\n')}`].filter(Boolean).join('\n\n') || 'Одобрять нечего, эти посты вы уже разобрали.');
     }
     if (kind === 'u') { const r = ch.unapprovePost(id); await done(r.ok ? 'Снято' : r.error); if (r.ok) { await off(); await send('↩️ Снял с публикации. Пост ждёт вашего решения.'); return showPost(id); } return; }
-    if (kind === 'e') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id }; }); await done(); return send('✏️ Что поправить? Напишите или скажите голосом. Можно прислать своё фото. Готовый текст - начните со слова «Текст:».'); }
+    if (kind === 'e') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); setSt((s) => { s.await = { id }; }); await done(); return send(`✏️ Что поправить? Напишите или скажите голосом. Можно прислать ${ch.getPost(id).rubric === ch.OWN ? 'ещё фото, видео или файл' : 'своё фото'}. Готовый текст - начните со слова «Текст:».`); }
     if (kind === 'n') { await done('Пишу другой'); const r = await ch.anotherPost(id); if (!r.ok) return send(`⚠️ Другой пост не получился: ${r.error}`); await off(); return showPost(r.id); }
     if (kind === 'f') { const r = await ch.nextPhoto(id); await done(r.ok ? 'Меняю' : ''); if (!r.ok) return send(`⚠️ ${r.error}`); await off(); return showPost(id); }
     if (kind === 'x') { const r = ch.skipPost(id); await done(r.ok ? 'Убрал' : r.error); return off(); }

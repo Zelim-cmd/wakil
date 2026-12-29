@@ -166,7 +166,7 @@ CREATE TABLE IF NOT EXISTS hotel_media (          -- фото и видео от
 );
 CREATE INDEX IF NOT EXISTS hotel_media_h ON hotel_media(hotel_id);
 CREATE TABLE IF NOT EXISTS tg_posts (             -- посты Telegram-канала: выходят только после «Одобрить» владельца
-  id INTEGER PRIMARY KEY, rubric TEXT NOT NULL,   -- honest | who | road | season
+  id INTEGER PRIMARY KEY, rubric TEXT NOT NULL,   -- honest | who | road | season | own (из материала владельца)
   hotel_ids TEXT DEFAULT '[]', title TEXT NOT NULL, text TEXT NOT NULL,
   cover_title TEXT DEFAULT '', rows TEXT DEFAULT '[]',    -- что написано на обложке
   photo TEXT DEFAULT '', cover TEXT DEFAULT '', cover_photo TEXT DEFAULT '',   -- фото от владельца; готовая обложка; какое фото на ней
@@ -251,6 +251,8 @@ export function openDb(file) {
   // факты для постов в канале: клиентскому боту не показываем
   ensureColumn('hotels', 'channel_facts', "TEXT DEFAULT ''");
   ensureColumn('hotel_media', 'ok', 'INTEGER DEFAULT 1');
+  // пост из материала владельца (rubric = own): что прислали, что из этого прочитали, что показать
+  ensureColumn('tg_posts', 'material', "TEXT DEFAULT ''");
   // поставщики: владелец сам ведёт этот чат — бот не вмешивается, пока владелец не вернёт его кнопкой
   ensureColumn('suppliers', 'owner_hold', 'INTEGER DEFAULT 0');
   // заявка ушла поставщикам (по «да» владельца) — от этого времени считаем сводку

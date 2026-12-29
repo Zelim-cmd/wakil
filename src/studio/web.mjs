@@ -18,7 +18,7 @@ const samplesDir = () => path.join(paths.studio, 'samples');
 const safeName = (n) => String(n || 'file').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^\.+/, '').slice(0, 100) || 'file';
 
 /** Записать загружаемый файл прямо на диск (видео бывают по сотне мегабайт). */
-function saveUpload(req, file, limit) {
+export function saveUpload(req, file, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const out = fs.createWriteStream(file);

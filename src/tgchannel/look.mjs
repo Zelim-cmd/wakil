@@ -72,13 +72,13 @@ export function captionHtml({ text, entities }) {
 // ---------- понятно ли с первого раза: замечания для ИИ, владельцу их не показываем ----------
 const SHORT = /(?<!\p{L})(?:мин|доп|чел|макс|км|кв|ок)(?!\p{L})\.?/giu;
 const LONG = 15;                                           // слов в предложении
-export function unclear(title, blocks) {
+export function unclear(title, blocks, { rows = true } = {}) {
   const out = [], lines = [title, ...blocks.flatMap(linesOf)];
   const long = lines.flatMap((s) => s.split(/(?<=[.!?])\s+/)).filter((s) => (s.match(/[\p{L}\d][\p{L}\d-]*/gu) || []).length > LONG);
   if (long.length) out.push(`предложения длиннее ${LONG} слов, раздели на короткие: ${long.slice(0, 3).map((s) => `«${s.split(/\s+/).slice(0, 6).join(' ')}…»`).join(', ')}`);
   const cut = [...new Set(lines.join('\n').match(SHORT) || [])].filter((w) => !/^км$/i.test(w));
   if (cut.length) out.push(`сокращения, напиши слова целиком: ${cut.map((w) => `«${w}»`).join(', ')}`);
-  if (!blocks.some((b) => b.type === 'rows')) out.push('нет строк «Подпись: значение»: главное должно быть видно сразу, до чтения текста');
+  if (rows && !blocks.some((b) => b.type === 'rows')) out.push('нет строк «Подпись: значение»: главное должно быть видно сразу, до чтения текста');
   if (blocks.some((b) => b.type === 'text' && b.text.length > 220)) out.push('сплошной абзац: раздели на строки или на список');
   return out;
 }

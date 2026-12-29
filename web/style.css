@@ -253,6 +253,10 @@ input[type=range] { width: 100%; }
 .ch-posts { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); margin-top: 14px; align-items: start; }
 .ch-post { padding: 0; overflow: hidden; margin: 0 !important; }
 .ch-post img { display: block; width: 100%; aspect-ratio: 4 / 5; }
+.ch-video { display: block; width: 100%; max-height: 520px; background: #000; }
+.ch-extra { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.ch-extra img { aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.ch-extra .ch-nocover { aspect-ratio: 1; border-radius: 6px; font-size: 13px; }
 .ch-nocover { aspect-ratio: 3; display: grid; place-items: center; background: #eef2f1; color: #40514c; }
 .ch-body { padding: 14px; display: grid; gap: 10px; }
 .ch-text { overflow-wrap: anywhere; }
