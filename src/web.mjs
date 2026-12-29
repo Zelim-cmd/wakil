@@ -13,7 +13,8 @@ import * as waqr from './channels/wa-qr.mjs';
 import { signatureOk, verifyChallenge, onWhatsAppWebhook, onInstagramWebhook } from './channels/meta.mjs';
 import { PRESETS, testAi, aiList, aiStatus, aiUsage, saveAiList, resetCooldown, listModels, aiLimits } from './ai/providers.mjs';
 import { tunnelStatus } from './tunnel.mjs';
-import { telegramStatus, unbindTelegram, syncTelegram } from './telegram.mjs';
+import { telegramStatus, telegramReady, unbindTelegram, syncTelegram, connectChannel, makePost } from './telegram.mjs';
+import { listPosts, suggestHotels } from './tgchannel.mjs';
 import { voiceStatus, VOICE_ENGINES, LOCAL_MODELS, preloadVoice } from './voice.mjs';
 import { sendAsOwner, think, setCounterpart, setChatMode, composeReply } from './agent.mjs';
 import { contactDraft, sendClientDraft, skipClientDraft } from './care.mjs';
@@ -533,6 +534,15 @@ route('POST', '/api/ai/list', (q, p, b) => { saveAiList(b?.list); return { ok: t
 route('POST', '/api/ai/models', async (q, p, b) => listModels(b || {}));
 route('POST', '/api/ai/limits', async (q, p, b) => aiLimits(b?.id));
 route('POST', '/api/ai/resume', (q, p, b) => { resetCooldown(b?.id); return { ok: true, status: aiStatus() }; });
+// ---------- Telegram-канал с отелями ----------
+route('GET', '/api/tg-channel', () => ({ settings: config().tgChannel || {}, telegram: telegramStatus(), hotels: suggestHotels(500), posts: listPosts(20) }));
+route('POST', '/api/tg-channel/connect', async (q, p, b) => { const r = await connectChannel(b?.chat); if (!r.ok) throw httpError(400, r.error); return r; });
+route('POST', '/api/tg-channel/disconnect', () => { patchConfig({ tgChannel: { chatId: '', title: '', username: '' } }); return { ok: true }; });
+route('POST', '/api/tg-channel/draft', (q, p, b) => {
+  if (!telegramReady()) throw httpError(400, 'Telegram-помощник не подключён: черновик некуда прислать');
+  makePost(Number(b?.hotelId)).catch((e) => log('Канал:', e.message));
+  return { ok: true };
+});
 route('POST', '/api/telegram/unbind', () => { unbindTelegram(); return { ok: true }; });
 route('POST', '/api/telegram/retry', async () => { await syncTelegram(); return telegramStatus(); });
 route('POST', '/api/voice/preload', () => { preloadVoice(); return voiceStatus(); });

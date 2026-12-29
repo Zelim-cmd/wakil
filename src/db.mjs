@@ -165,6 +165,15 @@ CREATE TABLE IF NOT EXISTS hotel_media (          -- фото и видео от
   sha TEXT DEFAULT '', created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hotel_media_h ON hotel_media(hotel_id);
+CREATE TABLE IF NOT EXISTS channel_posts (        -- посты об отелях для Telegram-канала: черновики владельцу, в канал уходят только по его кнопке (src/tgchannel.mjs)
+  id INTEGER PRIMARY KEY, hotel_id INTEGER NOT NULL,
+  text TEXT NOT NULL, footer TEXT DEFAULT '', media_id INTEGER,
+  words TEXT DEFAULT '[]', questions TEXT DEFAULT '[]',   -- что просил владелец; чего ИИ не нашёл в карточке
+  status TEXT DEFAULT 'pending',                  -- pending | publishing | published | skipped
+  chat_id TEXT DEFAULT '', message_id INTEGER, link TEXT DEFAULT '',
+  tg_msg INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS channel_posts_h ON channel_posts(hotel_id, status);
 CREATE TABLE IF NOT EXISTS sourcings (            -- запрос поставщикам по заявке клиента
   id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL, request_id INTEGER,
   status TEXT DEFAULT 'open',                     -- draft (ждёт «да» владельца) | open (собираем предложения) | summarized (сводка у владельца) | closed
