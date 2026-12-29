@@ -7,12 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runFf, probe, FONTS_DIR } from '../studio/ffmpeg.mjs';
-import { assColor, assText } from '../studio/text.mjs';
+import { assColor, assText, assTime } from '../studio/text.mjs';
 
 export const W = 1080, H = 1350;          // 4:5 — в ленте телефона крупнее квадрата
 const LEFT = 72, WIDTH = W - 2 * LEFT, TOP = 72, END = 1190;   // END — низ надписей, ниже только название канала
-const CREAM = '#F3ECE4', WHITE = '#FFFDF9', SAND = '#E8D9BC', NAVY = '#14233A', GOLD = '#855A14';   // GOLD — ответ: на кремовом и белом читается легко
-const BOLD = 'Montserrat Bold', HEAVY = 'Montserrat ExtraBold', FILES = { [BOLD]: 'Montserrat-Bold.ttf', [HEAVY]: 'Montserrat-ExtraBold.ttf' };
+export const CREAM = '#F3ECE4', WHITE = '#FFFDF9', SAND = '#E8D9BC', NAVY = '#14233A', GOLD = '#855A14';   // GOLD — ответ: на кремовом и белом читается легко
+export const BOLD = 'Montserrat Bold', HEAVY = 'Montserrat ExtraBold', FILES = { [BOLD]: 'Montserrat-Bold.ttf', [HEAVY]: 'Montserrat-ExtraBold.ttf' };
 const ASC = 1.109, LINE = 1.562;          // метрики шрифта: размер в ASS = размер букв × LINE, до базовой линии — ASC
 const TRACK = -0.02;                      // буквы чуть плотнее, как на образце
 
@@ -45,7 +45,7 @@ function font(name) {
 export const textWidth = (s, size, face = BOLD) => [...String(s)].reduce((w, ch) => w + font(face)(ch) + TRACK, 0) * size;
 const fit = (s, size, max, face) => Math.min(size, (size * max) / (textWidth(s, size, face) || 1));
 /** Разбить текст на ровные строки; не помещается — буквы меньше. */
-function wrap(text, size, maxLines, width = WIDTH, face = BOLD) {
+export function wrap(text, size, maxLines, width = WIDTH, face = BOLD) {
   // не разрываем «10 ночей», «в Рамадан», «можно ли», а тире не начинает строку
   const words = String(text || '').trim().replace(/\s+/g, ' ').replace(/ (?=[-–—] )/g, '\u00a0').replace(/(\d) (?=\p{L})/gu, '$1\u00a0').replace(/ (?=(?:ли|же|бы)(?:[ ,?]|$))/gu, '\u00a0')
     .replace(/(?<=(?:^|[ \u00a0])(?!(?:ли|же|бы) )\p{L}{1,2}) /gu, '\u00a0').split(' ').filter(Boolean);
@@ -72,14 +72,19 @@ function wrap(text, size, maxLines, width = WIDTH, face = BOLD) {
 const nameLines = (s) => { const one = wrap(s, 128, 1, WIDTH, HEAVY); return one.size >= 100 ? one : wrap(s, 116, 2, WIDTH, HEAVY); };
 
 // ---------- слой надписей и арок ----------
+export const STYLES = [['S', BOLD], ['T', BOLD], ['H', HEAVY]].map(([k, f]) => `Style: ${k},${f},60,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`);
 /** Стрельчатая арка: прямые бока, сверху остриё; r — высота закруглённой части. */
 const rise = (w) => Math.min(w * 0.5, 330);
-function layer() {
+export function layer(height = H) {
   const ev = [];
-  const line = (style, tags, body) => ev.push(`Dialogue: ${ev.length},0:00:00.00,0:00:09.00,${style},,0,0,0,,{${tags}}${body}`);
+  let span = `${assTime(0)},${assTime(9)}`, fade = '';
+  const line = (style, tags, body) => ev.push(`Dialogue: ${ev.length},${span},${style},,0,0,0,,{${tags}${fade}}${body}`);
   const n = (...v) => v.map((x) => Math.round(x * 8)).join(' ');            // \\p4: координаты с точностью до 1/8 точки
   const shape = (d, color) => line('S', `\\an7\\pos(0,0)\\1c${assColor(color)}&\\p4`, d);
   const L = {
+    events: ev,
+    /** Для ролика: с какой по какую секунду видно то, что нарисуем дальше; плавно появиться и исчезнуть, мс. */
+    when(a, b, on = 0, off = 0) { span = `${assTime(a)},${assTime(b)}`; fade = on || off ? `\\fad(${on},${off})` : ''; },
     arch(x, y, w, h, color, r = rise(w)) {
       shape(`m ${n(x, y + h)} l ${n(x, y + r)} b ${n(x, y + r * 0.52, x + w * 0.24, y + r * 0.26, x + w / 2, y)} b ${n(x + w * 0.76, y + r * 0.26, x + w, y + r * 0.52, x + w, y + r)} l ${n(x + w, y + h)}`, color);
     },
@@ -100,10 +105,9 @@ function layer() {
     },
     /** Строки сверху вниз от y; вернёт, где они закончились. */
     lines(t, x, y, lead, o = {}) { const step = t.size * lead; t.lines.forEach((l, i) => L.text(l, x, y + i * step + step / 2 + t.size * 0.35, t.size, { face: t.face, ...o })); return y + t.lines.length * step; },
-    brand(name) { L.arch(LEFT, 1250, 30, 40, GOLD, 18); L.text(name, LEFT + 46, 1282, fit(name, 36, WIDTH - 46)); },
+    brand(name, y = 1250, k = 1) { L.arch(LEFT, y, 30 * k, 40 * k, GOLD, 18 * k); L.text(name, LEFT + 46 * k, y + 32 * k, fit(name, 36 * k, WIDTH - 46 * k)); },
     ass() {
-      const st = (k, f) => `Style: ${k},${f},60,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`;
-      return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${st('S', BOLD)}\n${st('T', BOLD)}\n${st('H', HEAVY)}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${ev.join('\n')}\n`;
+      return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${height}\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${STYLES.join('\n')}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${ev.join('\n')}\n`;
     },
   };
   return L;
@@ -161,7 +165,18 @@ function poster(L, o) {
   L.brand(o.brand);
   return [];
 }
-const VIEWS = { single, list, poster };
+/** Обложка ролика, во весь экран телефона: кадр в арке, под ним о чём ролик и какой это отель. */
+export const REEL_H = 1920;
+function reel(L, o) {
+  const t = wrap(o.title, 112, 3, WIDTH, HEAVY), sub = o.sub ? wrap(o.sub, 62, 1) : null, top = 130, end = 1650;
+  const y = end - t.lines.length * t.size * 1.06 - (sub ? sub.size * 1.5 : 0), h = Math.round(y - 56 - top);
+  if (o.photo) L.mask(LEFT, top, WIDTH, CREAM, 380); else L.arch(LEFT, top, WIDTH, h, SAND, 380);
+  const at = L.lines(t, LEFT, y, 1.06);
+  if (sub) L.lines(sub, LEFT, at + 8, 1.4, { color: GOLD });
+  L.brand(o.brand, 1752, 1.25);
+  return o.photo ? [{ file: o.photo, x: LEFT, y: top, w: WIDTH, h }] : [];
+}
+const VIEWS = { single, list, poster, reel };
 
 /** Годится ли фото для обложки: '' — да, иначе причина для владельца. Растягивать больше чем в 2,35 раза нельзя — мутно. */
 export async function photoProblem(file) {
@@ -206,7 +221,7 @@ export async function isLettered(file) {
 export async function drawCover(o, out) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wakil-cover-'));
   try {
-    const L = layer(), photos = VIEWS[o.view](L, o);
+    const height = o.view === 'reel' ? REEL_H : H, L = layer(height), photos = VIEWS[o.view](L, o);
     fs.writeFileSync(path.join(tmp, 'cover.ass'), L.ass());
     fs.mkdirSync(path.join(tmp, 'fonts'));
     for (const f of Object.values(FILES)) fs.copyFileSync(path.join(FONTS_DIR, f), path.join(tmp, 'fonts', f));
@@ -214,7 +229,7 @@ export async function drawCover(o, out) {
     photos.forEach((p, i) => chain.push(`[${i + 1}:v]scale=${p.w}:${p.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${p.w}:${p.h},setsar=1,format=yuv444p[p${i}]`, `[b${i}][p${i}]overlay=${p.x}:${p.y}:format=yuv444[b${i + 1}]`));
     chain.push(`[b${photos.length}]ass=cover.ass:fontsdir=fonts[out]`);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${CREAM.replace('#', '0x')}:s=${W}x${H}`, ...photos.flatMap((p) => ['-i', path.resolve(p.file)]), '-filter_complex', chain.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '2', path.resolve(out)], { cwd: tmp, timeoutMs: 60000 });
+    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${CREAM.replace('#', '0x')}:s=${W}x${height}`, ...photos.flatMap((p) => ['-i', path.resolve(p.file)]), '-filter_complex', chain.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '2', path.resolve(out)], { cwd: tmp, timeoutMs: 60000 });
     return out;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

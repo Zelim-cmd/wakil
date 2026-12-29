@@ -538,7 +538,7 @@ async function photoList(p) {
   return [...own, ...Array.from({ length: n }, (_, i) => `#${i}`), ''];
 }
 /** «Al Shohada Hotel» на обложке — просто «Al Shohada»: слово Hotel ничего не добавляет. */
-const coverName = (n) => { const s = String(n || '').trim().replace(/\s+Hotel$/i, ''); return s.includes(' ') ? s : String(n || '').trim(); };
+export const coverName = (n) => { const s = String(n || '').trim().replace(/\s+Hotel$/i, ''); return s.includes(' ') ? s : String(n || '').trim(); };
 const onFoot = (h) => /пешком/i.test(h.distance || '');
 /** «7-10» и «мин» → «минут»: слово подходит к последнему числу. */
 const unitWord = (w) => { const n = Number(w.n.split('-').pop().replace(',', '.')); return w.unit === 'км' ? 'км' : w.unit === 'м' ? plural(n, 'метр', 'метра', 'метров') : plural(n, 'минута', 'минуты', 'минут'); };

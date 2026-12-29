@@ -193,7 +193,7 @@ export function assColor(hex, alpha = 0) {
   const a = Math.max(0, Math.min(255, Math.round(alpha))).toString(16).padStart(2, '0');
   return `&H${a}${h.slice(4, 6)}${h.slice(2, 4)}${h.slice(0, 2)}`.toUpperCase();
 }
-const assTime = (t) => {
+export const assTime = (t) => {
   const cs = Math.max(0, Math.round(t * 100));
   const h = Math.floor(cs / 360000), m = Math.floor((cs % 360000) / 6000), s = Math.floor((cs % 6000) / 100), c = cs % 100;
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(c).padStart(2, '0')}`;
@@ -225,9 +225,10 @@ const SHORT = /^(в|во|с|со|к|ко|у|о|об|и|а|но|на|по|за|о
 
 
 /**
- * @param {{W:number, H:number, words:{text,start,end,part}[], style:object, hook?:{text,start,end}, captions?:{text,start,end}[], outro?:{text,start,end}}} o
+ * @param {{W:number, H:number, words:{text,start,end,part}[], style:object, hook?:{text,start,end}, captions?:{text,start,end}[], outro?:{text,start,end},
+ *   extra?:{styles:string[], events:string[]}}} o  extra — готовые надписи со своими стилями (вид роликов канала)
  */
-export function buildAss({ W = 1080, H = 1920, words = [], style = {}, hook = null, captions = [], outro = null }) {
+export function buildAss({ W = 1080, H = 1920, words = [], style = {}, hook = null, captions = [], outro = null, extra = null }) {
   const s = { ...SUB_DEFAULTS, ...style };
   const k = W / 1080;
   const fs = Math.round(Number(s.size || 76) * k);
@@ -246,7 +247,8 @@ export function buildAss({ W = 1080, H = 1920, words = [], style = {}, hook = nu
     `Style: Hook,${font},${Math.round(fs * 1.08)},${assColor(s.hookColor)},${assColor(s.hookColor)},${assColor(s.hookBox, 20)},${assColor('#000000', 140)},0,0,0,0,100,100,0,0,3,${Math.round(18 * k)},0,8,${Math.round(60 * k)},${Math.round(60 * k)},${Math.round(H * 0.11)},1`,
     `Style: Caption,${font},${Math.round(fs * 0.8)},${assColor('#FFFFFF')},${assColor('#FFFFFF')},${assColor('#000000', 90)},${assColor('#000000', 160)},0,0,0,0,100,100,0,0,3,${Math.round(14 * k)},0,8,${Math.round(60 * k)},${Math.round(60 * k)},${Math.round(H * 0.2)},1`,
     `Style: Outro,${font},${Math.round(fs * 1.0)},${assColor('#FFFFFF')},${assColor('#FFFFFF')},${assColor(s.hookBox, 20)},${assColor('#000000', 140)},0,0,0,0,100,100,0,0,3,${Math.round(20 * k)},0,5,${Math.round(80 * k)},${Math.round(80 * k)},0,1`,
-    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ...(extra?.styles || []),
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text', ...(extra?.events || []),
   ];
   const ev = (layer, a, b, st, text) => { if (b - a > 0.04 && text) lines.push(`Dialogue: ${layer},${assTime(a)},${assTime(b)},${st},,0,0,0,,${text}`); };
   const wrapHook = (t) => {
@@ -262,7 +264,7 @@ export function buildAss({ W = 1080, H = 1920, words = [], style = {}, hook = nu
   if (outro?.text) ev(2, outro.start, outro.end, 'Outro', `{\\fad(250,0)}${assText(outro.text).replace(/ \| /g, '\\N')}`);
   if (s.enabled !== false && words.length) {
     const perLine = s.preset === 'plain' || s.preset === 'box' ? Math.max(4, Number(s.perLine || 3) + 3) : Math.max(1, Number(s.perLine || 3));
-    const maxChars = s.preset === 'plain' || s.preset === 'box' ? 34 : Math.max(10, Math.round(18 * (76 / Math.max(40, fs / k))));
+    const maxChars = Number(s.maxChars) || (s.preset === 'plain' || s.preset === 'box' ? 34 : Math.max(10, Math.round(18 * (76 / Math.max(40, fs / k)))));
     const chunks = chunkWords(words.map((w) => ({ ...w, text: assText(w.text) })).filter((w) => w.text), { perLine, maxChars });
     const hi = assColor(s.highlight);
     chunks.forEach((ch, ci) => {

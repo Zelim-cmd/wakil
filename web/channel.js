@@ -53,7 +53,7 @@ const chList = (cls, list) => (list.length ? `<div class="small ch-note ${cls}">
 function chPostHtml(p) {
   const wait = p.status === 'pending';
   return `<div class="card ch-post" data-id="${p.id}">
-    ${p.video ? (p.video.url ? `<video class="ch-video" src="${p.video.url}" controls preload="metadata" playsinline></video>` : '<div class="ch-nocover">Видео из Telegram, здесь не показать</div>') : p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
+    ${p.video ? (p.video.url ? `<video class="ch-video" src="${p.video.url}" ${p.video.poster ? `poster="${p.video.poster}" preload="none"` : 'preload="metadata"'} controls playsinline></video>` : '<div class="ch-nocover">Видео из Telegram, здесь не показать</div>') : p.cover ? `<img src="/api/tg-channel/cover/${p.id}?v=${esc(p.cover)}" alt="Обложка поста" loading="lazy">` : '<div class="ch-nocover">Обложки нет</div>'}
     <div class="ch-body"><div class="row"><span class="tag ${wait ? 'gold' : 'green'}">${wait ? 'Ждёт вас' : p.status === 'approved' ? 'Одобрен' : 'Публикуется'}</span><span class="muted small grow">${p.from ? `Готовит: ${esc(p.from)}` : esc(p.rubric)}</span></div>
       <div class="small"><b>${esc(p.when || (p.own ? 'выйдет, когда вы подтвердите' : 'день не выбран'))}</b></div>
       <div class="ch-text ${p.rich ? 'rich' : ''}">${p.html}</div>

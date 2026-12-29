@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, paths, log } from '../config.mjs';
 import { get, all, insert, update, run, kvGet, kvSet } from '../db.mjs';
-import { probe, toJpeg, contactSheet, thumb, ffmpegStatus } from './ffmpeg.mjs';
+import { probe, toJpeg, contactSheet, thumb, ffmpegStatus, runFf } from './ffmpeg.mjs';
 import { synthesize, voiceCfg, pickModelPublic, modelHasTags } from './tts.mjs';
 import { buildTimeline, renderReel, telegramCopy } from './render.mjs';
 import { writePlan, pastResults, fullCaption } from './plan.mjs';
@@ -39,7 +39,7 @@ export function listProjects({ limit = 60, target = 'instagram' } = {}) { return
 export const isChannelReel = (p) => p?.target === 'channel';
 const NOT_IG = 'Этот ролик сделан для Telegram-канала, в Instagram он не уходит';
 let channelSide = null;
-/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, context(p) → { facts, docs, channel, check, banned, lessons, approved } }. */
+/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, art: { subtitles, video, titles, cover(p, plan, кадр, куда) } — вид ролика, context(p) → { facts, docs, channel, check, banned, lessons, approved } }. */
 export function setChannelSide(o) { channelSide = o; }
 function save(id, patch) {
   const p = { ...patch, updated_at: Date.now() };
@@ -149,6 +149,16 @@ async function lookAt(id, step) {
     onSeen: (n, seen) => save(id, { assets: getProject(id).assets.map((a) => (a.n === p.assets[n - 1].n ? { ...a, seen } : a)) }) });
   return { p: getProject(id), notes };
 }
+/** Кадр для обложки из исходника, без надписей: какой выбрал ИИ, а не выбрал - из первой сцены. Из соседних кадров видео берём самый резкий: на ходу часть смазана. */
+async function coverFrame(plan, assets, dir) {
+  const s = plan.scenes[Math.min(plan.cover || 0, plan.scenes.length - 1)], a = assets[(plan.photo || s).asset - 1];
+  if (a.kind !== 'video') return a.file;
+  const want = plan.photo?.at ?? (plan.photo ? 0 : s.from ?? 0) + 1.5, from = Math.max(0, Math.min(want, a.duration - 0.3) - 1), out = path.join(dir, 'frame.jpg');
+  await runFf(['-y', '-ss', from.toFixed(2), '-t', '2', '-i', a.file, '-vf', 'fps=4,scale=480:-2', '-q:v', '4', path.join(dir, 'near%d.jpg')], { timeoutMs: 60000 });
+  const near = fs.readdirSync(dir).filter((f) => /^near\d+\.jpg$/.test(f)).map((f) => ({ k: Number(f.match(/\d+/)[0]) - 1, size: fs.statSync(path.join(dir, f)).size })).sort((x, y) => y.size - x.size);
+  await runFf(['-y', '-ss', (from + (near[0]?.k || 0) / 4).toFixed(2), '-i', a.file, '-frames:v', '1', '-q:v', '2', out], { timeoutMs: 60000 });
+  return out;
+}
 /**
  * ИИ смотрит готовый ролик сам, до владельца, и один раз исправляет то, что может. Прежняя версия цела, пока новая не окажется лучше.
  * → { cut, self: { fixed, left, fail, unsure } } — это увидит владелец: что исправлено и что осталось.
@@ -171,7 +181,7 @@ async function selfCheck(id, first, { shoot, plan: common, step }) {
   let again;
   try { again = await look(next, found); } catch (e) { log('Студия: вторая проверка —', e.message); return { cut: next, self: { fixed: whats(todo), left: whats(found.filter((x) => !x.canFix)), unsure: true } }; }
   // ошибка, которую заметили только сейчас, но сцена та же, что и была: она есть в обеих версиях
-  const key = (plan, i) => JSON.stringify([i ? '' : plan.hook, plan.scenes[i]]), same = new Set(first.plan.scenes.map((_, i) => key(first.plan, i)));
+  const key = (plan, i) => JSON.stringify(i < 0 ? ['обложка', plan.hook, plan.photo] : [i ? '' : plan.hook, plan.scenes[i]]), same = new Set([-1, ...first.plan.scenes.keys()].map((i) => key(first.plan, i)));
   const missed = again.filter((x) => !x.old && same.has(key(next.plan, x.scene - 1)));
   log(`Студия: ролик #${id}, проверка: было ${found.length + missed.length}, стало ${again.length}`);
   // стало не лучше — показываем прежнюю версию и честно говорим, что в ней не так
@@ -240,11 +250,15 @@ async function runBuild(id, { feedback, replan, voice }) {
       if (reel) {
         // теперь точно известно, сколько звучит каждая сцена: не даём ей заехать на тёмное или смазанное место
         const long = buildTimeline(plan.scenes, speech?.words || [], speech?.duration || 0).scenes;
-        plan = { ...plan, scenes: plan.scenes.map((s, i) => (p.assets[s.asset - 1]?.kind === 'video' ? { ...s, from: goodStart(s.from ?? 0, long[i].dur + 0.6, p.assets[s.asset - 1]) } : s)) };
+        plan = { ...plan, scenes: plan.scenes.map((s, i) => (p.assets[s.asset - 1]?.kind === 'video' && !s.clock ? { ...s, from: goodStart(s.from ?? 0, long[i].dur + 0.6, p.assets[s.asset - 1]) } : s)) };
       }
-      const stamp = Date.now(), r = await renderReel({
+      const stamp = Date.now(), art = reel ? channelSide?.art : null, own = { ...(sc().video || {}), ...(reel ? { music: { enabled: false }, logo: {}, outroText: '', origVolumeNoVoice: 100 } : {}), ...(art?.video || {}) };
+      let intro = null;
+      // обложка не нарисовалась - ролик всё равно нужен: заголовок тогда встанет плашкой в начале
+      if (art) try { const file = path.join(dir, 'cover.jpg'); await art.cover(p, plan, await coverFrame(plan, p.assets, dir), file); intro = { file, seconds: 1.4 }; } catch (e) { log('Студия: обложка ролика —', e.message); }
+      const r = await renderReel({
         scenes: plan.scenes, assets: p.assets, speech, hook: plan.hook, outro: reel ? '' : (sc().video?.outroText || '').trim() || plan.outro || '',
-        subtitles: { ...SUB_DEFAULTS, ...(sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...(sc().video || {}), ...(reel ? { music: { enabled: false }, logo: {}, outroText: '', origVolumeNoVoice: 100 } : {}) }),
+        subtitles: { ...SUB_DEFAULTS, ...(art?.subtitles || sc().subtitles || {}) }, video: resolveMedia({ ...VIDEO_DEFAULTS, ...own }), intro, road: plan.road || null, titles: art?.titles,
         cover: plan.cover, workDir: dir, outFile: path.join(outDir, `reel-${stamp}.mp4`), scale: renderScale, onStep: (s) => step('монтирую: ' + s),
       });
       return { plan, r, speech, says, tone, stamp };
@@ -261,13 +275,13 @@ async function runBuild(id, { feedback, replan, voice }) {
     for (const f of fs.readdirSync(outDir)) if (!f.includes(String(stamp))) fs.rmSync(path.join(outDir, f), { force: true });
     fs.rmSync(work, { recursive: true, force: true });
     // кадров короче, чем слов: картинка в конце сцены стоит. Владельцу об этом скажем
-    const frozen = r.timeline.scenes.filter((x) => { const a = p.assets[plan.scenes[x.i].asset - 1]; return a?.kind === 'video' && x.dur > a.duration * 1.45 + 0.5; }).length;
+    const frozen = r.timeline.scenes.filter((x) => { const a = p.assets[plan.scenes[x.i].asset - 1]; return a?.kind === 'video' && !plan.scenes[x.i].clock && x.dur > a.duration * 1.45 + 0.5; }).length;
     const keepCaption = !replan && p.caption && p.result?.captionEdited;
     p = save(id, {
       status: 'ready', step: '', error: '', video: r.file, preview, cover: r.cover,
       caption: keepCaption ? p.caption : fullCaption(plan.caption, plan.hashtags),
       voice: reel ? own || {} : voiceOver, brief: { ...p.brief, check: false },
-      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, frozen, sound: plan.sound || '', ...(self ? { self } : {}), notes: plan.notes || [], questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
+      result: { ...(keepCaption ? { captionEdited: true } : {}), duration: Math.round(r.duration * 10) / 10, coverMs: r.coverMs, chars: speech?.chars || 0, provider: speech?.provider || '', model: speech?.model || '', voiceName: speech?.voice || '', timed: !!speech?.timed, frozen, sound: plan.sound || '', ...(plan.road ? { road: plan.road.sec } : {}), ...(self ? { self } : {}), notes: plan.notes || [], questions: plan.questions || [], seconds: Math.round((Date.now() - t0) / 1000), version: (p.result?.version || 0) + 1 },
     });
     log(`Студия: ролик #${id} готов (${Math.round(r.duration)} с, собран за ${Math.round((Date.now() - t0) / 1000)} с)`);
     emit('ready', p);

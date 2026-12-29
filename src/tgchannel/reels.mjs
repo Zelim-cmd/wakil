@@ -9,9 +9,12 @@ import { createProject, getProject, addAsset, buildProject, isBuilding, isChanne
 import { parseBrief, planTexts } from '../studio/channelplan.mjs';
 import { listLessons, lessonOffers, offerLesson } from '../studio/lessons.mjs';
 import { stripTags } from '../studio/text.mjs';
+import { roadMinutes, stamp } from '../studio/road.mjs';
+import { drawCover } from './cover.mjs';
+import { REEL_SUBTITLES, REEL_VIDEO, reelTitles, minutes } from './reelart.mjs';
 import { voiceCfg, ttsStatus, GEMINI_VOICES, geminiVoiceLabel } from '../studio/tts.mjs';
 import { readMaterial, materialText, hearVideo, dropFiles } from './material.mjs';
-import { OWN, READY, AI_FAIL, GONE, channelCfg, getPost, reelOf, factsOf, hotelsIn, checkSaid, bannedLine, compose, readyText, alone, noteEvent } from './posts.mjs';
+import { OWN, READY, AI_FAIL, GONE, channelCfg, getPost, reelOf, factsOf, hotelsIn, checkSaid, bannedLine, compose, readyText, alone, noteEvent, coverName, roadOf } from './posts.mjs';
 
 // ---------- голос канала ----------
 /** Чем читать ролики канала. Пока владелец не выбрал голос на слух, читает первый голос Gemini. */
@@ -33,8 +36,10 @@ export function setReelVoice({ provider = 'gemini', voice = '' } = {}) {
 
 // ---------- правила канала для Студии ----------
 const briefWords = (p) => p.brief.words || [];
+/** Сколько заняла дорога на видео с часами: программа проверила, что оно без склеек, и это такой же факт, как слова владельца. */
+const roadFact = (sec) => `Дорога до Харама на видео владельца снята без перерыва и заняла ${minutes(sec)}, это примерно ${roadMinutes({ sec })} мин.`;
 /** Файлы владельца и то, что говорят в его видео: отсюда берём факты и по этому же сверяем числа. */
-const docsOf = (p) => [p.brief.docs, ...p.assets.filter((a) => a.seen?.speech).map((a) => `Речь в видео «${a.name}» (расшифровала программа, возможны ошибки): «${a.seen.speech}»`)].filter(Boolean).join('\n\n');
+const docsOf = (p) => [p.brief.docs, ...p.assets.filter((a) => a.seen?.speech).map((a) => `Речь в видео «${a.name}» (расшифровала программа, возможны ошибки): «${a.seen.speech}»`), p.result?.road && roadFact(p.result.road)].filter(Boolean).join('\n\n');
 const hotelsFor = (p) => hotelsIn(briefWords(p), docsOf(p));
 /** Последние ролики, которые владелец одобрил: по ним ИИ видит, какая подача ему подходит. */
 const approvedReels = (not) => all("SELECT s.id FROM studio_projects s JOIN tg_posts t ON t.id = s.post_id WHERE s.target = 'channel' AND s.id != ? AND t.status IN ('approved', 'publishing', 'published') ORDER BY t.id DESC LIMIT 3", not)
@@ -42,10 +47,18 @@ const approvedReels = (not) => all("SELECT s.id FROM studio_projects s JOIN tg_p
 setChannelSide({
   voice: () => reelVoice(),
   hear: hearVideo,
+  art: {
+    subtitles: REEL_SUBTITLES, video: REEL_VIDEO, titles: reelTitles,
+    /** Обложка «Арка»: заголовок ролика, под ним отель и город. Отелей несколько или ни одного - только заголовок. */
+    cover: (p, plan, photo, out) => {
+      const list = hotelsFor(p), h = list.length === 1 ? list[0] : null, c = channelCfg(), name = h ? coverName(h.name) : '', city = h?.city === 'madinah' ? 'Медин' : 'Мекк';
+      return drawCover({ view: 'reel', title: plan.hook, sub: !h ? '' : plan.hook.toLowerCase().includes(name.toLowerCase()) ? `Отель в ${city}е` : `${name}, ${city}а`, photo, brand: c.title || c.name || 'Отели Харамейн' }, out);
+    },
+  },
   context: (p) => {
     const hotels = hotelsFor(p), c = channelCfg(), docs = docsOf(p);
     return { docs, lessons: listLessons(), approved: approvedReels(p.id), facts: hotels.map((h) => factsOf(h).slice(0, 1500)).join('\n\n'), channel: { name: c.title || c.name || 'Отели Харамейн', voice: c.voice || '', rules: c.rules || '' }, banned: bannedLine,
-      check: (plan) => { const r = checkSaid(planTexts(plan), { hotels, words: briefWords(p), material: docs }); return [...r.hard, ...r.soft]; } };
+      check: (plan) => { const r = checkSaid(planTexts(plan), { hotels, words: briefWords(p), material: [docs, plan.road && roadFact(plan.road.sec)].filter(Boolean).join('\n') }); return [...r.hard, ...r.soft]; } };
   },
 });
 
@@ -109,7 +122,13 @@ export async function buildReel(id, { voice = null, sound = '' } = {}) {
 /** Что показать в посте: файл и всё, что в нём сказано и написано. */
 function reelItem(p) {
   const r = p.result || {}, notes = [...(p.brief.notes || []), ...(r.notes || []), ...(r.questions || [])];
-  const self = r.self, list = (x) => x.join('; ');
+  const self = r.self, list = (x) => x.join('; '), road = p.plan.road;
+  if (road) {
+    notes.push(`На часах дороги ${minutes(road.sec)}: столько идёт ваше видео с ${stamp(road.from)} до ${stamp(road.to)}.`);
+    // «5 минут пешком» в посте и «Дошли за 12 мин» в ролике рядом выглядят ошибкой: пусть владелец решит, что верно
+    const [h, more] = hotelsFor(p), w = !more && roadOf(h), took = roadMinutes(road), [a, b = a] = w?.unit === 'мин' ? w.n.split('-').map(Number) : [];
+    if (a && (took < a - 1 || took > b + 1)) notes.push(`В карточке отеля дорога ${w.n} мин, а на видео она заняла ${minutes(road.sec)}. Проверьте, что верно.`);
+  }
   if (self?.fail) notes.push(`Сам проверить ролик не смог: ${low(self.fail)}. Посмотрите его внимательнее.`);
   else if (self) {
     if (self.fixed.length) notes.push(`Проверил ролик и сам исправил: ${list(self.fixed)}.${self.unsure ? ' Перепроверить не вышло, посмотрите внимательнее.' : ''}`);
@@ -118,7 +137,7 @@ function reelItem(p) {
   }
   if (r.frozen) notes.push('Видео короче, чем слова: в конце сцены картинка стоит. Пришлите ещё видео или фото, и я переделаю.');
   if (r.sound !== 'place' && !voiceChosen()) notes.push('Голос пока временный. Послушать и выбрать свой: команда /voice.');
-  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), notes };
+  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, ...(p.cover ? { cover: p.cover } : {}), width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), notes };
 }
 const FILES = 'файлы';                                          // под этим именем в посте лежит текст из файлов и видео
 const writing = new Set();                                      // ролик готов, пишем текст поста

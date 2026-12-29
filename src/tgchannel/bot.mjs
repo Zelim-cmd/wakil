@@ -74,7 +74,10 @@ async function sendPost(chatId, p, buttons) {
   const to = { chat_id: chatId, ...(buttons?.length ? { reply_markup: kb(buttons) } : {}) };
   const video = ch.leadVideo(p), files = {};
   // видео, присланное в Telegram, отправляем по его номеру: так проходят и большие
-  const media = (id, i) => { const type = i.kind === 'video' ? 'video' : 'photo'; if (!i.fileId) files[id] = { file: i.file, type }; return { type, media: i.fileId || `attach://${id}`, ...(type === 'video' ? { ...(i.width ? { width: i.width, height: i.height } : {}), ...(i.seconds ? { duration: i.seconds } : {}), supports_streaming: true } : {}) }; };
+  const media = (id, i) => { const type = i.kind === 'video' ? 'video' : 'photo'; if (!i.fileId) files[id] = { file: i.file, type };
+    // обложка ролика: её видно, пока видео не запустили. С неё же начинается сам ролик, так что вид один, даже если Telegram её не взял
+    const poster = type === 'video' && !i.fileId && i.cover && fs.existsSync(i.cover) ? `${id}_cover` : ''; if (poster) files[poster] = { file: i.cover, type: 'photo' };
+    return { type, media: i.fileId || `attach://${id}`, ...(poster ? { cover: `attach://${poster}` } : {}), ...(type === 'video' ? { ...(i.width ? { width: i.width, height: i.height } : {}), ...(i.seconds ? { duration: i.seconds } : {}), supports_streaming: true } : {}) }; };
   const lead = video || { kind: 'photo', file: p.cover };
   if (ch.richOn()) {
     const all = [['cover', lead], ...ch.extraMedia(p).map((x, i) => [`m${i}`, x])].map(([id, x]) => ({ id, media: media(id, x) }));
@@ -86,7 +89,7 @@ async function sendPost(chatId, p, buttons) {
   const { text: caption, entities } = ch.postCaption(p), params = { ...to, caption, caption_entities: entities };
   if (!video) return upload('sendPhoto', params, { photo: { file: p.cover, type: 'photo' } });
   const { type, media: ref, ...size } = media('video', video);
-  return video.fileId ? upload('sendVideo', { ...params, ...size, video: ref }, {}) : upload('sendVideo', { ...params, ...size }, { video: { file: video.file, type } });
+  return video.fileId ? upload('sendVideo', { ...params, ...size, video: ref }, {}) : upload('sendVideo', { ...params, ...size }, { video: { file: video.file, type }, ...(size.cover ? { video_cover: files.video_cover } : {}) });
 }
 ch.setPublisher(async (p) => (await sendPost(cfg().chatId, p, [ch.readerButtons(p)])).message_id);
 

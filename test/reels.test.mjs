@@ -30,6 +30,7 @@ const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' }
 const OWNER = 555000, OTHER = 777000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let calls = [], asked = [], plan, voiceFail = null, spoken = [], n = 100;
+let refuseRich = false;                                      // Telegram не принимает богатые сообщения
 let looked = [], checked = [], seen, found, heard = '';   // просмотр материала, проверка готового ролика, речь в видео
 const files = {};
 
@@ -52,6 +53,8 @@ before(async () => {
     files.walk = path.join(DIR, 'walk.mp4'); files.mute = path.join(DIR, 'mute.mp4'); files.room = path.join(DIR, 'room.jpg');
     await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=4', '-f', 'lavfi', '-i', 'sine=f=330:d=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', files.walk]);
     await runFf(['-v', 'error', '-y', '-i', files.walk, '-an', '-c:v', 'copy', files.mute]);
+    files.road = path.join(DIR, 'road.mp4');
+    await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=180x320:r=10:d=80', '-f', 'lavfi', '-i', 'sine=f=330:d=80', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', files.road]);
     await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=600x800', '-frames:v', '1', files.room]);
   }
   bot.setChannelTelegramApi(async (method, params) => {
@@ -62,6 +65,7 @@ before(async () => {
     if (method === 'getFile') return { file_path: `${params.file_id}${path.extname(files[params.file_id])}` };
     if (method === 'getChatMember') return { status: 'administrator', can_post_messages: true };
     if (method === 'getChat') return { id: Number(CHAN), type: 'channel', title: 'Отели Харамейн' };
+    if (method === 'sendRichMessage' && refuseRich) throw Object.assign(new Error('Bad Request'), { code: 400 });
     if (/^send/.test(method)) return { message_id: n++ };
     return true;
   });
@@ -83,7 +87,7 @@ before(async () => {
 });
 after(async () => { bot.stopChannelBot(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
 beforeEach(() => {
-  calls = []; asked = []; plan = PLAN(); voiceFail = null; spoken = []; looked = []; checked = []; seen = SEEN; found = []; heard = '';
+  calls = []; asked = []; plan = PLAN(); voiceFail = null; spoken = []; looked = []; checked = []; seen = SEEN; found = []; heard = ''; refuseRich = false;
   db.run('DELETE FROM tg_posts'); db.run('DELETE FROM studio_projects'); db.run('DELETE FROM studio_lessons'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%' OR key = 'channel_invites'");
   patchConfig({ tgChannel: { people: [], paused: false, reelVoice: { provider: '' } } });
 });
@@ -100,6 +104,52 @@ const toChannel = () => calls.filter((c) => /^send/.test(c.method) && String(c.p
 const project = (p = last()) => studio.getProject(ch.reelOf(p).reel);
 /** Прислать видео и фото с просьбой и получить пост с роликом. */
 async function reel(words = 'Смонтируй ролик про дорогу от Elaf Kinda', from = OWNER) { await Promise.all([say(video('walk', { caption: words }), from), say(photo(), from)]); return last(); }
+
+// ---------- вид ролика ----------
+const ROAD = () => PLAN({ scenes: [scene({ asset: 2, say: 'Выходим из отеля.', text: 'Вход' }), scene({ from: 5, to: 40, clock: true, say: 'Идём прямо, дорога ровная.', text: 'Дорога ровная' }), scene({ from: 40, to: 75, clock: true, say: 'Дошли за одну минуту.' })] });
+const roadReel = async (words = 'Смонтируй ролик про дорогу от Elaf Kinda') => { await Promise.all([say(video('road', { caption: words })), say(photo())]); return last(); };
+test('дорога одним видео: часы в ролике, время от выхода до прихода названо владельцу, диктор может его сказать', needFf, async () => {
+  plan = ROAD();
+  const p = await roadReel(), r = project(p);
+  assert.equal(r.plan.road.sec, 70); assert.equal(r.result.road, 70);
+  const notes = ch.postNotes(p).info.join('\n');
+  assert.match(notes, /На часах дороги 1 мин 10 с: столько идёт ваше видео с 0:05 до 1:15/);
+  assert.match(notes, /В карточке отеля дорога 5 мин, а на видео она заняла 1 мин 10 с/);
+  assert.deepEqual(ch.checkNow(p).hard, [], '«за одну минуту» подтверждает само видео');
+  assert.match(looked[0].prompt, /видео/); assert.match(asked[0].prompt, /склеек нет, снято без перерыва/);
+  assert.match(checked[0].prompt, /видео ускорено, сверху идут часы/);
+});
+test('дорога по частям: ролик есть, часов нет, владелец знает почему', needFf, async () => {
+  plan = PLAN({ scenes: [scene({ from: 0, clock: true, say: 'Идём.' }), scene({ asset: 2, clock: true, say: 'Пришли.' })] });
+  const p = await reel();
+  assert.equal(project(p).plan.road, undefined);
+  assert.match(ch.postNotes(p).info.join('\n'), /Часы дороги не поставил: дорога снята по частям/);
+  assert.ok(project(p).plan.scenes.every((s) => !s.clock));
+});
+test('обложка ролика: уходит в Telegram вместе с видео обоими способами и стоит в панели', needFf, async () => {
+  plan = PLAN({ cover_asset: 1, cover_at: 2.5 });
+  const p = await reel(), item = ch.leadVideo(p), c = await probe(item.cover);
+  assert.deepEqual(project(p).plan.photo, { asset: 1, at: 2.5 });
+  assert.match(checked[0].prompt, /Сцена 0 \(0:00-0:01\), обложка, материал 1 на 2[.,]5 с, заголовок: «Дорога от отеля до Харама»/);
+  assert.deepEqual([c.width, c.height], [1080, 1920]);
+  const rich = calls.filter((x) => x.method === 'sendRichMessage').at(-1).params;
+  assert.equal(rich.rich_message.media[0].media.cover, 'attach://cover_cover'); assert.equal(rich.cover_cover, item.cover);
+  refuseRich = true;
+  await press(button(/Опубликовать сейчас/));
+  const plain = toChannel().find((x) => x.method === 'sendVideo').params;
+  assert.equal(plain.cover, 'attach://video_cover'); assert.equal(plain.video_cover, item.cover); assert.equal(plain.video, item.file);
+});
+
+test('на обложке не тот отель: ИИ замечает и сам берёт другой кадр, голос второй раз не тратит', needFf, async () => {
+  plan = (o) => PLAN({ cover_asset: /ПРОВЕРКА НАШЛА/.test(o.prompt) ? 2 : 1, cover_at: null });
+  found = (_, k) => (k === 1 ? [problem({ scene: 0, kind: 'match', what: 'на обложке соседнее здание', fix: 'возьми материал 2' })] : []);
+  const p = await reel();
+  assert.match(asked.filter(isPlan)[1].prompt, /• обложка: на обложке соседнее здание\. возьми материал 2/);
+  assert.match(asked.filter(isPlan)[1].prompt, /"cover_asset":1/);
+  assert.equal(project(p).plan.photo.asset, 2);
+  assert.deepEqual(project(p).result.self.fixed, ['на обложке соседнее здание']);
+  assert.equal(spoken.length, 1);
+});
 
 // ---------- текст владельца ----------
 test('«Озвучка:», «Сценарий:» и пожелание в одном сообщении', () => {
@@ -241,11 +291,11 @@ test('одна и та же ошибка другими словами — не 
 });
 test('ИИ смотрит материал до сценария: моменты и речь доходят до сценариста, второй раз не смотрим', needFf, async () => {
   heard = 'Мы вышли из отеля, идём девять минут, телефон +966 55 123 45 67';
-  seen = { materials: [{ n: 1, what: 'Дорога к Хараму', moments: [{ from: 2, to: 99, seen: 'ворота Харама', quality: 'good', why: '', face: true }, { from: 0, to: 2, seen: 'асфальт', quality: 'bad', why: 'камера трясётся', face: false }] }, SEEN.materials[1]] };
+  seen = { materials: [{ n: 1, what: 'Дорога к Хараму', moments: [{ from: 2, to: 99, seen: 'ворота Харама', quality: 'good', why: '', face: true, best: 3 }, { from: 0, to: 2, seen: 'асфальт', quality: 'bad', why: 'камера трясётся', face: false }] }, SEEN.materials[1]] };
   plan = PLAN({ scenes: [scene({ from: 2, say: 'Идти девять минут.' }), scene({ asset: 2, say: 'Это вход.' })] });
   const p = await reel(), pr = project(p), prompt = asked.find(isPlan).prompt;
   assert.equal(looked.length, 1); assert.equal(looked[0].images.length, 2);
-  assert.match(prompt, /0-2 с: асфальт - ПЛОХО: камера трясётся\n\s+2-4 с: ворота Харама; крупно чужое лицо/);
+  assert.match(prompt, /0-2 с: асфальт - ПЛОХО: камера трясётся\n\s+2-4 с: ворота Харама; крупно чужое лицо; лучше всего видно на 3 с/);
   assert.match(prompt, /Речь в видео[^\n]*идём девять минут/); assert.doesNotMatch(prompt, /55 123/, 'телефон скрыт');
   assert.equal(pr.assets[0].seen.moments.length, 2);
   assert.equal(ch.postNotes(p).blocked, false, 'число из речи в видео владельца подтверждено: ' + texts());
@@ -520,7 +570,7 @@ test('панель: ролик со своим текстом, правка, с�
   const p = await until(async () => (await state()).coming[0]);
   assert.equal(spoken[0], 'Это вход. Это дорога.');
   assert.equal((await state()).reels.length, 0);
-  assert.match(p.video.url, /\?v=1$/); assert.equal(p.reel.sound, 'place'); assert.deepEqual(p.hard, []);
+  assert.match(p.video.url, /\?v=1$/); assert.match(p.video.poster, /poster\/\d+\?v=1$/); assert.equal(p.reel.sound, 'place'); assert.deepEqual(p.hard, []);
   await api(`/api/tg-channel/post/${p.id}/revise`, { part: 'reel', words: 'начни с дороги' });
   const busy = (await state()).coming[0];
   assert.equal(busy.reel.busy, true); assert.match(busy.hard.join(), /пересобирается/, 'пока собирается новая версия, старую не выпустить');

@@ -18,7 +18,7 @@ import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sen
 const forClient = (p) => {
   const c = ['pending', 'approved'].includes(p.status) ? ch.checkNow(p) : { hard: [], soft: [] };
   const own = p.rubric === ch.OWN, video = ch.leadVideo(p), reel = ch.reelOf(p), url = (i) => (i.file && fs.existsSync(i.file) ? `/api/tg-channel/media/${p.id}/${p.material.items.indexOf(i)}${i.version ? `?v=${i.version}` : ''}` : '');
-  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video) } : null, reel: reel && { id: reel.reel, busy: reels.reelBusy(reel.reel), sound: reels.otherSound(p), spare: reels.spareVoice(p), lessons: p.status === 'pending' ? reels.reelLessons(p) : [] }, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '',
+  return { id: p.id, own, v: ch.versionOf(p), video: video ? { url: url(video), poster: video.cover && fs.existsSync(video.cover) ? `/api/tg-channel/poster/${p.id}?v=${video.version || 1}` : '' } : null, reel: reel && { id: reel.reel, busy: reels.reelBusy(reel.reel), sound: reels.otherSound(p), spare: reels.spareVoice(p), lessons: p.status === 'pending' ? reels.reelLessons(p) : [] }, extra: ch.extraMedia(p).map((i) => ({ kind: i.kind, url: url(i) })), hidden: p.material.extras === false, notes: own ? ch.postNotes(p).info : [], from: p.author ? personName(p.author) : '',
     rubric: ch.rubricLabel(p.rubric), title: p.title, html: ch.postHtml(p), rich: ch.richOn(), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
@@ -152,6 +152,12 @@ export function channelRoutes(route, httpError) {
     const i = ch.getPost(p.id)?.material.items[Number(p.n)];
     if (!i?.file || !['photo', 'video'].includes(i.kind) || !fs.existsSync(i.file)) throw httpError(404, 'Файла нет');
     sendFile(req, res, i.file, i.kind === 'video' ? 'video/mp4' : 'image/jpeg');   // кусками: без этого Safari видео не играет
+    return undefined;
+  });
+  route('GET', '/api/tg-channel/poster/:id', (q, p, b, res, req) => {
+    const post = ch.getPost(p.id), file = post && ch.leadVideo(post)?.cover;
+    if (!file || !fs.existsSync(file)) throw httpError(404, 'Обложки нет');
+    sendFile(req, res, file, 'image/jpeg');
     return undefined;
   });
   route('GET', '/api/tg-channel/cover/:id', (q, p, b, res) => {
