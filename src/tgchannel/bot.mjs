@@ -16,7 +16,9 @@ import { TG_DOWNLOAD, materialFile, kindOfFile, itemLabel, dropFiles, fixHaram }
 import { docProblem } from '../documents.mjs';
 
 let api = null;
-let running = false, stopFlag = false, abort = null, offset = 0, me = null, startedToken = '';
+let running = false, abort = null, offset = 0, me = null, startedToken = '';
+/** Номер подключения: старый опрос видит, что он уже не нынешний, и уходит. connecting — подключаемся прямо сейчас. */
+let session = 0, connecting = null;
 let status = { state: 'off', error: '' };
 const cfg = () => ch.channelCfg();
 const owner = () => String(cfg().ownerChatId || '');
@@ -572,15 +574,16 @@ async function onMyChat(u) {
 // ---------- опрос Telegram ----------
 async function loop(mine) {
   let backoff = 2000;
-  while (!stopFlag && mine === startedToken) {
+  while (mine === session) {
     try {
       abort = new AbortController();
       const ups = await call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query', 'my_chat_member'] }, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(65000)]) });
+      if (mine !== session) break;
       backoff = 2000;
       status = { state: 'connected', error: '' };
       for (const u of ups) { offset = u.update_id + 1; handleChannelUpdate(u).catch((e) => log('Канал (Telegram):', e.message)); }
     } catch (e) {
-      if (stopFlag) break;
+      if (mine !== session) break;
       if (e.code === 401) { status = { state: 'error', error: 'Неверный ключ бота' }; break; }
       if (e.code === 409) status = { state: 'error', error: 'Этот бот уже запущен в другом месте. Для канала нужен отдельный бот' };
       else if (e.name !== 'TimeoutError') status = { state: 'connecting', error: e.message };
@@ -588,7 +591,7 @@ async function loop(mine) {
       backoff = Math.min(60000, backoff * 2);
     }
   }
-  if (mine === startedToken) running = false;
+  if (mine === session) running = false;
 }
 ch.onChannelEvent((e) => as(owner(), () => onEvent(e)));
 /** Меню команд: у владельца полное, у остальных — только их посты. */
@@ -597,30 +600,42 @@ const setMenu = async () => {
   await call('setMyCommands', { commands: menu(PERSON_COMMANDS) }).catch(() => {});
   if (owner()) await call('setMyCommands', { commands: menu(COMMANDS), scope: { type: 'chat', chat_id: owner() } }).catch(() => {});
 };
+/**
+ * Подключить бота по ключу из настроек. Зовут отсюда и оттуда (сохранили ключ, поменяли любую настройку, запустился Вакиль),
+ * часто по нескольку раз подряд, а опрос должен идти один: двум Telegram не отвечает, и бот молчит.
+ */
 export async function syncChannelBot() {
   const token = cfg().token;
   if (!token) { stopChannelBot(); status = { state: 'off', error: '' }; return; }
   if (token === config().telegram?.token || token === config().studio?.telegram?.token) { stopChannelBot(); status = { state: 'error', error: 'Этот бот уже занят в Вакиле. Для канала создайте отдельного бота в @BotFather' }; return; }
-  if (running && startedToken === token) return;
+  if (startedToken === token && (running || connecting)) return connecting;
   stopChannelBot();
   startedToken = token; offset = 0; me = null;
+  const job = connect(session).finally(() => { if (connecting === job) connecting = null; });
+  connecting = job;
+  return job;
+}
+async function connect(mine) {
   try {
-    me = await call('getMe');
+    const bot = await call('getMe');
+    if (mine !== session) return;            // пока подключались, ключ сменили
+    me = bot;
     if (me.username && me.username !== cfg().botUsername) patchConfig({ tgChannel: { botUsername: me.username } });
     await setMenu();
     await call('deleteWebhook', {}).catch(() => {});
   } catch (e) {
+    if (mine !== session) return;
     status = { state: 'error', error: e.code === 401 || e.code === 404 ? 'Неверный ключ бота' : e.message };
     log('Канал (Telegram):', status.error);
     startedToken = '';
     return;
   }
-  if (cfg().token !== token) return;         // пока подключались, ключ сменили
-  stopFlag = false; running = true; status = { state: 'connected', error: '' };
+  if (mine !== session) return;
+  running = true; status = { state: 'connected', error: '' };
   log('Канал: Telegram-бот подключён — @' + me.username);
-  loop(token);
+  loop(mine);
 }
-export function stopChannelBot() { stopFlag = true; startedToken = ''; try { abort?.abort(); } catch {} running = false; }
+export function stopChannelBot() { session++; connecting = null; startedToken = ''; try { abort?.abort(); } catch {} running = false; }
 export function unbindChannelBot() { patchConfig({ tgChannel: { ownerChatId: '', ownerName: '', bindCode: crypto.randomBytes(5).toString('hex') } }); }
 
 /** Из main.mjs, раз в минуту. */

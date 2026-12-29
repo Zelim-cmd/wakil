@@ -23,6 +23,7 @@ const FF = ffmpegStatus().ready, needFf = { skip: FF ? false : 'нет ffmpeg' }
 const OWNER = 555000, CHAN = '-1001234567890', TOKEN = '123456789:AAHchannelchannelchannelchannelchan';
 const HOUR = 3600000, DAY = 24 * HOUR;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let polls = 0, maxPolls = 0;             // сколько опросов Telegram идёт одновременно
 let calls = [], asked = [], answers = [], n = 100, failWith = null, rejectRich = false, rights = { status: 'administrator', can_post_messages: true };
 let kinda, ajyad, old, bare, madinah, photo;
 const files = {};                        // что «скачивает» Telegram: номер файла → файл на диске
@@ -60,7 +61,7 @@ before(async () => {
     addHotelMedia(ajyad, Buffer.concat([fs.readFileSync(photo), Buffer.from('x')]), { ok: 0 });
   }
   bot.setChannelTelegramApi(async (method, params) => {
-    if (method === 'getUpdates') { await sleep(50); return []; }
+    if (method === 'getUpdates') { maxPolls = Math.max(maxPolls, ++polls); await sleep(50); polls--; return []; }
     if (method === 'download') return fs.readFileSync(files[params.file_path] || photo || path.join(DIR, 'config.json'));
     calls.push({ method, params });
     if (failWith && String(params.chat_id) === CHAN && /^send(?:RichMessage|Photo|Video)$/.test(method)) throw failWith;
@@ -903,6 +904,30 @@ test('привязка по коду из панели; бот помощник�
   patchConfig({ telegram: { token: '' } });
   await bot.syncChannelBot();
   assert.equal(bot.channelBotStatus().state, 'connected');
+});
+test('ключ вставили в панель: опрос Telegram один, сколько бы раз настройки ни сохранились', async () => {
+  const { channelRoutes } = await import('../src/tgchannel/web.mjs');
+  const { onConfigChange } = await import('../src/config.mjs');
+  const R = {};
+  channelRoutes((m, p, fn) => { R[`${m} ${p}`] = fn; }, (st, m) => Object.assign(new Error(m), { status: st }));
+  onConfigChange(() => { bot.syncChannelBot(); });      // так подключено в main.mjs
+  bot.stopChannelBot();
+  await sleep(80);
+  maxPolls = 0;
+  const before = config().tgChannel;
+  patchConfig({ tgChannel: { token: '', botUsername: '' } });
+  const r = await R['POST /api/tg-channel/token'](null, {}, { token: TOKEN });
+  assert.equal(r.bot.state, 'connected', 'страница сразу видит, что бот подключён');
+  patchConfig({ tgChannel: { paused: false } });
+  await Promise.all([bot.syncChannelBot(), bot.syncChannelBot()]);
+  await sleep(180);
+  assert.equal(maxPolls, 1, 'два опроса сразу — и Telegram не отвечает никому');
+  const other = TOKEN.replace('123456789', '987654321');
+  patchConfig({ tgChannel: { token: other } });
+  await sleep(180);
+  assert.ok(maxPolls <= 2 && polls <= 1, 'сменили ключ: старый опрос ушёл');
+  patchConfig({ tgChannel: { ...before } });
+  await sleep(120);
 });
 test('панель: маршруты канала', needFf, async () => {
   const { channelRoutes } = await import('../src/tgchannel/web.mjs');
