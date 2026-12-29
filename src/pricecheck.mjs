@@ -3,7 +3,7 @@
 //  • цена рядом с названием отеля — только из карточки этого отеля, а не соседнего;
 //  • назван размер номера — цена именно такого номера, а не самая низкая.
 import { listHotels, hotelKey } from './knowledge.mjs';
-import { unknownPrices, pricesIn, numbersIn } from './text.mjs';
+import { unknownPrices, pricesIn, replyPrices, numbersIn } from './text.mjs';
 import { nightsOf, isWeekend, plural } from './calendar.mjs';
 
 const NUM = '(?:\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+|\\d+(?:[.,]\\d+)?)';
@@ -233,7 +233,7 @@ export function hotelPrices(reply, { extra = [], nights = 0, rooms = 0, guests =
       const here = hotelsIn(part, names);
       // следующее предложение той же строки — о том же отеле, если не о других вариантах
       if (here.length) near = here; else if (/друг|дешевл|дороже|вариант|other|cheaper|أخرى|أرخص/i.test(part)) near = [];
-      const sums = pricesIn(part);
+      const sums = replyPrices(part);
       if (!near.length || !sums.length) continue;
       const cards = near.map((h) => h.prices || ''), now = cards.map((c) => forDates(c, dates));
       const exprs = sumsIn(part), o = { nights: dates.length || nights, rooms, guests, reply, dates };

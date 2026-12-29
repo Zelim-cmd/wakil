@@ -138,6 +138,10 @@ test('цена — из карточки того отеля, о котором 
     assert.deepEqual(T.pricesIn(`выйдет 9 999 ${w} за номер`), [9999], w);
   }
   assert.deepEqual(T.pricesIn('Есть 3 реальных варианта, 5 ночей'), []);
+  // и совсем без валюты
+  for (const t of ['Zarqa Tower — 2 255 за 5 ночей', 'Zarqa Tower: итого 2 255', 'Zarqa Tower — 2 255 (451 × 5)']) clean(t);
+  for (const t of ['Zarqa Tower — 9 999 за 5 ночей', 'Zarqa Tower: итого 9 999', 'Zarqa Tower — 9 999.', 'Zarqa Tower выйдет примерно 9 999']) assert.equal(see(t).alien.length, 1, t);
+  for (const t of ['26–30 января, 4 ночи, 950 м до Харама', 'Рамадан 2027 — 30 дней', 'заезд 27.02.2027, выезд 09.03.2027', 'Итого 10 ночей, всего 14 человек', 'выезд — 30 января', 'номер на 2–4 гостей']) assert.deepEqual(T.replyPrices(t), [], t);
   // рубли и USDT пересчитываем обратно в риалы; сам курс — не цена
   for (const t of ['Zarqa Tower — примерно 9 922 ₽ за ночь, 49 600 ₽ за 5 ночей', 'Zarqa Tower — 2 255 SAR, это примерно 49 600 ₽ по курсу 1 риял = 22 ₽', 'Marjan Plaza — около 52 900 ₽ за 5 ночей']) clean(t, { rates: [22] });
   assert.equal(see('Zarqa Tower — примерно 60 000 ₽ за 5 ночей', { rates: [22] }).alien.length, 1);
@@ -514,4 +518,81 @@ test('пробный чат помнит, о чём уже спросил, и п
   const r = await P.proposeHotels([{ name: 'Тестовый Берег', distance: '700 м, 10 минут', check: 'Сайты пишут разное' }], { source: 'Расстояния' });
   assert.match(P.updateText(r.items[0]), /⚠️ Сайты пишут разное/);
   assert.equal(P.applyUpdate(r.items[0].id).ok, true, 'пометка не мешает нажать «Верно»');
+});
+
+// ---------- когда лучше промолчать ----------
+const shiftBack = (id, ms) => { db.run('UPDATE messages SET at = at - ? WHERE contact_id = ?', ms, id); db.run('UPDATE contacts SET last_in_at = last_in_at - ?, last_out_at = last_out_at - ?, promised_at = CASE WHEN promised_at > 0 THEN promised_at - ? ELSE 0 END WHERE id = ?', ms, ms, ms, id); };
+const oggFile = () => { const f = path.join(DIR, `v${++ext}.ogg`); fs.writeFileSync(f, 'OggS'); return { media: { kind: 'audio', path: f, mime: 'audio/ogg' } }; };
+const voices = await import('../src/voice.mjs');
+const mumble = () => voices.setMockVoice(async () => ({ ok: true, text: 'Мы с вами, мы с вами, мы с вами, мы с вами', lang: 'ce', understood: false, meaning: 'неясно' }));
+
+test('чат ведёт владелец, голосовое не разобрать: клиенту ни слова, владельцу одно напоминание', async () => {
+  const p = '79990000021';
+  aiReply = REPLY({ reply: 'Слушаю вас' }); await say(p, 'Есть номер?'); await until(() => toClient.length);
+  await say(p, 'Сейчас посмотрю', { fromMe: true });
+  mumble(); toClient = []; aiCalls = []; tgCalls = [];
+  await say(p, '', oggFile()); await sleep(40);
+  shiftBack(contact(p).id, 16 * MIN);
+  await care.careTick(); await sleep(60);
+  assert.equal(toClient.length, 0, 'бот не вмешался'); assert.equal(aiCalls.length, 0, 'и ИИ не тратили');
+  let c = contact(p);
+  assert.ok(c.paused_until > Date.now(), 'чат остался за владельцем'); assert.equal(c.attention, 1); assert.match(c.attention_reason, /послушайте/);
+  shiftBack(c.id, 16 * MIN); await care.careTick(); await care.careTick(); await sleep(40);
+  const night = new Date(Date.now() + 3 * 3600000).getUTCHours(); // ночью (1–7 по Мекке) не будим
+  assert.equal(sent().filter((m) => /ждёт вашего ответа/.test(m.text)).length, night >= 1 && night < 7 ? 0 : 1);
+  assert.equal(toClient.length, 0);
+  // пауза кончилась, пришло ещё одно непонятное голосовое — всё равно молчим
+  db.run('UPDATE contacts SET paused_until = 0 WHERE id = ?', c.id);
+  await say(p, '', oggFile()); await sleep(80);
+  assert.equal(toClient.length, 0);
+  // а понятный вопрос бот по-прежнему подхватывает сам
+  voices.setMockVoice(null); await say(p, 'Уже смотрю', { fromMe: true }); await say(p, 'Завтрак входит?'); await sleep(40);
+  shiftBack(c.id, 16 * MIN); aiReply = REPLY({ reply: 'Завтрак не входит' });
+  await care.careTick(); await until(() => toClient.length);
+  assert.equal(toClient[0].text, 'Завтрак не входит'); c = contact(p); assert.equal(c.paused_until, 0);
+});
+
+test('расшифровка — бессмыслица: ИИ хочет написать «не разобрал» в чат владельца — не отправляем', async () => {
+  const p = '79990000022';
+  aiReply = REPLY({ reply: 'Слушаю вас' }); await say(p, 'Добрый день'); await until(() => toClient.length);
+  await say(p, 'Я на связи', { fromMe: true });
+  voices.setMockVoice(async () => ({ ok: true, text: 'Малик, слава тебе, дай ответ', lang: 'ru' })); toClient = []; tgCalls = [];
+  await say(p, '', oggFile()); await sleep(40); shiftBack(contact(p).id, 16 * MIN);
+  aiReply = REPLY({ reply: 'Не совсем разобрал голосовое. Муслим послушает и ответит лично.' });
+  await care.careTick(); await until(() => contact(p).attention); await sleep(40);
+  assert.equal(toClient.length, 0); assert.ok(contact(p).paused_until > Date.now()); assert.ok(sent().some((m) => /послушайте/.test(m.text)), 'владелец узнал');
+  voices.setMockVoice(null);
+});
+
+test('новому клиенту «не разобрал голосовое» говорим один раз за сутки', async () => {
+  const p = '79990000023'; mumble();
+  aiReply = REPLY({ reply: 'Не разобрал голосовое, напишите главное текстом, пожалуйста', handoff: { needed: true, reason: 'Голосовое', urgency: 'normal' } });
+  await say(p, '', oggFile()); await until(() => toClient.length); assert.equal(toClient.length, 1);
+  await say(p, '', oggFile()); await sleep(100); assert.equal(toClient.length, 1, 'второй раз не повторяем');
+  voices.setMockVoice(null);
+});
+
+test('поздоровался после перерыва: старый подбор не вываливаем', async () => {
+  const p = '79990000024';
+  aiReply = REPLY({ reply: 'На 5 ночей есть варианты' }); await say(p, 'Нужен отель с 10 февраля'); await until(() => toClient.length);
+  shiftBack(contact(p).id, 2 * DAY); toClient = []; aiCalls = [];
+  aiReply = REPLY({ reply: 'Здравствуйте! Самый бюджетный — 3 700 SAR за 10 ночей. Сколько лет детям?' });
+  await say(p, 'Здравствуйте'); await say(p, 'Я к вам от халал маркет'); await until(() => toClient.length);
+  assert.match(aiCalls[0].prompt, /вернулся после перерыва/); assert.match(aiCalls[1].prompt, /только поздоровался/);
+  assert.equal(toClient[0].text, 'Здравствуйте! Чем могу помочь?', 'не исправился — уходит простое приветствие');
+  const h = (...t) => T.justHello(t.map((text, i) => ({ id: i, text })));
+  for (const t of ['Ассаламу алейкум', 'Салам, брат! Как дела?', 'Здравствуйте, я от халал маркет']) assert.ok(h(t), t);
+  for (const t of ['Здравствуйте, сколько стоит номер?', 'Салам, 4 человека', 'Здравствуйте! Можно вопрос?', 'Да, верно', 'Добрый день, нужен отель']) assert.ok(!h(t), t);
+});
+
+test('автоприветствие телефона уже всё спросило — бот ждёт ответа и не повторяет', async () => {
+  const AUTO = 'Здравствуйте! Благодарим за обращение. Укажите, пожалуйста: 1. Название отеля 2. Количество гостей 3. Даты заезда и выезда';
+  await say('79990000025', 'Привет'); await say('79990000025', AUTO, { fromMe: true });
+  const p = '79990000026'; toClient = []; aiCalls = [];
+  patchConfig({ behavior: { debounceSec: 0.05 } });
+  await say(p, 'Здравствуйте'); await say(p, AUTO, { fromMe: true }); await sleep(150);
+  assert.equal(toClient.filter((m) => m.chatId.startsWith(p)).length, 0);
+  aiReply = REPLY({ reply: 'Есть' }); await say(p, 'А есть отель у Харама?'); await until(() => toClient.some((m) => m.chatId.startsWith(p)));
+  assert.match(aiCalls.at(-1).prompt, /этих вопросов не повторяй/);
+  patchConfig({ behavior: { debounceSec: 0 } });
 });

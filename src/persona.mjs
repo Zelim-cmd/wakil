@@ -14,7 +14,7 @@ import { ownerExamples } from './study.mjs';
 import { clientDocumentsText } from './documents.mjs';
 import { all } from './db.mjs';
 import { wrongSums, hotelPrices } from './pricecheck.mjs';
-import { plain, owedHello, giveSalam, dropHello, dropInsha, hasInsha, unknownPrices, pricesIn, norm, similarity } from './text.mjs';
+import { plain, owedHello, giveSalam, dropHello, dropInsha, hasInsha, unknownPrices, replyPrices, cameBack, norm, similarity } from './text.mjs';
 
 const digits = (s) => String(s || '').replace(/\D/g, '');
 export const persona = (over = null) => ({ ...config().persona, ...(over || {}) });
@@ -251,7 +251,10 @@ export function reviewReply(raw, { msgs = [], pending = [], waits = [], ordered 
     if (!waits.length || discount) problems.push(`ты пообещал уточнить, но не заполнил ask_owner${discount ? ' (topic = discount)' : ''}: заполни его, иначе ответа не будет; если уточнять нечего — убери обещание`);
   }
   const asked = result && duty('price', trial?.duties) === 'self' ? priceAsked(pending) : null;
-  if (asked && !pricesIn(text).length && !/[?؟]/.test(text)) problems.push(`человек спросил цену отеля ${asked.name}, она есть в карточке — назови её`);
+  if (asked && !replyPrices(text).length && !/[?؟]/.test(text)) problems.push(`человек спросил цену отеля ${asked.name}, она есть в карточке — назови её`);
+  // вернулся и только поздоровался — старый подбор на него не вываливаем
+  const back = !waits.length && !ordered && !!cameBack(msgs, pending) && (replyPrices(text).length > 0 || text.length > 220 || hotelsNamed(text));
+  if (back) problems.push('человек после перерыва только поздоровался и ничего не спросил: поздоровайся и одним коротким вопросом узнай, чем помочь; без отелей, цен, дат и прошлого подбора');
   const limit = Math.max(1, Number(p.questions) || 2);
   if ((text.match(/[?؟]/g) || []).length > limit + 1) problems.push(`слишком много вопросов — оставь не больше ${limit}`);
   if (pending.some((m) => ASKS_ROBOT.test(m.text || '')) && text && !SAYS_ROBOT.test(text)) problems.push(`человек прямо спросил, робот ли ты, — честно скажи, что ты ИИ-помощник (${ownerName(p)} — живой человек), и сразу по делу`);
@@ -264,7 +267,7 @@ export function reviewReply(raw, { msgs = [], pending = [], waits = [], ordered 
   const lang = wrongScript(text, msgs);
   if (lang) problems.push(lang);
   if (last?.author === 'bot' && low.length > 40 && similarity(last.text, text) > 0.85) problems.push('ты почти дословно повторяешь прошлое сообщение — скажи иначе или короче');
-  return { text, problems, strange: strange.length ? strange : [...sums, ...own.alien, ...own.days], room: own.size };
+  return { text, problems, back, strange: strange.length ? strange : [...sums, ...own.alien, ...own.days], room: own.size };
 }
 /** «Муслим уточнит», «ответит вам Муслим» — отсылка к владельцу вместо ответа. */
 export function sendsAway(text, name) {
@@ -275,6 +278,7 @@ export function sendsAway(text, name) {
 }
 /** «Уточню и напишу вам» — обещание узнать. Проверка наличия перед бронью и курс в день оплаты сюда не относятся. */
 export const promisesToAsk = (text) => String(text || '').split(/(?<=[.!?\n])/).some((s) => /(?<!\p{L})(уточн(ю|им)|узна(ю|ем)|спрошу|спросим)(?!\p{L})/iu.test(s) && !/наличи|перед брон|курс/i.test(s));
+const hotelsNamed = (text) => String(text || '').split('\n').some((l) => !!hotelFromText(l.replace(/[?!.,;:«»—–-]/g, ' ')));
 /** Клиент спрашивает цену отеля, у которого она есть и не устарела. */
 function priceAsked(pending) {
   const t = pending.map((m) => m.text || '').join(' ');

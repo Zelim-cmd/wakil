@@ -15,7 +15,7 @@ import {
   STAGES, STAGE_LABEL, CHANNEL_LABEL,
 } from './store.mjs';
 import { newBot, isTester, newSchema, buildSystemNew, reviewReply, safeText, ownerName, persona, replyAfterMs, betweenMs, ownerAnswers } from './persona.mjs';
-import { splitReply, looksGarbled, norm, same, startsWithHello, owedHello } from './text.mjs';
+import { splitReply, looksGarbled, norm, same, startsWithHello, owedHello, justHello, cameBack, helloAgain, asksForDetails, saysUnheard } from './text.mjs';
 import { readClientFile, sendHotelMedia } from './media.mjs';
 import { proposeClientDraft, expireClientDrafts } from './care.mjs';
 import { askOwner, alertOwner, askRequisites, askedAlready, closeQuestions } from './asks.mjs';
@@ -260,11 +260,13 @@ export function buildPromptNew(contact, msgs, { pending = [], draft = false, fol
   if (given.length) lines.push(`${who.toUpperCase()} УЖЕ РЕШИЛ ПО ЭТОМУ КЛИЕНТУ (важнее карточек, считай от этого): ${given.map((q) => `${q.text} → ${q.answer}`).join(' | ')}`);
   if (!hub.canSendFiles(contact.channel)) lines.push('В этом канале файлы и фото отправить нельзя: send_documents = [], send_hotel_media = [].');
   const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system').at(-1);
-  if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${owedHello(pending, msgs) ? '. Сейчас человек поздоровался — сначала ответь на приветствие' : out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}.`);
+  if (out) lines.push(`Прошлое сообщение от нас было ${ago(Date.now() - out.at)} назад${owedHello(pending, msgs) ? '. Сейчас человек поздоровался — сначала ответь на приветствие' : out.author === 'auto' || startsWithHello(out.text) ? ' — и это было приветствие, снова не здоровайся' : ''}${out.author === 'auto' && asksForDetails(out.text) ? '. Оно уже спросило об отеле, датах и гостях: этих вопросов не повторяй, ответь на то, что спросил человек' : ''}.`);
+  const away = !src && !waits.length ? cameBack(msgs, pending) : 0;
+  if (away) lines.push(`Человек вернулся после перерыва (${ago(away)}) и пока только поздоровался. Поздоровайся и одним коротким вопросом узнай, чем помочь (можно спросить, продолжаем прошлый подбор или нужно другое). Отелей, цен, дат и вопросов о детях сейчас не пиши.`);
   lines.push('', 'ПЕРЕПИСКА:', ...msgs.map((m) => lineNew(m, who)), '');
   if (followup) lines.push(`Клиент получил ответ и молчит ${ago(Date.now() - (contact.last_in_at || Date.now()))}. Напиши за ${who} одно короткое мягкое сообщение от первого лица: о чём говорили и чем помочь дальше. Без давления, спешки, скидок и новых цен. Напоминать неуместно (отказался, уже купил, ждёт ответа от нас) — reply = "".`);
   else if (pending.length) lines.push(`ОТВЕТЬ НА ЭТО (всё вместе, одним ответом):\n${pending.map((m) => lineNew(m, who)).join('\n')}`);
-  if (resume) lines.push('', `Этот разговор вёл ${who} лично, но сейчас занят и не отвечает. Продолжи сам: ответь на то, что спросил человек. Держись того, что ${who} уже сказал в переписке: не спорь с его ценами, условиями и обещаниями и не начинай разговор заново. То, что он обещал решить сам и ещё не решил, спроси через ask_owner.`);
+  if (resume) lines.push('', `Этот разговор вёл ${who} лично, но сейчас занят и не отвечает. Продолжи сам: ответь на то, что спросил человек. Держись того, что ${who} уже сказал в переписке: не спорь с его ценами, условиями и обещаниями и не начинай разговор заново. То, что он обещал решить сам и ещё не решил, спроси через ask_owner. Непонятное голосовое ${who} послушает сам: человеку о нём не пиши. Ответить по сути нечего — reply = "".`);
   if (draft) lines.push('', `Этот чат ${who} ведёт лично и пока не ответил. Подготовь ответ ЗА него, от первого лица («проверю», «отвечу») — он прочитает и сам решит, отправлять ли. Продолжай то, о чём он договорился в переписке. То, что решить может только он (цена, наличие, скидка), не решай: напиши, что проверяешь. Если отвечать не нужно — reply = "".`);
   return lines.join('\n');
 }
@@ -366,7 +368,7 @@ export async function handleInbound(msg) {
   const fresh = Date.now() - at < (cfg.behavior.answerOldHours || 12) * 3600000;
   if (!fresh) return;
   // не разобрали голосовое — сразу пересылаем владельцу: пусть послушает сам
-  if (unclear && newBot(c) && c.channel !== 'test' && !c.kind.endsWith('?') && duty('voice') !== 'self') {
+  if (unclear && newBot(c) && c.channel !== 'test' && c.mode !== 'owner' && !c.kind.endsWith('?') && duty('voice') !== 'self') {
     notifyOwner('voice', `🎤 Не разобрал голосовое, послушайте сами.\nКлиент: ${contactLabel(c)} (${CHANNEL_LABEL[c.channel]}${c.phone ? ', +' + c.phone : ''})${fileText ? `\nПримерно, могу ошибаться: «${fileText.slice(0, 300)}»` : ''}`, c.id, { audio: msg.media?.path || '' });
   }
   schedule(c.id);
@@ -428,8 +430,8 @@ export async function think(contactId, { analyzeOnly = false, draft = false, res
   let c = getContact(contactId);
   if (!c) return;
   // владелец замолчал, а клиент ждёт: снимаем паузу и отвечаем сами, помня, что владелец уже сказал
-  if (resume && !analyzeOnly) { update('contacts', c.id, { paused_until: 0 }); c = getContact(contactId); addEvent('bot_resumed', c.id, {}); }
-  const active = botActiveFor(c);
+  // (саму паузу снимет thinkNew — когда есть что ответить)
+  const active = botActiveFor(resume && !analyzeOnly && newBot(c) ? { ...c, paused_until: 0 } : c);
   // «Черновик мне» — готовим сразу; чат ведёт владелец — черновик попросит care.mjs, если он долго не отвечает
   if (!active && !analyzeOnly && c.mode === 'draft') draft = true;
   if (!active && !analyzeOnly && !(draft && draftAllowed(c))) { if (!QUIET.has(c.kind)) scheduleAnalyze(contactId); return; }
@@ -518,8 +520,29 @@ export async function composeReply(c, msgs, pending, { draft = false, resume = f
       // пообещал ответ владельца — значит, владелец должен об этом узнать
       out.ask_owner = { question: `Клиент спрашивает: «${pending.map((m) => m.text).filter(Boolean).join(' ').slice(0, 300)}»`, topic: 'unknown' };
     }
+    if (check.back) check.text = helloAgain(out.language || c.lang || 'ru', owedHello(pending, msgs) === 'salam');
   }
   return { ok: true, out, text: check.text, problems, strange: check.strange };
+}
+
+// ---------- когда лучше промолчать ----------
+const heard = (m) => !m.unclear && (!!String(m.text || '').trim() || ['image', 'document', 'video'].includes(m.media_kind));
+/** Последним в чате писал владелец (не позже трёх суток назад): разговор его. */
+function ledByOwner(msgs) {
+  const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system' && m.author !== 'auto').at(-1);
+  return out?.author === 'owner' && Date.now() - out.at < 3 * 86400000;
+}
+const saidUnheardToday = (msgs) => msgs.some((m) => m.author === 'bot' && Date.now() - m.at < 86400000 && saysUnheard(m.text));
+/** Поздоровались, а автоприветствие телефона уже ответило и само спросило об отеле и датах. */
+function greetedByPhone(msgs, pending) {
+  const out = msgs.filter((m) => m.dir === 'out' && m.author !== 'system').at(-1);
+  return out?.author === 'auto' && out.at >= pending.at(-1).at - 10000 && asksForDetails(out.text) && justHello(pending);
+}
+/** Клиенту не пишем, чат остаётся за владельцем: он увидит его в «Ждут вас» и получит одно напоминание. */
+function leaveToOwner(c, pending, reason) {
+  log('Клиенту не пишу, чат', c.id, '—', reason);
+  update('contacts', c.id, { handled_id: Math.max(...pending.map((m) => m.id)), attention: 1, attention_reason: c.attention && c.attention_reason ? c.attention_reason : reason,
+    ...(c.promised_at ? {} : { promised_at: pending.at(-1).at, reminded_at: 0 }) });
 }
 
 /**
@@ -532,19 +555,32 @@ async function thinkNew(c, { draft = false, resume = false } = {}) {
   const pending = unanswered(msgs);
   if (!pending.length) return;
   const lastInId = Math.max(...pending.map((m) => m.id));
+  const live = c.channel !== 'test', paused = c.paused_until;
+  if (live && greetedByPhone(msgs, pending)) { update('contacts', id, { handled_id: lastInId }); return; }
+  // голосовое не разобрать в чате, который ведёт владелец, или мы уже говорили об этом: человека не дёргаем, слушает владелец
+  const led = live && (draft || resume || ledByOwner(msgs)), once = live && saidUnheardToday(msgs);
+  if ((led || once) && pending.some((m) => m.unclear) && !pending.some(heard)) { leaveToOwner(c, pending, 'Голосовое не разобрано, послушайте сами'); scheduleAnalyze(id); return; }
   busy.add(id);
   try {
     // «слишком много запросов сразу» проходит за минуту: ждём и пробуем снова, а не отсылаем человека к владельцу
     const r = await patient(() => composeReply(c, msgs, pending, { draft, resume, trial: c.channel === 'test' ? testTrial() : null }));
     c = getContact(id);
     if (!c) return;
-    if (!r.ok) { if (!draft) await onAiFailure(c, r); return; }
+    if (!r.ok) { if (!draft && !resume) await onAiFailure(c, r); return; }
     const { out, text } = r;
     const facts = () => ({ ...JSON.parse(c.facts || '{}'), ...known(out.facts) });
     update('contacts', id, { analyzed_id: Math.max(...msgs.map((m) => m.id)), analyzed_at: Date.now() });
     // клиент дописал, пока ИИ думал, — ответим на всё вместе
     if (get("SELECT id FROM messages WHERE contact_id = ? AND dir = 'in' AND id > ? LIMIT 1", id, lastInId)) { again.add(id); return; }
     if (out.counterpart === 'personal' && await suspectPersonal(c, out)) return;
+    // чат ведёт владелец, а сказать можно только «не разобрал» или «ответит лично» — он и так здесь: молчим и зовём его
+    const unheard = (led || once) && pending.some((m) => m.media_kind === 'audio') && saysUnheard(text);
+    if (unheard || (resume && out.handoff?.needed && !out.request_ready && !out.payment_claim?.claimed)) {
+      if (!out.handoff?.needed) out.handoff = { needed: true, reason: 'Голосовое не разобрано, послушайте сами', urgency: 'normal' };
+      applyAnalysis(c, out, pending);
+      leaveToOwner(getContact(id), pending, out.handoff.reason);
+      return;
+    }
     // заявку подтвердили — дальше владелец, даже если ИИ забыл его позвать
     if (out.request_ready && !out.handoff?.needed) out.handoff = { needed: true, reason: 'Клиент подтвердил заявку', urgency: 'normal' };
     // заявка уйдёт владельцу отдельной карточкой (startSourcing) — второе уведомление о том же не нужно
@@ -567,7 +603,11 @@ async function thinkNew(c, { draft = false, resume = false } = {}) {
       await proposeClientDraft(c, { text: splitReply(text).join('\n\n'), about: out.summary || '', lastInId });
       return;
     }
-    if (!botActiveFor(c)) return;
+    if (resume) {
+      if (c.paused_until !== paused) return; // владелец успел ответить сам
+      if (text) { update('contacts', id, { paused_until: 0 }); addEvent('bot_resumed', id, {}); c = getContact(id); }
+    }
+    if (!botActiveFor(c) && !(resume && !text)) return;
     if (text) {
       const s = await sendPaced(c, text, { lastInAt: pending.at(-1).at, lastInId });
       if (s.stopped) { again.add(id); return; }

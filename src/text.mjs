@@ -99,6 +99,29 @@ export function dropHello(text) {
   return rest || t;
 }
 
+/** Вернулся после перерыва и только поздоровался («Здравствуйте, я от Халал Маркет»): о поездке ещё ни слова. */
+const ABOUT_TRIP = /(?<!\p{L})(?:отел|гостин|номер|комнат|цен[аыуе]|стои|сколько|брон|мекк|медин|харам|рамадан|умр|хадж|дат[аыу]|ноч|прайс|скид|оплат|чек|перев[её]|реквизит|виз|автобус|трансфер|подбер|подобр|нуж(?:ен|н)|хоч|хотел|можно|можете|есть ли|помо[гжщ]|ссылк|hotel|room|price|book|night)|فندق|غرف|سعر|حجز|مكة|المدينة|رمضان/iu;
+const HOW_ARE_YOU = /(?<!\p{L})как\s+(?:(?:ваши|твои|у\s+(?:вас|тебя))\s+)?(?:дела|вы|ты|сам|жизнь|здоровье)[^?؟\n]*[?؟]?/giu;
+export function justHello(pending) {
+  const said = pending.map((m) => (m.unclear || (m.media_kind && m.media_kind !== 'audio') ? '' : String(m.text || '').trim()));
+  const t = said.join(' ').trim();
+  return said.length > 0 && said.every(Boolean) && said.some((x) => startsWithHello(x) || SALAM.test(x)) && t.length <= 120 && !/\d/.test(t) && !ABOUT_TRIP.test(t) && !/[?؟]/.test(t.replace(HOW_ARE_YOU, ''));
+}
+const LONG_BREAK = 12 * 3600000;
+/** Сколько мс молчали до этого приветствия; 0 — это не возвращение после перерыва. */
+export function cameBack(msgs, pending) {
+  if (!justHello(pending)) return 0;
+  const first = pending[0], before = msgs.filter((m) => m.author !== 'system' && m.id < first.id && !pending.includes(m)).at(-1);
+  return before && first.at - before.at >= LONG_BREAK ? first.at - before.at : 0;
+}
+export const helloAgain = (lang = 'ru', salam = false) => (/^ar/.test(lang) ? `${salam ? 'وعليكم السلام!' : 'أهلاً وسهلاً!'} كيف يمكنني مساعدتكم؟`
+  : /^en/.test(lang) ? `${salam ? 'Wa alaykum assalam!' : 'Hello!'} How can I help you?`
+    : `${salam ? 'Ва алейкум ассалам!' : 'Здравствуйте!'} Чем могу помочь?`);
+/** Автоприветствие, которое само спрашивает об отеле и датах. */
+export const asksForDetails = (t) => /[?؟]|укажите|напишите|заполните|(?:^|\n)\s*1\s*[.)]/iu.test(String(t || ''));
+/** «Не разобрал голосовое», «Муслим послушает и ответит». */
+export const saysUnheard = (t) => /(?<!\p{L})не\s+(?:(?:совсем|вс[её]|до\s+конца|сразу|очень|хорошо|смог(?:ла|ли)?|могу|удалось|удаётся|получилось|получается)\s+){0,4}(?:разобра|расслыш|расшифр|понят|понял)|(?<!\p{L})(?:по|про)слуша\p{L}*\s+(?:сам|лично|и\s+(?:лично\s+)?ответ)/iu.test(String(t || ''));
+
 // ---------- цены в ответе ----------
 // риал пишут по-разному: SAR, SR, риалов, риялов, реалов, riyals — сверять нужно любую запись
 const RIYAL = String.raw`(?:саудовск\p{L}*\s+)?(?:sar\b|sr\b|сар(?!\p{L})|ри[ая]л\p{L}*|реал(?:а|ов|ы)?(?!\p{L})|ri[iy]?yals?\b|rials?\b|ريال|ر\.\s?س|﷼)`;
@@ -106,6 +129,21 @@ const MONEY = new RegExp(String.raw`(?:(\d[\d\s.,  ]*\d|\d)\s*(?:${RIYAL}|usd\b|
 const toNum = (s) => { const d = String(s).replace(/[\s  ]/g, '').replace(/[.,](?=\d{3}(?!\d))/g, '').replace(',', '.'); return Number(d) || 0; };
 export function pricesIn(text) {
   return [...String(text || '').matchAll(MONEY)].map((m) => toNum(m[1] || m[2])).filter((n) => n > 0);
+}
+// цена без валюты: «560 за ночь», «итого 2 250», «Отель — 560 (140 × 4)». Числа с другой мерой (м, ночей, человек, даты) — не цены
+const NUM = String.raw`(?<![\d.,:/–-])(\d[\d \u00a0\u202f]*\d)(?![\d.,:/]*\d)`;
+const OTHER = String.raw`(?!\s*(?:%|[–-]\s*\d|м(?!\p{L})|км|мин|метр|шаг|ноч|дн(?:я|ей)|сут|час|лет|год|г\.|гост|чел|взросл|дет|реб|номер|комнат|мест|этаж|кроват|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|рамадан|шаабан|шавв|отел|вариант|фото))`;
+const BARE = [
+  String.raw`${NUM}(?=\s*(?:за|в)\s+(?:(?:\p{L}+|\d+)\s+){0,3}(?:ноч|сут|номер|комнат|пакет|период|вс[её]|гост|чел))`,
+  String.raw`(?<!\p{L})(?:цена|стоит|стоят|стоимость|итого|итог|сумма|всего|выйдет|выходит|обойд[её]тся|получится|получается)(?:\s+(?:будет|от|до|около|примерно|в|всего|за\s+(?:\p{L}+\s+|\d+\s+)?(?:ноч|сут|номер|пакет)\p{L}*)){0,3}\s*[:—–-]?\s*${NUM}${OTHER}`,
+  String.raw`\s[—–-]\s+${NUM}(?=\s*(?:\(|[.;,!]?\s*(?:\n|$)))`,
+  String.raw`=\s*${NUM}${OTHER}`,
+].map((s) => new RegExp(s, 'giu'));
+/** Цены в ответе клиенту: с валютой и без неё. */
+export function replyPrices(text) {
+  const t = String(text || '');
+  const bare = BARE.flatMap((re) => [...t.matchAll(re)].map((m) => ({ raw: m[1].trim(), n: toNum(m[1]) }))).filter((x) => x.n >= 30 && !/^20[2-3]\d$/.test(x.raw)).map((x) => x.n);
+  return [...new Set([...pricesIn(t), ...bare])];
 }
 /** Все числа в тексте (для сверки цен с карточками). */
 export function numbersIn(text) {
@@ -130,5 +168,5 @@ export function unknownPrices(reply, sources, mult = [], rates = []) {
     grown = false;
     for (const v of inReply) if (v >= 20 && !good.has(v) && (pair(v) || rates.some((r) => [...good].some((a) => Math.abs(a * r - v) <= Math.max(1, v * 0.015))))) { good.add(v); grown = true; }
   }
-  return [...new Set(pricesIn(reply))].filter((v) => !good.has(v) && !single(v));
+  return replyPrices(reply).filter((v) => !good.has(v) && !single(v));
 }

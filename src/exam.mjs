@@ -7,7 +7,7 @@ import { kvGet, kvSet, addEvent } from './db.mjs';
 import { ask } from './ai/providers.mjs';
 import { listHotels } from './knowledge.mjs';
 import { ownerName, persona, sendsAway } from './persona.mjs';
-import { startsWithHello, pricesIn } from './text.mjs';
+import { startsWithHello, replyPrices as pricesIn } from './text.mjs';
 import { rates } from './calendar.mjs';
 import { duty } from './duties.mjs';
 
