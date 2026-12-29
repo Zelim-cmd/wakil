@@ -262,12 +262,15 @@ export function reviewReply(raw, { msgs = [], pending = [], waits = [], ordered 
   const complete = result && text && !ordered && !result.request_ready && !result.handoff?.needed && facts.hotels?.length === 1 && facts.check_in && facts.check_out && facts.guests;
   if (complete && !/[?؟]/.test(text) && /(?<!\p{L})(запи(ш|с)|оформ|заброн|бронир|бер(у|[её]м)(?!\p{L}))/iu.test(pending.map((m) => m.text).join(' ')))
     problems.push('заказ собран: коротко повтори его с суммой и спроси «Всё верно?»; мелочь, которой не знаешь, спроси через ask_owner');
+  // ответил «да, верно» на итог заявки — она обязана дойти до владельца
+  const confirmed = !!result && !ordered && !result.request_ready && !result.handoff?.needed && !!facts.check_in && !!facts.check_out && saysYes(last, pending);
+  if (confirmed) problems.push('человек подтвердил итог заявки: поставь request_ready = true и заполни supplier_request; человеку — проверяем наличие и напишем здесь');
   const latin = foreignWords(text, msgs);
   if (latin.length) problems.push(`в русском тексте английские слова: ${latin.join(', ')} — замени русскими`);
   const lang = wrongScript(text, msgs);
   if (lang) problems.push(lang);
   if (last?.author === 'bot' && low.length > 40 && similarity(last.text, text) > 0.85) problems.push('ты почти дословно повторяешь прошлое сообщение — скажи иначе или короче');
-  return { text, problems, back, strange: strange.length ? strange : [...sums, ...own.alien, ...own.days], room: own.size };
+  return { text, problems, back, confirmed, strange: strange.length ? strange : [...sums, ...own.alien, ...own.days], room: own.size };
 }
 /** «Муслим уточнит», «ответит вам Муслим» — отсылка к владельцу вместо ответа. */
 export function sendsAway(text, name) {
@@ -278,6 +281,13 @@ export function sendsAway(text, name) {
 }
 /** «Уточню и напишу вам» — обещание узнать. Проверка наличия перед бронью и курс в день оплаты сюда не относятся. */
 export const promisesToAsk = (text) => String(text || '').split(/(?<=[.!?\n])/).some((s) => /(?<!\p{L})(уточн(ю|им)|узна(ю|ем)|спрошу|спросим)(?!\p{L})/iu.test(s) && !/наличи|перед брон|курс/i.test(s));
+const YES = /^(?:да|ага|угу|верно|вс[её]\s+(?:верно|так|правильно)|правильно|подтверждаю|точно|именно|согласен|согласна|yes|correct|نعم|صحيح)(?:[\s,]+(?:да|верно|вс[её]|так|правильно|подтверждаю|точно|именно|брат|спасибо|оформляйте|бронируйте|хорошо))*[\s.!)👍🏻🤝]*$/iu;
+/** Мы спросили «Всё верно?», человек согласился и ничего не поменял. */
+function saysYes(last, pending) {
+  if (last?.author !== 'bot' || !/(?:верно|правильно|подтвержда\p{L}*|оформля\p{L}*|correct|صحيح)\s*[?؟]/iu.test(last.text || '')) return false;
+  const t = pending.map((m) => m.text || '').join('\n').trim();
+  return YES.test((t.split(/(?<=[.!])\s+|\n/)[0] || '').trim()) && !/(?<!\p{L})(?:но|только|лучше|вместо|помен|измен|добав|убер|кроме)/iu.test(t);
+}
 const hotelsNamed = (text) => String(text || '').split('\n').some((l) => !!hotelFromText(l.replace(/[?!.,;:«»—–-]/g, ' ')));
 /** Клиент спрашивает цену отеля, у которого она есть и не устарела. */
 function priceAsked(pending) {

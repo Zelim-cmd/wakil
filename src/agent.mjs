@@ -520,6 +520,8 @@ export async function composeReply(c, msgs, pending, { draft = false, resume = f
       // пообещал ответ владельца — значит, владелец должен об этом узнать
       out.ask_owner = { question: `Клиент спрашивает: «${pending.map((m) => m.text).filter(Boolean).join(' ').slice(0, 300)}»`, topic: 'unknown' };
     }
+    // и после просьбы не передал подтверждённую заявку — зовём владельца сами
+    if (check.confirmed && !draft) out.handoff = { needed: true, reason: 'Клиент подтвердил заявку', urgency: 'normal' };
     if (check.back) check.text = helloAgain(out.language || c.lang || 'ru', owedHello(pending, msgs) === 'salam');
   }
   return { ok: true, out, text: check.text, problems, strange: check.strange };

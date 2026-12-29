@@ -596,3 +596,17 @@ test('автоприветствие телефона уже всё спроси
   assert.match(aiCalls.at(-1).prompt, /этих вопросов не повторяй/);
   patchConfig({ behavior: { debounceSec: 0 } });
 });
+
+test('«Да, верно» на итог заявки: она доходит до владельца, даже если ИИ забыл её передать', async () => {
+  const facts = { hotels: ['Тестовый Маяк'], check_in: '2027-01-26', check_out: '2027-01-30', guests: 2 };
+  const see = (said, result = {}, was = 'Тестовый Маяк, 26–30 января, двое. Всё верно?') => { const msgs = [{ id: 1, dir: 'out', author: 'bot', text: was, at: Date.now() - MIN }, { id: 2, dir: 'in', author: 'client', text: said, at: Date.now() }];
+    return persona.reviewReply('Отлично, проверим наличие и напишем вам здесь.', { msgs, pending: [msgs[1]], result, facts }).confirmed; };
+  for (const t of ['Да, верно', 'Верно', 'да', 'Всё верно, спасибо', 'Да, верно. Как оплатить?', 'Подтверждаю']) assert.equal(see(t), true, t);
+  for (const t of ['Да, но на 5 ночей', 'Нет', 'Да, верно. Только завтрак уберите', 'А какая цена?']) assert.equal(see(t), false, t);
+  assert.equal(see('Да, верно', { request_ready: true }), false); assert.equal(see('Да', {}, 'Вам нужен завтрак?'), false);
+  const p = '79990000027';
+  aiReply = REPLY({ reply: 'Тестовый Маяк, 26–30 января, двое. Всё верно?', facts: { ...FACTS, ...facts } }); await say(p, 'Двое, Маяк, 26–30 января'); await until(() => toClient.length);
+  toClient = []; tgCalls = []; aiReply = REPLY({ reply: 'Отлично, проверим наличие и напишем вам здесь.' });
+  await say(p, 'Да, верно'); await until(() => toClient.length); await until(() => sent().some((m) => /подтвердил заявку/.test(m.text)));
+  assert.ok(sent().some((m) => /подтвердил заявку/.test(m.text)), 'владелец узнал'); assert.equal(toClient.length, 1);
+});
