@@ -907,6 +907,140 @@ test('канал подключает и приглашённый, постор�
   assert.equal(config().tgChannel.chatId, CHAN);
   assert.match(texts(), /подключён канал «Отели Харамейн»/);
 });
+// ---------- выложить сразу ----------
+test('пост рубрики выходит сразу по кнопке, один раз, и его день освобождается', needFf, async () => {
+  await press('r:honest');
+  const p = last(), day = p.slot;
+  assert.equal(p.rubric, 'honest');
+  assert.ok(buttons().some((b) => b.callback_data === `a:${p.id}:${ch.versionOf(p)}`), 'обычное «Одобрить» осталось');
+  const b = publishBtn();
+  assert.equal(toChannel().length, 0, 'сам не выходит');
+  await Promise.all([press(b), press(b)]);
+  await press(b);
+  assert.equal(toChannel().length, 1);
+  assert.equal(last().status, 'published');
+  assert.match(texts(), /Вышел пост/);
+  assert.equal(ch.freeSlots(1)[0], day);
+});
+test('одобренный пост можно не ждать: выходит сразу, а в свой день второй раз не выходит', needFf, async () => {
+  const p = await make();
+  await press(`a:${p.id}:${ch.versionOf(p)}`);
+  const slot = ch.getPost(p.id).slot;
+  assert.equal(calls.filter((c) => c.method === 'editMessageReplyMarkup').at(-1).params.reply_markup.inline_keyboard[1][0].callback_data, publishBtn(), 'кнопка есть и сразу после «Одобрить»');
+  calls = [];
+  await press(`s:${p.id}`);                                      // из /queue
+  await press(publishBtn());
+  assert.equal(toChannel().length, 1);
+  await ch.channelTick(slot + 1000);
+  assert.equal(toChannel().length, 1);
+  assert.equal(ch.getPost(p.id).status, 'published');
+});
+test('одобренный пост не вышел сразу: день прежний, но без нового решения он сам не выйдет', needFf, async () => {
+  const p = await make(), v = ch.versionOf(p);
+  ch.approvePost(p.id);
+  const slot = ch.getPost(p.id).slot;
+  patchConfig({ tgChannel: { paused: true } });
+  await press(`P:${p.id}:${v}`);
+  patchConfig({ tgChannel: { paused: false } });
+  assert.match(texts(), /Канал остановлен/);
+  assert.equal(ch.getPost(p.id).status, 'approved', 'в очереди остался');
+  assert.equal(ch.getPost(p.id).slot, slot);
+  failWith = new Error('fetch failed');
+  await press(`P:${p.id}:${v}`);
+  failWith = null;
+  assert.match(texts(), /мог выйти[\s\S]*снова ждёт вашего решения/);
+  assert.deepEqual([ch.getPost(p.id).status, ch.getPost(p.id).slot], ['pending', slot]);
+  calls = [];
+  await ch.channelTick(slot + 1000);
+  assert.equal(toChannel().length, 0);
+  // Telegram попросил подождать — выйдет сам через минуту
+  failWith = Object.assign(new Error('Too Many Requests'), { code: 429 });
+  await press(`P:${p.id}:${v}`);
+  failWith = null; calls = [];
+  await ch.channelTick(Date.now() + 1000);
+  assert.equal(toChannel().length, 1);
+});
+test('/now: нет постов — предлагает написать, один — показывает его, несколько — даёт выбрать', needFf, async () => {
+  await say({ text: '/now' });
+  assert.match(texts(), /Готовых постов пока нет/);
+  assert.ok(buttons().some((b) => b.callback_data === 'r:honest'));
+  const p = await make();
+  calls = [];
+  await say({ text: '/now' });
+  assert.equal(publishBtn(), `P:${p.id}:${ch.versionOf(p)}`);
+  const q = await make();
+  ch.approvePost(q.id);
+  calls = [];
+  await say({ text: '/now' });
+  assert.deepEqual(buttons().map((b) => b.callback_data), [`s:${p.id}`, `s:${q.id}`, 'N:post']);
+  assert.equal(toChannel().length, 0);
+  await press('N:post');
+  assert.ok(buttons().some((b) => b.callback_data === 'r:season'));
+});
+test('«выложи сразу»: называет пост и ждёт одного нажатия; ИИ не зовёт, постом не ошибается', needFf, async () => {
+  await press('r:honest');
+  const p = last();
+  await press('r:season');
+  const q = last();
+  calls = []; asked = [];
+  for (const text of ['Выложи сразу', 'Опубликуй, пожалуйста!', 'можно выложить пост сейчас?']) {
+    calls = [];
+    await say({ text });
+    assert.match(texts(), new RegExp(`Выложить в канал сейчас[^]*${q.title}`), text);
+    assert.equal(publishBtn(), `P:${q.id}:${ch.versionOf(q)}`);
+  }
+  assert.equal(asked.length, 0);
+  assert.equal(toChannel().length, 0);
+  // ответ на другой пост — значит, о нём
+  const links = db.kvGet('channel_tg').links, msg = Number(Object.keys(links).find((k) => links[k] === p.id));
+  calls = [];
+  await say({ text: 'выложи', reply_to_message: { message_id: msg } });
+  assert.equal(publishBtn(), `P:${p.id}:${ch.versionOf(p)}`);
+  // пост поправил кто-то другой: сначала показываем новый вариант
+  await ch.revisePost(q.id, 'Текст: Во сколько заселяют в Мекке\nЗаезд обычно с 16:00.');
+  calls = [];
+  await say({ text: 'выложи' });
+  assert.ok(calls.some((c) => c.method === 'sendRichMessage' && String(c.params.chat_id) === String(OWNER)));
+  await press(publishBtn());
+  assert.equal(toChannel().length, 1);
+  assert.equal(ch.getPost(q.id).title, 'Во сколько заселяют в Мекке');
+  // последний уже вышел: предлагает то, что осталось
+  calls = [];
+  await say({ text: 'выложи' });
+  assert.equal(publishBtn(), `P:${p.id}:${ch.versionOf(p)}`);
+  // это не «выложи сразу», а новое задание
+  await say({ text: 'Выложи пост про автобус: первый рейс в 7:00, последний в 23:00' });
+  assert.equal(last().rubric, 'own');
+  assert.equal(toChannel().length, 0);
+});
+test('видео со словами «выложи сразу» — пост как есть, без вопроса о монтаже; выходит по кнопке', needFf, async () => {
+  await say({ video: { file_id: 'video', file_size: 5000, duration: 3 }, caption: 'Выложи сразу' });
+  assert.equal(last().rubric, 'own');
+  assert.equal(ch.leadVideo(last()).fileId, 'video');
+  assert.equal(toChannel().length, 0);
+  await press(publishBtn());
+  assert.equal(toChannel().length, 1);
+});
+test('выложить сразу может и приглашённый, остальные об этом узнают; в панели тоже', needFf, async () => {
+  await join();
+  const p = await make();
+  ch.approvePost(p.id);
+  calls = [];
+  await say({ text: '/now' }, ALI);
+  await press(key(ALI, 'P'), ALI);
+  assert.equal(toChannel().length, 1);
+  assert.match(texts(), /Али \(@ali_mecca\): вышел пост/);
+  const { channelRoutes } = await import('../src/tgchannel/web.mjs');
+  const R = {};
+  channelRoutes((m, path_, fn) => { R[`${m} ${path_}`] = fn; }, (s, m) => Object.assign(new Error(m), { status: s }));
+  const q = await make(), go = (id, v) => R['POST /api/tg-channel/post/:id/:act'](null, { id, act: 'publish' }, { v });
+  await assert.rejects(async () => go(q.id, 'старый'), /изменился/);
+  ch.approvePost(q.id);
+  await go(q.id, ch.versionOf(q));
+  assert.equal(ch.getPost(q.id).status, 'published');
+  assert.equal(toChannel().length, 2);
+});
+
 test('чужой человек бота не трогает и писем не получает', async () => {
   const p = await make();
   calls = [];

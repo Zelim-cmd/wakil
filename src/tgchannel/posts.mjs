@@ -853,19 +853,19 @@ export async function publishPost(id) {
   addEvent('channel_post', null, { post: p.id, rubric: p.rubric, hotels: p.hotelIds });
   return { ok: true, link };
 }
-/** «Опубликовать сейчас» — подтверждение владельца для поста из его материала: выходит сразу, не дожидаясь дня. */
+/** «Опубликовать сейчас»: владелец подтверждает пост, и он выходит сразу, не дожидаясь своего дня. Годится любой пост, одобренный тоже. */
 export async function publishNow(id, version = '') {
   const p = getPost(id);
-  if (!p || p.status !== 'pending') return { ok: false, error: { published: 'этот пост уже в канале', publishing: 'этот пост уже публикуется', approved: 'этот пост уже стоит в очереди. Снимите его, чтобы выпустить сейчас' }[p?.status] || GONE.error };
-  if (p.rubric !== OWN) return { ok: false, error: 'сразу выходят только посты из вашего материала' };
+  if (!p || !['pending', 'approved'].includes(p.status)) return { ok: false, error: { published: 'этот пост уже в канале', publishing: 'этот пост уже публикуется' }[p?.status] || GONE.error };
   if (version && version !== versionOf(p)) return STALE;
   if (!channelReady()) return { ok: false, error: 'канал ещё не подключён (панель → Канал)' };
   if (paused()) return { ok: false, error: 'канал остановлен. Нажмите /go и попробуйте снова' };
   const c = checkNow(p);
   if (c.hard.length) return { ok: false, error: `публиковать нельзя: ${c.hard.join('; ')}` };
-  if (!run("UPDATE tg_posts SET status = 'approved', slot = ? WHERE id = ? AND status = 'pending'", Date.now(), p.id).changes) return GONE;
+  if (!run("UPDATE tg_posts SET status = 'approved', slot = ? WHERE id = ? AND status = ?", Date.now(), p.id, p.status).changes) return GONE;
   const r = await publishPost(p.id);
-  if (!r.ok && !r.retry) update('tg_posts', p.id, { slot: null });
+  // не вышел и ждёт решения: возвращаем ему прежний день
+  if (!r.ok && !r.retry) run("UPDATE tg_posts SET slot = ? WHERE id = ? AND status = 'pending'", p.slot > Date.now() ? p.slot : null, p.id);
   return r;
 }
 /** После внезапной остановки: пост «публикуется» — неизвестно, вышел ли он. Возвращаем владельцу, сами не повторяем. */

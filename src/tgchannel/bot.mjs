@@ -114,12 +114,15 @@ const HELP = `📣 Я веду ваш канал об отелях.
 
 Раз в неделю присылаю пачку постов. Под каждым кнопки:
 ✅ Одобрить - пост выйдет в свой день
+📣 Опубликовать сейчас - пост выйдет сразу
 ✏️ Изменить - скажите словами или голосом, что поправить
 🔁 Другой пост - та же рубрика, другой отель или тема
 🖼 Другое фото - следующее фото или обложка без фото
 ✖️ Не надо
 
-Без «Одобрить» в канал не уходит ничего.
+Без вашей кнопки в канал не уходит ничего.
+
+📣 Выложить пост сразу можно в любой момент: кнопкой под постом, командой /now или словами «выложи», «опубликуй». Одобренный пост тоже: ждать его дня не нужно.
 
 📎 Пост из вашего материала. Пришлите текст, фото, видео, PDF, Word или голосовое и скажите, какой пост хотите. Я покажу готовый пост, поправлю по вашим словам и выпущу, когда нажмёте «Опубликовать сейчас».
 Готовый текст начните со слова «Текст:», первая строка станет заголовком, слова я не поменяю.
@@ -134,6 +137,7 @@ const HELP = `📣 Я веду ваш канал об отелях.
 
 /week - собрать пачку сейчас
 /post - один пост на выбор
+/now - выложить пост сейчас
 /queue - что и когда выйдет
 /shots - чего не снято у отелей
 /ideas - идеи роликов
@@ -142,11 +146,14 @@ const HELP = `📣 Я веду ваш канал об отелях.
 /people - кто работает с ботом
 /stop - остановить канал
 /go - включить снова`;
-const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['shots', 'Чего не снято у отелей'], ['ideas', 'Идеи роликов'], ['voice', 'Голос для роликов'], ['lessons', 'Уроки для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['now', 'Выложить пост сейчас'], ['queue', 'Что и когда выйдет'], ['shots', 'Чего не снято у отелей'], ['ideas', 'Идеи роликов'], ['voice', 'Голос для роликов'], ['lessons', 'Уроки для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
 
 // ---------- черновик владельцу ----------
+const outButton = (p) => ({ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${ch.versionOf(p)}` });
+/** Пост одобрен и ждёт своего дня: можно не ждать. */
+const queuedButtons = (p) => [[outButton(p)], [{ text: '↩️ Снять', callback_data: `u:${p.id}` }]];
 const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], reel = ch.reelOf(p), sound = reel && reels.otherSound(p); return [
-  blocked ? null : [{ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${v}` }],
+  blocked ? null : [outButton(p)],
   blocked || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
   ...(reel ? [[{ text: '✏️ Ролик', callback_data: `er:${p.id}` }, { text: '✏️ Текст поста', callback_data: `e:${p.id}` }], sound ? [{ text: sound === 'place' ? '🔊 Живой звук вместо диктора' : '🎙 Озвучить диктором', callback_data: `S:${p.id}:${sound}` }] : null, reels.spareVoice(p) ? [{ text: '🎙 Вернуть голос канала', callback_data: `Rv:${reel.reel}` }] : null]
     : [[{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }]]),
@@ -154,6 +161,7 @@ const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlo
 ]; };
 const postButtons = (p, blocked) => (p.rubric === ch.OWN ? ownButtons(p, blocked) : [
   blocked ? null : [{ text: `✅ Одобрить${p.slot ? ` (${ch.whenText(p.slot).split(',')[0]})` : ''}`, callback_data: `a:${p.id}:${ch.versionOf(p)}` }],
+  blocked ? null : [outButton(p)],
   [{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой пост', callback_data: `n:${p.id}` }],
   [{ text: '🖼 Другое фото', callback_data: `f:${p.id}` }, { text: '✖️ Не надо', callback_data: `x:${p.id}` }],
 ]);
@@ -164,11 +172,37 @@ async function showPost(id, head = '', { focus = true } = {}) {
   const p = ch.getPost(id);
   if (!p || !chat()) return;
   const note = ch.postNotes(p), own = p.rubric === ch.OWN;
-  setSt((s) => { (s.seen ||= {})[id] = ch.versionOf(p); if (focus) { s.last = own ? id : null; s.lastAt = Date.now(); } });
+  setSt((s) => { (s.seen ||= {})[id] = ch.versionOf(p); if (focus) { s.last = own ? id : null; s.shown = id; s.lastAt = Date.now(); } });
   if (ch.leadVideo(p) || (p.cover && fs.existsSync(p.cover))) link(await sendPost(chat(), p, [ch.readerButtons(p)]), id);
   else link(await send(ch.fullText(p)), id);
   const when = p.slot ? `📅 ${ch.whenText(p.slot)} (Москва)` : own ? `Выйдет, только когда вы подтвердите.\n${focus ? `✏️ Что поправить${ch.reelOf(p) ? ' в ролике или в тексте' : ''}? Просто напишите или скажите голосом.` : '✏️ Поправить: кнопка «Изменить» или ответ на это сообщение.'}` : '📅 День выхода не выбран';
   link(await send([`${head}${byOther(p) ? `Готовит: ${byOther(p)}` : ch.rubricLabel(p.rubric)}\n${when}`, note.text, p.error && `ℹ️ ${p.error}`].filter(Boolean).join('\n\n'), { buttons: postButtons(p, note.blocked) }), id);
+}
+/** Открыть пост: ждёт решения — со всеми кнопками, одобрен — «Опубликовать сейчас» и «Снять». */
+async function openPost(id) {
+  const p = ch.getPost(id);
+  if (!p || p.status === 'skipped') return send('Этого поста уже нет.');
+  if (p.status === 'pending') return showPost(id);
+  link(await sendPost(chat(), p, [ch.readerButtons(p)]), id);
+  if (p.status !== 'approved') return null;
+  setSt((s) => { (s.seen ||= {})[id] = ch.versionOf(p); s.last = p.rubric === ch.OWN ? id : null; s.shown = id; s.lastAt = Date.now(); });
+  return link(await send(`✅ Выйдет: ${ch.whenText(p.slot)}`, { buttons: queuedButtons(p) }), id);
+}
+const rubricButtons = () => Object.entries(ch.RUBRICS).map(([k, r]) => [{ text: r.label, callback_data: `r:${k}` }]);
+/** /now: какой пост выложить. Сначала показываем его целиком, выходит он по кнопке под ним. */
+async function sendReady() {
+  const list = ch.comingPosts().filter((p) => p.status !== 'publishing');
+  if (!list.length) return send('Готовых постов пока нет. Выберите, какой написать, или пришлите свой материал: текст, фото, видео.', { buttons: rubricButtons() });
+  if (list.length === 1) return openPost(list[0].id);
+  return send('Какой пост выложить сейчас? Нажмите, я покажу его целиком.', { buttons: [...list.slice(0, 10).map((p) => [{ text: p.title.slice(0, 60), callback_data: `s:${p.id}` }]), [{ text: '✍️ Написать новый', callback_data: 'N:post' }]] });
+}
+/** «Выложи», «опубликуй»: называем пост и ждём одного нажатия, чтобы не ошибиться постом. Пост с тех пор изменился — показываем заново. */
+async function offerOut(id) {
+  const p = ch.getPost(id || 0);
+  if (!p || !['pending', 'approved'].includes(p.status)) return sendReady();
+  if (st().seen?.[id] !== ch.versionOf(p) || (p.status === 'pending' && ch.postNotes(p).blocked)) return openPost(id);
+  const more = ch.comingPosts().some((x) => x.id !== p.id && x.status !== 'publishing');
+  return send(`Выложить в канал сейчас?\n\n«${p.title}»`, { buttons: [[outButton(p)], more && [{ text: 'Другой пост', callback_data: 'N:list' }]] });
 }
 /** Посты из пачки, которые ждут решения. Посты из материала владельца подтверждаются только по одному. */
 const waiting = () => ch.comingPosts().filter((p) => p.status === 'pending' && p.rubric !== ch.OWN);
@@ -306,8 +340,10 @@ const box = () => { const id = chat(); if (!boxes.has(id)) boxes.set(id, { gate:
 export function setIntakeDelay(ms) { settleMs = ms; }
 const NEW_POST = /^\s*(?:новый пост|новый ролик|(?:смонтируй|собери|сделай)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+(?:видео)?ролик|(?:видео)?ролик\s+(?:про|о|об|из|для|на тему|по)(?!\p{L}))|(?:сделай|напиши|составь|собери)(?:те)?\s+(?:мне\s+)?(?:(?:новый|другой|ещ[её] один)\s+пост|пост\s+(?:про|о|об|из|для|на тему|по)(?!\p{L})))/iu;
 const WAITS_FILE = /(?:из|по|в)\s+(?:эт(?:ого|ому|их|им|ом)\s+)?(?:файл|видео|ролик|фото|снимк|pdf|пдф|документ|материал)/iu;
-/** «Да», «публикуй»: выпускаем только кнопкой под постом, чтобы не ошибиться постом. */
-const YES = /^\s*(?:(?:да|ок(?:ей)?|хорошо|отлично|супер|спасибо|класс|подходит|годится|можно|пост|его|сейчас|(?:о)?публикуй(?:те)?|выпускай(?:те)?|подтверждаю|одобряю|👍)[\s,!.]*)+$/iu;
+/** «Да», «публикуй», «выложи сразу»: выпускаем только кнопкой, чтобы не ошибиться постом. OUT — просят именно выложить. */
+const OUT_WORDS = '(?:о)?публик(?:уй(?:те)?|овать)|выложи(?:те|ть)?|выкладывай(?:те)?|выпускай(?:те)?|выпусти(?:те|ть)?|запости(?:те|ть)?|размести(?:те|ть)?|отправ(?:ь|ьте|ить) в канал';
+const OUT = new RegExp(`(?<!\\p{L})(?:${OUT_WORDS})(?!\\p{L})`, 'iu');
+const YES = new RegExp(`^\\s*(?:(?:да|ок(?:ей)?|хорошо|отлично|супер|спасибо|класс|подходит|годится|можно|давай(?:те)?|пожалуйста|пост|ролик|видео|его|этот|это|мой|в канал|на канал|прямо|уже|сразу|сейчас|${OUT_WORDS}|подтверждаю|одобряю|👍)(?!\\p{L})[\\s,!.?-]*)+$`, 'iu');
 const ABOUT_POST = /пост|ролик|монтир|озвуч|сценари|напиши|сделай|составь|расскаж|(?<!\p{L})(?:про|об|о)\s/iu;
 /** Файл из сообщения → часть материала. null — в сообщении нет файла. */
 async function itemOf(m) {
@@ -385,7 +421,7 @@ function wayOf(words, items) {
   const reel = !AS_IS.test(words) && (CUT.test(words) || MAKE_REEL.test(words));
   if (reel) return items.some((i) => i.kind === 'video' || i.kind === 'photo') ? 'reel' : 'files';
   if (!items.length) return 'post';
-  return AS_IS.test(words) || SAYS_POST.test(words) || !items.some((i) => i.kind === 'video' && reels.canCut(i)) ? 'post' : 'ask';
+  return AS_IS.test(words) || SAYS_POST.test(words) || OUT.test(words) || !items.some((i) => i.kind === 'video' && reels.canCut(i)) ? 'post' : 'ask';
 }
 
 // ---------- ролик ----------
@@ -614,6 +650,8 @@ async function onMessage(m, text) {
     if (!said) return b.gate ? settleSoon() : undefined;
     const cmd = /^\/(\w+)/.exec(said)?.[1];
     if (cmd) { setSt((s) => { s.await = null; }); return command(cmd); }
+    // «выложи»: о посте, на который ответили, или о последнем показанном. Материал ещё собираем — это слова к нему
+    if (!alien && YES.test(said) && OUT.test(said) && (replyId || !(st().draft?.items.length || b.gate))) { const s = st(); setSt((x) => { x.await = null; }); return offerOut(replyId || aw?.id || (Date.now() - (s.lastAt || 0) < 12 * HOUR ? s.shown : 0)); }
     if (aw?.clips && !replyId) { setSt((s) => { s.await = null; }); if (!alien && await nameClips(aw.clips, said)) return undefined; }
     if (alien) return toDraft({ item: { kind: 'text', text: said } });
     if (target) { setSt((s) => { s.await = null; }); return fix(target, said, aw?.id === target ? aw.part || '' : ''); }
@@ -621,7 +659,7 @@ async function onMessage(m, text) {
     // правка к последнему своему посту: отвечать на сообщение не нужно. Длинный текст — уже новый материал
     const s0 = st(), ago = Date.now() - (s0.lastAt || 0), lastOwn = ago < 12 * HOUR ? ch.getPost(s0.last || 0) : null;
     if (lastOwn?.status === 'pending' && YES.test(said)) return send('Чтобы пост вышел, подтвердите кнопкой.', { buttons: ownButtons(lastOwn, ch.postNotes(lastOwn).blocked).slice(0, 2) });
-    if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said)) return send(`Пост «${lastOwn.title}» уже стоит в очереди. Чтобы поправить, сначала снимите его. Чтобы сделать новый, начните со слов «Новый пост».`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${lastOwn.id}` }]] });
+    if (lastOwn?.status === 'approved' && ago < HOUR && !NEW_POST.test(said)) return send(`Пост «${lastOwn.title}» уже стоит в очереди. Чтобы поправить, сначала снимите его. Чтобы сделать новый, начните со слов «Новый пост».`, { buttons: queuedButtons(lastOwn) });
     if (lastOwn?.status === 'pending' && !NEW_POST.test(said) && (said.length <= 500 || /^\s*(?:текст|озвучка|сценарий)\s*:/i.test(said))) return fix(lastOwn.id, said, '', `✏️ Правлю «${lastOwn.title}». Хотели новый пост - начните со слов «Новый пост».`);
     if (said.length < 25 && !ABOUT_POST.test(said) && !hotelFromText(said)) return send('Чтобы сделать пост, пришлите материал (текст, фото, видео, PDF) и скажите, чего хотите. Чтобы поправить пост, ответьте на него. Все команды: /help');
     return toDraft({ words: said });
@@ -639,7 +677,8 @@ async function command(cmd) {
   if (cmd === 'lessons') return sendLessons();
   if (cmd === 'start' || cmd === 'help') { await send(HELP); if (!cfg().chatId) await send(CONNECT); return; }
   if (cmd === 'week') { sendBatch().then((r) => { if (!r.ok) return send(r.error); }).catch((e) => log('Канал, пачка:', e.message)); return; }
-  if (cmd === 'post') return send('Какой пост сделать?', { buttons: Object.entries(ch.RUBRICS).map(([k, r]) => [{ text: r.label, callback_data: `r:${k}` }]) });
+  if (cmd === 'post') return send('Какой пост сделать?', { buttons: rubricButtons() });
+  if (cmd === 'now') return sendReady();
   if (cmd === 'queue') {
     const list = ch.comingPosts();
     if (!list.length) return send('Пока пусто. /week - собрать пачку на неделю.');
@@ -659,15 +698,22 @@ async function onCallback(q) {
   try {
     if (kind === 'a') {
       const r = ch.approvePost(id, v);
-      if (!r.ok) { await done('Не получилось'); await send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : undefined; }
+      if (!r.ok) { await done('Не получилось'); await send(`⚠️ ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? openPost(id) : undefined; }
       await done('Одобрено');
       await postNews(id, 'approved', ch.whenText(r.slot));
-      return off([[{ text: `✅ Выйдет: ${ch.whenText(r.slot)}`, callback_data: `s:${id}` }], [{ text: '↩️ Снять', callback_data: `u:${id}` }]]);
+      return off([[{ text: `✅ Выйдет: ${ch.whenText(r.slot)}`, callback_data: `s:${id}` }], ...queuedButtons(ch.getPost(id))]);
     }
     if (kind === 'P') {
       await done('Публикую');
-      const r = await ch.publishNow(id, v);
-      if (!r.ok) { await send(`${r.retry ? '⏳' : '⚠️'} ${r.error[0].toUpperCase()}${r.error.slice(1)}`); return r.stale ? showPost(id) : r.retry ? off() : undefined; }
+      const queued = ch.getPost(id)?.status === 'approved', r = await ch.publishNow(id, v);
+      if (!r.ok) {
+        await send(`${r.retry ? '⏳' : '⚠️'} ${r.error[0].toUpperCase()}${r.error.slice(1)}`);
+        if (r.stale) return openPost(id);
+        if (r.retry) return off();
+        // стоял в очереди и не вышел: сам он теперь не выйдет, снова нужно решение
+        if (queued && ch.getPost(id)?.status === 'pending') { await off(); await send('Пост снят с очереди и снова ждёт вашего решения.'); return showPost(id); }
+        return undefined;
+      }
       await off([[{ text: '📣 Опубликован', url: r.link }]]);
       await postNews(id, 'published', r.link);
       return send(`📣 Вышел пост «${ch.getPost(id).title}»\n${r.link}`);
@@ -750,7 +796,8 @@ async function onCallback(q) {
     if (kind === 'n') { await done('Пишу другой'); const r = await ch.anotherPost(id); if (!r.ok) return send(`⚠️ Другой пост не получился: ${r.error}`); await off(); return showPost(r.id); }
     if (kind === 'f') { const r = await ch.nextPhoto(id); await done(r.ok ? 'Меняю' : ''); if (!r.ok) return send(`⚠️ ${r.error}`); await off(); return showPost(id); }
     if (kind === 'x') { const r = ch.skipPost(id); await done(r.ok ? 'Убрал' : r.error); if (r.ok) await postNews(id, 'skipped'); return off(); }
-    if (kind === 's') { await done(); const p = ch.getPost(id); if (!p || p.status === 'skipped') return send('Этого поста уже нет.'); if (p.status === 'pending') return showPost(id); link(await sendPost(chat(), p, [ch.readerButtons(p)]), id); return p.status === 'approved' ? send(`✅ Выйдет: ${ch.whenText(p.slot)}`, { buttons: [[{ text: '↩️ Снять', callback_data: `u:${id}` }]] }) : null; }
+    if (kind === 's') { await done(); return openPost(id); }
+    if (kind === 'N') { await done(); await off(); return a === 'post' ? command('post') : sendReady(); }
     if (kind === 'r') { await done('Пишу'); await off(); return newPost({ rubric: a }); }
     if (kind === 'c') {
       const o = st().offer;
