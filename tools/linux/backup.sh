@@ -25,10 +25,23 @@ if [ -f "$DATA/wakil.db" ]; then node --no-warnings "$DIR/tools/backup-db.mjs" "
 
 DB=()
 [ -f "$TMP/wakil.db" ] && DB=(-C "$TMP" wakil.db)
-tar -czf "$OUT.part" --anchored \
-  --exclude='./models' --exclude='./ai-work' --exclude='./studio/clips' --exclude='./wakil.db' --exclude='./wakil.db-wal' --exclude='./wakil.db-shm' \
-  --exclude='./*.tmp' --exclude='./*.part' \
-  -C "$DATA" . "${DB[@]}"
+pack() {
+  tar -czf "$OUT.part" --anchored \
+    --exclude='./models' --exclude='./ai-work' --exclude='./studio/clips' --exclude='./wakil.db' --exclude='./wakil.db-wal' --exclude='./wakil.db-shm' \
+    --exclude='./*.tmp' --exclude='./*.part' \
+    -C "$DATA" . "${DB[@]}"
+}
+# WhatsApp пишет свои файлы и ночью: tar замечает это и отвечает кодом 1. Пробуем ещё раз, чтобы файл не попал в копию
+# записанным наполовину. Меняется и в третий раз — копию всё равно оставляем: она целая, это лучше, чем никакой.
+# Код 2 и больше — настоящая ошибка (кончилось место, файл не читается).
+for TRY in 1 2 3; do
+  CODE=0; pack || CODE=$?
+  if [ "$CODE" -ge 2 ]; then echo "Копия не сделана: ошибка архиватора (код $CODE)"; exit "$CODE"; fi
+  if [ "$CODE" = 0 ]; then break; fi
+  if [ "$TRY" -lt 3 ]; then echo "Файлы менялись во время копирования, пробую ещё раз"; sleep "${WAKIL_BACKUP_PAUSE:-10}"; fi
+done
+tar -tzf "$OUT.part" >/dev/null || { echo "Копия не сделана: архив не читается"; exit 1; }
+if [ "$CODE" = 1 ]; then echo "Часть файлов менялась все три раза. Копия сделана, но эти файлы могут быть не самыми свежими."; fi
 mv "$OUT.part" "$OUT"
 echo "Копия: $OUT ($(du -h "$OUT" | cut -f1))"
 
