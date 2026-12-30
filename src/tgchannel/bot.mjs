@@ -9,12 +9,14 @@ import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, patchConfig, DATA, log } from '../config.mjs';
 import { kvGet, kvSet, run } from '../db.mjs';
-import { hotelFromText } from '../media.mjs';
+import { hotelFromText, similarHotels } from '../media.mjs';
 import { plural } from '../calendar.mjs';
 import * as ch from './posts.mjs';
 import { TG_DOWNLOAD, materialFile, kindOfFile, itemLabel, dropFiles, fixHaram } from './material.mjs';
 import { docProblem } from '../documents.mjs';
 import * as reels from './reels.mjs';
+import * as stock from './stock.mjs';
+import { SHOTS, listClips, getClip, dropClip, setClipHotel, pickClips, placeNames, placesAsked } from '../studio/clips.mjs';
 import { onStudioEvent } from '../studio/index.mjs';
 import { parseBrief } from '../studio/channelplan.mjs';
 import { voiceSamples, makeVoiceSamples, geminiVoiceLabel } from '../studio/tts.mjs';
@@ -127,15 +129,20 @@ const HELP = `📣 Я веду ваш канал об отелях.
 Готовый ролик я сначала проверяю сам. Поправите его словами - спрошу, запомнить ли это на будущее.
 Видео больше 20 МБ загрузите в панели, на странице «Канал»: Telegram мне их не отдаёт.
 
+📦 Склад кадров. Кадры из роликов я храню по отелям и беру их в новые ролики. Чтобы просто сохранить съёмку, пришлите её и напишите «На склад» и название отеля.
+Раз в неделю предлагаю одну-две идеи ролика из этих кадров. Без кнопки «Сделай» ничего не собираю.
+
 /week - собрать пачку сейчас
 /post - один пост на выбор
 /queue - что и когда выйдет
+/shots - чего не снято у отелей
+/ideas - идеи роликов
 /voice - голос для роликов
 /lessons - чему вы меня научили
 /people - кто работает с ботом
 /stop - остановить канал
 /go - включить снова`;
-const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['voice', 'Голос для роликов'], ['lessons', 'Уроки для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
+const COMMANDS = [['week', 'Собрать пачку на неделю'], ['post', 'Один пост на выбор'], ['queue', 'Что и когда выйдет'], ['shots', 'Чего не снято у отелей'], ['ideas', 'Идеи роликов'], ['voice', 'Голос для роликов'], ['lessons', 'Уроки для роликов'], ['people', 'Кто работает с ботом'], ['stop', 'Остановить канал'], ['go', 'Включить канал снова'], ['help', 'Что я умею']];
 
 // ---------- черновик владельцу ----------
 const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], reel = ch.reelOf(p), sound = reel && reels.otherSound(p); return [
@@ -171,7 +178,7 @@ let batching = false;
 export async function sendBatch({ auto = false } = {}) {
   if (batching) return { ok: false, error: 'пачка уже собирается' };
   const asked = !!talk.getStore(), to = asked ? [chat()] : everyone(), say = (text, o) => tell(to, () => send(text, o));
-  if (auto && waiting().length) { await say(`🗓 Пора собирать новую пачку, но ${waiting().length} ${plural(waiting().length, 'пост ещё ждёт', 'поста ещё ждут', 'постов ещё ждут')} вашего решения. Новые не делаю, чтобы не копилось. /queue - посмотреть, /week - собрать всё равно.`); return { ok: true, ids: [] }; }
+  if (auto && waiting().length) { await say(`🗓 Пора собирать новую пачку, но ${waiting().length} ${plural(waiting().length, 'пост ещё ждёт', 'поста ещё ждут', 'постов ещё ждут')} вашего решения. Новые не делаю, чтобы не копилось. /queue - посмотреть, /week - собрать всё равно.`); await sendIdeas(to); return { ok: true, ids: [] }; }
   batching = true;
   try {
     await say('🗓 Собираю посты на неделю. Присылаю по одному, на каждый уходит минута-две.');
@@ -179,10 +186,77 @@ export async function sendBatch({ auto = false } = {}) {
     if (r.problems.length) await say(`${r.ids.length ? 'Не всё получилось' : 'Новых постов нет'}:\n${r.problems.map((p) => `• ${p}`).join('\n')}`);
     const good = r.ids.filter((id) => !ch.postNotes(ch.getPost(id)).blocked);
     if (good.length > 1) await say(`Готово: ${r.ids.length}. Можно одобрить все сразу или разобрать по одному.`, { buttons: [[{ text: `✅ Одобрить все (${good.length})`, callback_data: `A:${r.ids[0]}-${r.ids.at(-1)}` }]] });
-    if (asked && r.ids.length) await tellOthers(`🗓 ${myName()}: собрана пачка, новых постов: ${r.ids.length}. /queue - посмотреть`);
+    const n = await sendIdeas(to);
+    if (asked && (r.ids.length || n)) await tellOthers(`🗓 ${myName()}: ${[r.ids.length && `собрана пачка, новых постов: ${r.ids.length}. /queue - посмотреть`, n && `Новых идей для роликов: ${n}. /ideas - посмотреть`].filter(Boolean).join('\n')}`);
     return { ok: true, ids: r.ids, problems: r.problems };
   } finally { batching = false; }
 }
+// ---------- идеи роликов ----------
+const showIdea = (i) => send(stock.ideaText(i), { buttons: [[{ text: '🎬 Сделай', callback_data: `I:${i.id}` }, { text: '✖️ Не надо', callback_data: `In:${i.id}` }]] });
+/** Раз в неделю вместе с пачкой. → сколько новых идей. */
+async function sendIdeas(to) {
+  try {
+    const r = await stock.makeIdeas(), list = stock.listIdeas().filter((i) => r.ids.includes(i.id));
+    await tell(to, async () => { for (const i of list) await showIdea(i); if (r.note) await send(`💡 ${r.note}`); });
+    return list.length;
+  } catch (e) { log('Канал: идеи роликов —', e.message); return 0; }
+}
+async function sendWaitingIdeas() {
+  const list = stock.listIdeas();
+  if (!list.length) return send('💡 Сейчас идей нет. Придумываю одну-две в неделю вместе с пачкой постов, если на складе есть кадры. /shots - что снять');
+  for (const i of list) await showIdea(i);
+}
+async function makeIdeaReel(id) {
+  const i = stock.getIdea(id), r = await withProgress((onStart) => stock.doIdea(id, { author: chat() === owner() ? '' : chat(), onStart: async (reel) => { await tellOthers(`🎬 ${myName()}: собираю ролик по идее «${i.title}», отель ${i.hotel.name}`); await onStart(reel); } }));
+  return r.gone ? send(`💡 ${r.error[0].toUpperCase()}${r.error.slice(1)}.`) : reelDone(r);
+}
+
+// ---------- склад кадров ----------
+const PAGE = 8;
+/** Отели и чего у них не снято. */
+function sendShots(from = 0) {
+  const all = stock.shotHotels(), list = all.slice(from, from + PAGE), total = Object.keys(SHOTS).length, lost = listClips(0).length;
+  if (!list.length) return send('Карточек отелей Мекки пока нет.');
+  return send(`🎥 Чего не снято у отелей. Нажмите на отель, и я дам готовое сообщение для того, кто снимает.${lost && !from ? `\n\nНа складе есть кадры без отеля: ${lost}. Выберите им отель в панели, на странице «Канал».` : ''}`,
+    { buttons: [...list.map((h) => [{ text: `${h.lack.length ? '' : '✅ '}${h.name}: ${h.lack.length === total ? 'не снят' : h.lack.length ? `нет ${h.lack.length} из ${total}` : 'всё снято'}`.slice(0, 60), callback_data: `H:${h.id}` }]), all.length > from + PAGE && [{ text: 'Ещё отели', callback_data: `h:${from + PAGE}` }]].filter(Boolean) });
+}
+async function sendHotelShots(id) {
+  const h = ch.channelHotels().find((x) => x.id === id);
+  if (!h) return send('Этого отеля в карточках уже нет.');
+  const { have, lack } = stock.shotsOf(id), names = (l) => l.map((k) => SHOTS[k]).join(', '), n = listClips(id).length, text = stock.shotText(h);
+  await send(`🏨 ${h.name}\n\n${[have.length && `✅ Снято: ${names(have)}`, lack.length && `▫️ Не снято: ${names(lack)}`].filter(Boolean).join('\n')}${text ? `\n\nПерешлите следующее сообщение тому, кто снимает. Готовые видео пришлите мне и напишите: «На склад, ${h.name}».` : '\n\nВсё, что нужно для роликов, уже есть.'}`, n ? { buttons: [[{ text: `🎞 Показать кадры (${n})`, callback_data: `Hc:${id}` }]] } : {});
+  return text ? send(text) : undefined;
+}
+const clipText = (c) => `${placeNames(c.places).replace(/^./, (x) => x.toUpperCase())}. ${c.kind === 'video' ? `Видео ${Math.round(c.duration)} с` : 'Фото'}, прислано ${new Date(c.created_at).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' })}. ${c.used ? `Был в роликах: ${c.used}` : 'В роликах ещё не был'}.`;
+async function sendClips(id) {
+  const list = listClips(id), some = list.slice(0, 10);
+  if (!list.length) return send('Кадров этого отеля на складе нет.');
+  for (const c of some) await upload('sendPhoto', { chat_id: chat(), caption: clipText(c), reply_markup: kb([[{ text: '🗑 Убрать со склада', callback_data: `Hx:${c.id}` }]]) }, { photo: { file: c.thumb, type: 'photo' } }).catch((e) => log('Канал: кадр склада —', e.message));
+  return list.length > some.length ? send(`Это последние ${some.length} из ${list.length}. Все кадры видны в панели, на странице «Канал».`) : undefined;
+}
+const COUNT = (n) => `${n} ${plural(n, 'кадр', 'кадра', 'кадров')}`;
+/** Съёмку положили на склад: что легло, чего ещё не хватает. Отель не назван — спрашиваем. */
+async function storeDone(r) {
+  if (!r.ok) return reelDone(r);
+  const lost = r.stored.clips.filter((c) => !c.hotel_id);
+  await send(stock.storedText(r.stored));
+  if (!lost.length) return undefined;
+  setSt((s) => { s.await = { clips: lost.map((c) => c.id) }; });
+  return send(`Какой это отель? Не понял про ${COUNT(lost.length)}. Напишите название отеля.`);
+}
+/** Ответили, какой это отель. → true — разобрались, false — это были слова не об этом. */
+async function nameClips(ids, said) {
+  const list = hotelsNamed(said), near = list.length ? [] : similarHotels(said, 5);
+  if (list.length === 1) { setClipHotel(ids, list[0].id); await send(`📦 Записал: ${list[0].name}.`); return true; }
+  if (said.length > 60 || (ABOUT_POST.test(said) && !near.length)) return false;
+  setSt((s) => { s.await = { clips: ids }; });
+  await send(list.length ? 'Здесь названо несколько отелей. Напишите один.' : near.length ? 'Такого названия в карточках нет. Может быть, один из этих?' : 'Такого отеля в карточках нет. Напишите название, как в карточке, или выберите отель в панели, на странице «Канал».', near.length ? { buttons: near.map((h) => [{ text: h.name.slice(0, 60), callback_data: `Hn:${h.id}` }]) } : {});
+  return true;
+}
+const hotelsNamed = (text) => ch.hotelsIn([text]);
+/** Отель, о котором просят ролик без файлов, и его кадры на складе. */
+function stockFor(words) { const [h, more] = hotelsNamed(words); return h && !more ? { h, clips: pickClips(h.id, { want: placesAsked(words), max: 8 }) } : { h: null, clips: [] }; }
+
 /** Сделать пост и показать. */
 async function newPost(o) {
   await call('sendChatAction', { chat_id: chat(), action: 'typing' }).catch(() => {});
@@ -293,17 +367,21 @@ async function settle() {
     if (/https?:\/\/\S+/.test(words) && words.replace(/https?:\/\/\S+/g, '').trim().length < 40) { takeDraft(); return send('Ссылки я не открываю. Пришлите сам текст, фото, видео или файл и скажите, какой пост хотите.'); }
   }
   const way = d.way || wayOf(words, d.items);
-  if (way === 'files') return send('📎 Понял. Теперь пришлите видео и фото для ролика.');
+  if (way === 'files') { const { h, clips } = stockFor(words); return send(clips.length > 1 ? `📎 Понял. Пришлите видео и фото для ролика.\n\nИли соберу из того, что есть на складе. Отель ${h.name}: ${placeNames([...new Set(clips.flatMap((c) => c.places))])}.` : '📎 Понял. Теперь пришлите видео и фото для ролика.', clips.length > 1 ? { buttons: [[{ text: '📦 Собрать из кадров со склада', callback_data: 'm:stock' }]] } : {}); }
+  if (way === 'shelf') return send('📎 Понял. Теперь пришлите видео и фото для склада.');
   if (way === 'reel') return makeReelFromDraft();
+  if (way === 'store') return storeFromDraft();
   const cut = d.items.some(reels.canCut), got = `📎 Принял: ${d.items.map(itemLabel).join(', ')}.`;
   if (d.items.length && !d.words.length && !d.way) return send(cut ? `${got}\n\nЧто из этого сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы, свой текст («Озвучка: …») или сценарий («Сценарий: …»).` : `${got}\n\nКакой пост сделать? Напишите или скажите голосом: о чём, для кого, на что сделать упор. Можно прислать ещё файлы.`, { buttons: cut ? WAY_KB : DRAFT_KB });
   if (way === 'ask') return send(`${got}\n\nСмонтировать из этого ролик или поставить в пост как есть?`, { buttons: WAY_KB });
   return makeFromDraft();
 }
-const WAY_KB = [[{ text: '🎬 Смонтировать ролик', callback_data: 'm:reel' }], [{ text: '📝 Пост как есть', callback_data: 'm:post' }, { text: '🗑 Убрать', callback_data: 'd:no' }]];
+const WAY_KB = [[{ text: '🎬 Смонтировать ролик', callback_data: 'm:reel' }], [{ text: '📝 Пост как есть', callback_data: 'm:post' }, { text: '📦 Только на склад', callback_data: 'm:store' }], [{ text: '🗑 Убрать', callback_data: 'd:no' }]];
+const TO_STORE = /(?<!\p{L})на\s+склад(?!\p{L})/iu;
 const AS_IS = /без монтажа|не монтируй|как есть/iu, CUT = /монтир|монтаж|озвуч|сценари|закадров|рилс|(?<!\p{L})reels?(?!\p{L})/iu, MAKE_REEL = /(?:сделай|собери|создай|подготовь|нужен|хочу|новый)(?:те)?\s+(?:\p{L}+\s+){0,3}(?:видео)?ролик/iu, SAYS_POST = /(?<!\p{L})пост(?:а|у|ом|ы|ик)?(?!\p{L})/iu;
 /** Ролик или пост: слова владельца решают сами. Спрашиваем, только если есть видео: фото с подписью — обычный пост. */
 function wayOf(words, items) {
+  if (TO_STORE.test(words)) return items.some(reels.canCut) ? 'store' : items.length ? 'ask' : 'shelf';
   const reel = !AS_IS.test(words) && (CUT.test(words) || MAKE_REEL.test(words));
   if (reel) return items.some((i) => i.kind === 'video' || i.kind === 'photo') ? 'reel' : 'files';
   if (!items.length) return 'post';
@@ -322,14 +400,21 @@ function unknownText(d) {
   for (const [i, x] of d.items.entries()) if (!known.includes(`i${i}`) && !x.role && ((x.kind === 'text' && x.text.length > 60) || x.kind === 'doc')) return { key: `i${i}`, text: x.kind === 'text' ? x.text : '', name: x.name };
   return null;
 }
-async function makeReelFromDraft() {
-  setSt((s) => { if (s.draft) s.draft.way = 'reel'; });
+async function storeFromDraft() {
+  const d = takeDraft();
+  if (!d) return send('Материала уже нет, пришлите его ещё раз.');
+  const r = await withProgress((onStart) => reels.storeShots({ items: d.items, words: d.words, author: chat() === owner() ? '' : chat(), onStart }), 'store');
+  if (!r.ok && !r.reel && r.items?.length) dropFiles(r.items);
+  return storeDone(r);
+}
+async function makeReelFromDraft(fromStock = false) {
+  setSt((s) => { if (s.draft) s.draft.way = fromStock ? 'stock' : 'reel'; });
   const d = st().draft;
   if (!d) return send('Материала уже нет, пришлите его ещё раз.');
   const q = unknownText(d);
   if (q) return send(`${q.text ? `Текст «${q.text.replace(/\s+/g, ' ').slice(0, 90)}${q.text.length > 90 ? '…' : ''}»` : `Файл «${q.name}»`}: что это для ролика?`, { buttons: [[{ text: '🎙 Прочитать слово в слово', callback_data: `t:speech:${q.key}` }], [{ text: '🎬 Сценарий ролика', callback_data: `t:script:${q.key}` }], [q.mine && { text: '📝 Текст поста', callback_data: `t:post:${q.key}` }, { text: q.mine ? '💬 Просто пожелание' : '📄 Просто факты', callback_data: `t:wish:${q.key}` }].filter(Boolean)] });
   takeDraft();
-  const r = await withProgress((onStart) => reels.makeReel({ items: d.items, words: d.words, author: chat() === owner() ? '' : chat(), onStart }));
+  const r = await withProgress((onStart) => reels.makeReel({ items: d.items, clips: d.way === 'stock' ? stockFor(d.words.join('\n')).clips : [], words: d.words, author: chat() === owner() ? '' : chat(), onStart }));
   if (!r.ok && !r.reel && r.items?.length) {                     // до монтажа не дошло: материал возвращаем в черновик
     setSt((s) => { s.draft ||= { ...d, items: r.items, at: Date.now() }; });
     return send(`⚠️ Ролик не получился: ${r.error}.`, { buttons: [[{ text: '🔁 Попробовать ещё раз', callback_data: 'm:reel' }, { text: '🗑 Убрать', callback_data: 'd:no' }]] });
@@ -346,24 +431,25 @@ function nameText(what, key) {
     (d.known ||= []).push(key);
     d.at = Date.now();
   });
-  return makeReelFromDraft();
+  return makeReelFromDraft(st().draft?.way === 'stock');
 }
 // ход сборки — одно сообщение, которое меняется
 const watching = new Map();
-const stepText = (s) => `🎬 Делаю ролик. Обычно это несколько минут, можно закрыть чат.\n\nСейчас: ${String(s || 'начинаю').replace(/^монтирую: /, 'монтирую, ')}`;
-async function withProgress(job) {
+const DOING = { reel: ['🎬 Делаю ролик', '🎬 Ролик готов.', '🎬 Ролик не собрался.'], store: ['📦 Смотрю кадры для склада', '📦 Кадры посмотрел.', '📦 Кадры на склад не легли.'] };
+const stepText = (s, what = 'reel') => `${DOING[what][0]}. Обычно это несколько минут, можно закрыть чат.\n\nСейчас: ${String(s || 'начинаю').replace(/^монтирую: /, 'монтирую, ')}`;
+async function withProgress(job, what = 'reel') {
   let id = 0;
-  const r = await job(async (pid) => { id = pid; const text = stepText(''), m = await send(text); watching.set(pid, { chat: chat(), msg: m?.message_id, text, at: 0 }); });
+  const r = await job(async (pid) => { id = pid; const text = stepText('', what), m = await send(text); watching.set(pid, { chat: chat(), msg: m?.message_id, text, what, at: 0 }); });
   const w = watching.get(id);
   watching.delete(id);
-  if (w?.msg) { clearTimeout(w.timer); await editText(w, r.ok ? '🎬 Ролик готов.' : '🎬 Ролик не собрался.'); }
+  if (w?.msg) { clearTimeout(w.timer); await editText(w, DOING[what][r.ok ? 1 : 2]); }
   return r;
 }
 const editText = (w, text) => as(w.chat, () => call('editMessageText', { chat_id: w.chat, message_id: w.msg, text })).catch(() => {});
 onStudioEvent(({ type, project: p }) => {
   const w = watching.get(p?.id);
   if (!w?.msg || !['progress', 'ready'].includes(type)) return;
-  const text = stepText(type === 'ready' ? 'пишу текст поста' : p.step);
+  const text = stepText(type === 'ready' ? 'пишу текст поста' : p.step, w.what);
   clearTimeout(w.timer);
   // Telegram не любит частых правок: не чаще раза в две с половиной секунды, последний шаг не теряем
   const go = () => { if (watching.get(p.id) !== w || w.text === text) return; w.text = text; w.at = Date.now(); editText(w, text); };
@@ -372,6 +458,7 @@ onStudioEvent(({ type, project: p }) => {
 });
 const reelButtons = (id, code = '') => { const w = reels.reelWays(id, code); return [w.retry && [{ text: '🔁 Собрать ещё раз', callback_data: `R:${id}` }], w.system && [{ text: '🤖 Голосом компьютера', callback_data: `Rs:${id}` }], w.place && [{ text: '🔊 С живым звуком, без диктора', callback_data: `Rp:${id}` }], w.drop && [{ text: '🗑 Убрать', callback_data: `Rx:${id}` }]].filter(Boolean); };
 async function reelDone(r) {
+  if (r.ok && r.stored) return storeDone(r);
   if (r.ok) { await showPost(r.id); return r.lesson ? askLesson(r.lesson) : undefined; }
   if (r.busy) return send('⏳ Этот ролик сейчас собирается. Дождитесь его, потом поправим.');
   return send(`⚠️ ${r.post ? 'Новая версия ролика не собралась' : 'Не получилось'}: ${r.error}.${r.post ? ' Прежняя осталась.' : r.reel ? ' Материал цел.' : ''}`, r.reel ? { buttons: reelButtons(r.reel, r.code) } : {});
@@ -384,7 +471,7 @@ function sendLessons() {
   const no = list.map((l, i) => ({ text: `🗑 ${i + 1}`, callback_data: `Ld:${l.id}` }));
   return send(`🧠 Так я делаю все ролики:\n\n${list.map((l, i) => `${i + 1}. ${l.text}`).join('\n')}\n\nЧтобы убрать урок, нажмите его номер.`, { buttons: Array.from({ length: Math.ceil(no.length / 5) }, (_, i) => no.slice(i * 5, i * 5 + 5)) });
 }
-const rebuild = async (id, o = {}) => reelDone(await withProgress(async (onStart) => { await onStart(id); return reels.buildReel(id, o); }));
+const rebuild = async (id, o = {}) => reelDone(await withProgress(async (onStart) => { await onStart(id); return reels.buildReel(id, o); }, reels.isStoring(id) ? 'store' : 'reel'));
 async function fixReel(id, o) {
   const r = await withProgress((onStart) => reels.reviseReel(id, { ...o, author: chat() === owner() ? '' : chat(), onStart }));
   if (!r.ok && !r.reel && r.items?.length) dropFiles(r.items);
@@ -527,6 +614,7 @@ async function onMessage(m, text) {
     if (!said) return b.gate ? settleSoon() : undefined;
     const cmd = /^\/(\w+)/.exec(said)?.[1];
     if (cmd) { setSt((s) => { s.await = null; }); return command(cmd); }
+    if (aw?.clips && !replyId) { setSt((s) => { s.await = null; }); if (!alien && await nameClips(aw.clips, said)) return undefined; }
     if (alien) return toDraft({ item: { kind: 'text', text: said } });
     if (target) { setSt((s) => { s.await = null; }); return fix(target, said, aw?.id === target ? aw.part || '' : ''); }
     if (st().draft?.items.length || b.gate) return toDraft({ words: said });
@@ -546,6 +634,8 @@ async function onMessage(m, text) {
 async function command(cmd) {
   if (cmd === 'people') return sendPeople();
   if (cmd === 'voice') return sendVoices();
+  if (cmd === 'shots') return sendShots();
+  if (cmd === 'ideas') return sendWaitingIdeas();
   if (cmd === 'lessons') return sendLessons();
   if (cmd === 'start' || cmd === 'help') { await send(HELP); if (!cfg().chatId) await send(CONNECT); return; }
   if (cmd === 'week') { sendBatch().then((r) => { if (!r.ok) return send(r.error); }).catch((e) => log('Канал, пачка:', e.message)); return; }
@@ -601,12 +691,20 @@ async function onCallback(q) {
     if (kind === 'm') {
       await done(); await off();
       if (!st().draft) return send('Материала уже нет, пришлите его ещё раз.');
-      return a === 'reel' ? makeReelFromDraft() : makeFromDraft();
+      return a === 'reel' || a === 'stock' ? makeReelFromDraft(a === 'stock') : a === 'store' ? storeFromDraft() : makeFromDraft();
     }
     if (kind === 't') { await done(); await off(); return nameText(a, v); }
     if (kind === 'w') { const w = st().doubt; setSt((s) => { s.doubt = null; }); await done(); await off(); return w && w.id === Number(v) ? fix(w.id, w.words, a) : send('Напишите правку ещё раз.'); }
     if (/^R[spv]?$/.test(kind)) { await done('Собираю'); await off(); return rebuild(id, kind === 'Rs' ? { voice: { provider: 'system' } } : kind === 'Rv' ? { voice: {} } : kind === 'Rp' ? { sound: 'place' } : {}); }
     if (kind === 'Rx') { const r = reels.dropReel(id); await done(r.ok ? 'Убрал' : r.error); return r.ok ? off() : undefined; }
+    if (kind === 'I') { await done('Делаю'); await off(); return makeIdeaReel(id); }
+    if (kind === 'In') { const r = stock.dropIdea(id); await done(r.ok ? 'Хорошо, не делаю' : r.error); return off(); }
+    if (kind === 'h') { await done(); return sendShots(id); }
+    if (kind === 'H') { await done(); return sendHotelShots(id); }
+    if (kind === 'Hc') { await done(); return sendClips(id); }
+    if (kind === 'Hx') { await done(); return getClip(id) ? off([[{ text: '🗑 Да, убрать насовсем', callback_data: `Hd:${id}` }]]) : off(); }
+    if (kind === 'Hd') { const r = dropClip(id); await done(r.ok ? 'Убрал' : r.error); return off(); }
+    if (kind === 'Hn') { const ids = st().await?.clips, h = ch.channelHotels().find((x) => x.id === id); await done(); await off(); if (!ids || !h) return send('Выберите отель в панели, на странице «Канал».'); setSt((s) => { s.await = null; }); setClipHotel(ids, id); return send(`📦 Записал: ${h.name}.`); }
     if (kind === 'S') { if (ch.getPost(id)?.status !== 'pending') return done('Этот пост уже нельзя править'); await done('Меняю звук'); return fixReel(id, { sound: v === 'place' ? 'place' : 'voice' }); }
     if (kind === 'L') {
       const r = keepLesson(id);
@@ -730,8 +828,10 @@ async function loop(mine) {
   if (mine === session) running = false;
 }
 ch.onChannelEvent((e) => {
-  if (e.type !== 'reel_stopped') return tell(everyone(), () => onEvent(e));
   const by = everyone().includes(e.author) ? e.author : owner();
+  if (e.type === 'stock_full') return tell([by], () => send(`📦 Новые кадры на склад не легли: ${e.message}. С роликом всё в порядке.`));
+  if (e.type !== 'reel_stopped') return tell(everyone(), () => onEvent(e));
+  if (e.store) return tell([by], () => send('⏳ Вакиль перезапускался, и кадры не успели лечь на склад. Материал цел.', { buttons: reelButtons(e.reel) }));
   return tell([by], () => send(`⏳ Вакиль перезапускался, и ролик${e.title ? ` «${e.title}»` : ''} не успел собраться. Материал цел.`, { buttons: reelButtons(e.reel) }));
 });
 /** Меню команд видят только те, кто работает с ботом. gone — кому доступ закрыли. */

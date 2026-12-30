@@ -10,6 +10,7 @@ import { contactSheet, thumb } from './ffmpeg.mjs';
 import { cutsOf, roadLine, ROAD_LONG } from './road.mjs';
 import { assetLine, PLAN_FAIL } from './plan.mjs';
 import { stripTags } from './text.mjs';
+import { PLACES } from './clips.mjs';
 
 const EVERY = 2, PER_SHEET = 9, SHEETS = 4, ALL_SHEETS = 24, PER_ASK = 8, MAX_MOMENTS = 12, MAX_SPEECH = 3000;
 /** Без этих ИИ не ответит и на следующий вопрос: дальше идти незачем. */
@@ -47,11 +48,12 @@ const WATCH_SCHEMA = {
       moments: { type: 'array', items: { type: 'object', properties: {
         from: { type: 'number', description: 'с какой секунды' }, to: { type: 'number', description: 'до какой секунды' },
         seen: { type: 'string', description: 'что видно, до 15 слов' },
+        place: { type: 'string', enum: PLACES, description: 'что это за место' },
         quality: { type: 'string', enum: ['good', 'ok', 'bad'] },
         why: { type: 'string', description: 'почему не good, 2-5 слов; у good пусто' },
         face: { type: 'boolean', description: 'крупно видно лицо постороннего человека, его можно узнать' },
         best: { type: 'number', description: 'секунда, на которой главное видно лучше всего' },
-      }, required: ['from', 'to', 'seen', 'quality', 'why', 'face', 'best'] } },
+      }, required: ['from', 'to', 'seen', 'place', 'quality', 'why', 'face', 'best'] } },
     }, required: ['n', 'what', 'moments'] } },
   },
   required: ['materials'],
@@ -60,6 +62,7 @@ const WATCH = `Ты смотришь съёмки для ролика об от�
 - Видео дано листами кадров по порядку, в углу каждого кадра стоит время. Раздели видео на куски подряд, от начала до конца, без пропусков. Новый кусок начинается, когда меняется место, действие или качество. Обычно 2-8 кусков.
 - Фото - один кусок, from и to - 0.
 - seen: что видно, конкретно: «вход в отель, вывеска Elaf Kinda, выходят люди». Только то, что есть на кадре. Отель, город и вид не угадывай: название пиши, если оно написано на самом кадре.
+- place: какое это место. entrance - отель снаружи: фасад, двери, вывеска на улице; lobby - внутри: зал, стойка, вывеска на стене зала; room - номер, кровати, ванная; view - вид из окна номера; breakfast - еда, ресторан; road - улица, путь от отеля к Хараму; haram - сам Харам и площадь перед ним; other - всё остальное: лифт, коридор, магазин, карта.
 - quality: good - светло, резко, сразу понятно, что показано. ok - можно взять, если лучшего нет. bad - темно, смазано, сильно трясётся, кадр завален, палец на камере, только пол или потолок, пусто.
 - best: время того кадра внутри куска, где главное видно лучше всего: вывеска целиком, вход, Кааба. По нему выберут картинку для обложки. У фото - 0.
 - face: true, только если лицо незнакомого человека крупное и его можно узнать. Люди вдалеке, со спины и в толпе - false.
@@ -69,7 +72,7 @@ const WATCH = `Ты смотришь съёмки для ролика об от�
 function readMoments(a, list, dark = []) {
   // ИИ сам заметил, что кадр не очень, а программа намерила почти черноту: такой кусок в ролик не годится
   const black = (m) => dark.filter((t) => t >= num(m.from) && t <= num(m.to)).length, q = (m) => (!['good', 'ok', 'bad'].includes(m.quality) || (m.quality === 'ok' && black(m) > 0 && black(m) * EVERY >= (num(m.to) - num(m.from)) / 2) ? (black(m) ? 'bad' : 'ok') : m.quality);
-  const out = (Array.isArray(list) ? list : []).map((m) => ({ from: Math.max(0, num(m.from)), to: Math.min(a.duration || 0, num(m.to)), seen: flat(m.seen).slice(0, 160), quality: q(m), why: q(m) === 'good' ? '' : flat(m.why).slice(0, 80), face: !!m.face, ...(a.kind === 'video' && num(m.best) > num(m.from) && num(m.best) < num(m.to) ? { best: num(m.best) } : {}) })).filter((m) => m.seen);
+  const out = (Array.isArray(list) ? list : []).map((m) => ({ from: Math.max(0, num(m.from)), to: Math.min(a.duration || 0, num(m.to)), seen: flat(m.seen).slice(0, 160), place: PLACES.includes(m.place) ? m.place : 'other', quality: q(m), why: q(m) === 'good' ? '' : flat(m.why).slice(0, 80), face: !!m.face, ...(a.kind === 'video' && num(m.best) > num(m.from) && num(m.best) < num(m.to) ? { best: num(m.best) } : {}) })).filter((m) => m.seen);
   if (a.kind !== 'video') return out.slice(0, 1).map((m) => ({ ...m, from: 0, to: 0 }));
   return out.filter((m) => m.to - m.from > 0.3).sort((x, y) => x.from - y.from).slice(0, MAX_MOMENTS);
 }
@@ -115,7 +118,7 @@ export function describe(a, i) {
   const s = a.seen;
   if (!s) return assetLine(a, i);
   const bit = (m) => `${m.seen}${m.quality === 'bad' ? ` - ПЛОХО${m.why ? `: ${m.why}` : ''}` : m.why ? ` (${m.why})` : ''}${m.face ? '; крупно чужое лицо' : ''}${m.best ? `; лучше всего видно на ${sec(m.best)} с` : ''}`;
-  return [[assetLine(a, i), s.what, roadLine(a)].filter(Boolean).join('. '), ...s.moments.map((m) => (a.kind === 'video' ? `   ${sec(m.from)}-${sec(m.to)} с: ${bit(m)}` : `   ${bit(m)}`)), s.speech && `   Речь в видео (расшифровала программа, возможны ошибки): «${s.speech.slice(0, 1500)}»`].filter(Boolean).join('\n');
+  return [[assetLine(a, i), a.clip && 'СО СКЛАДА, снято раньше', s.what, roadLine(a)].filter(Boolean).join('. '), ...s.moments.map((m) => (a.kind === 'video' ? `   ${sec(m.from)}-${sec(m.to)} с: ${bit(m)}` : `   ${bit(m)}`)), s.speech && `   Речь в видео (расшифровала программа, возможны ошибки): «${s.speech.slice(0, 1500)}»`].filter(Boolean).join('\n');
 }
 /** Сцена длится, пока звучат слова, и может заехать на плохое место: сдвигаем начало раньше, но в пределах хорошего куска. */
 export function goodStart(from, need, a) {
@@ -191,7 +194,7 @@ function reelFrames(scenes) {
  * Посмотреть готовый ролик. old — ошибки прошлой проверки: ИИ скажет, какие остались.
  * @returns {Promise<{scene:number, kind:string, what:string, fix:string, canFix:boolean, old:number}[]>}
  */
-export async function reviewReel({ file, duration, timeline, plan, assets, brief = {}, facts = '', docs = '', lessons = [], old = [], dir }) {
+export async function reviewReel({ file, duration, timeline, plan, assets, brief = {}, facts = '', docs = '', lessons = [], old = [], field = '', dir }) {
   fs.mkdirSync(dir, { recursive: true });
   // ролик начинается с обложки: для проверки это сцена 0
   const cover = timeline.scenes[0]?.start >= 1, name = (n) => (n ? `сцена ${n}` : 'обложка');
@@ -199,7 +202,7 @@ export async function reviewReel({ file, duration, timeline, plan, assets, brief
   try {
     for (let i = 0; i < frames.length; i += 8) {
       const part = frames.slice(i, i + 8), out = path.join(dir, `check-${images.length}.jpg`);
-      const s = await contactSheet(file, duration, out, { times: part.map((f) => Math.min(f.at, duration - 0.1)), labels: part.map((f) => f.label), w: 306, h: 544, cols: 4, light: true });
+      const s = await contactSheet(file, duration, out, { times: part.map((f) => Math.min(f.at, duration - 0.1)), labels: part.map((f) => f.label), w: 306, h: 544, cols: 4, light: true, field });
       bright.push(...s.bright);
       black.push(...part.filter((_, k) => s.dark[k]).map((f) => `${f.label}, ${clock(f.at)}`));
       images.push(out);

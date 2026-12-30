@@ -279,3 +279,17 @@ input[type=range] { width: 100%; }
 .ch-note { padding: 8px 10px; border-radius: 8px; background: #eef2f1; }
 .ch-note.warn { background: var(--gold-soft); color: var(--gold); }
 .ch-note.bad { background: var(--red-soft); color: var(--red); }
+.ch-shots { gap: 6px; }
+.ch-clips { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); margin-top: 12px; }
+.ch-clip { display: grid; gap: 2px; padding: 0 0 8px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; align-content: start; }
+.ch-clip:hover, .ch-clip:focus-visible { border-color: var(--green); }
+.ch-clip img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.ch-clip b, .ch-clip span { padding: 0 8px; }
+.ch-clip b { margin-top: 4px; font-size: 14px; }
+.ch-clip b::first-letter { text-transform: uppercase; }
+.ch-photo { display: block; max-width: 100%; max-height: 520px; margin: 0 auto; border-radius: 8px; }
+#chIdeas > .card, #chIdeas + .card { margin-top: 14px; }
+.ch-idea .txt { white-space: normal; }
+.ch-strip { display: flex; gap: 4px; flex: none; }
+.ch-strip img { width: 56px; height: 76px; object-fit: cover; border-radius: 6px; }
+@media (max-width: 600px) { .ch-idea { flex-direction: column; } }

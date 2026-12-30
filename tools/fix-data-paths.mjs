@@ -16,6 +16,7 @@ const q = (sql) => { try { return db.prepare(sql).all(); } catch { return []; } 
 for (const r of q("SELECT media_path v FROM messages WHERE media_path != '' ORDER BY id DESC LIMIT 300")) samples.push(r.v);
 for (const r of q("SELECT file v FROM documents WHERE file != ''")) samples.push(r.v);
 for (const r of q("SELECT video v FROM studio_projects WHERE video != ''")) samples.push(r.v);
+for (const r of q('SELECT file v FROM studio_clips')) samples.push(r.v);
 const olds = new Set();
 for (const v of samples) {
   const m = SUB.exec(String(v));

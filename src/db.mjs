@@ -210,6 +210,18 @@ CREATE TABLE IF NOT EXISTS studio_lessons (       -- уроки для роли�
   text TEXT NOT NULL, status TEXT DEFAULT 'offer', replaces INTEGER DEFAULT 0,
   project_id INTEGER DEFAULT 0, author TEXT DEFAULT '', created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS studio_clips (         -- склад кадров: что уже снято у каждого отеля; hotel_id = 0 — отель не назван
+  id INTEGER PRIMARY KEY, hotel_id INTEGER DEFAULT 0,
+  file TEXT NOT NULL, thumb TEXT DEFAULT '', kind TEXT DEFAULT 'video', name TEXT DEFAULT '',
+  duration REAL DEFAULT 0, width INTEGER, height INTEGER, has_audio INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0,
+  seen TEXT DEFAULT '{}', places TEXT DEFAULT '[]', print TEXT DEFAULT '',     -- что увидел ИИ; какие места; отпечаток против повторов
+  used INTEGER DEFAULT 0, used_at INTEGER, author TEXT DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_clips_h ON studio_clips(hotel_id);
+CREATE TABLE IF NOT EXISTS studio_ideas (         -- идеи роликов: new (ждёт кнопки) | doing (делаем) | done | no (не надо) | old (сменилась новой)
+  id INTEGER PRIMARY KEY, hotel_id INTEGER NOT NULL, title TEXT NOT NULL, about TEXT DEFAULT '', clips TEXT DEFAULT '[]',
+  status TEXT DEFAULT 'new', reel INTEGER DEFAULT 0, author TEXT DEFAULT '', created_at INTEGER NOT NULL, decided_at INTEGER
+);
 `;
 
 export function openDb(file) {

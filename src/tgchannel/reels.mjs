@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { patchConfig, log } from '../config.mjs';
 import { all, run, insert } from '../db.mjs';
-import { createProject, getProject, addAsset, buildProject, isBuilding, isChannelReel, setChannelSide, setBrief, setPost, deleteProject, MAX_ASSETS } from '../studio/index.mjs';
+import { createProject, getProject, addAsset, addClip, buildProject, studyProject, inLine, isBuilding, isChannelReel, setChannelSide, setBrief, setPost, deleteProject, MAX_ASSETS } from '../studio/index.mjs';
+import { keepClip, pickClips, listClips, countUse, printOf, placesOf, placeNames, placesAsked, onlyNew } from '../studio/clips.mjs';
 import { parseBrief, planTexts } from '../studio/channelplan.mjs';
 import { listLessons, lessonOffers, offerLesson } from '../studio/lessons.mjs';
 import { stripTags } from '../studio/text.mjs';
@@ -14,7 +15,7 @@ import { drawCover } from './cover.mjs';
 import { REEL_SUBTITLES, REEL_VIDEO, reelTitles, minutes } from './reelart.mjs';
 import { voiceCfg, ttsStatus, GEMINI_VOICES, geminiVoiceLabel } from '../studio/tts.mjs';
 import { readMaterial, materialText, hearVideo, dropFiles } from './material.mjs';
-import { OWN, READY, AI_FAIL, GONE, channelCfg, getPost, reelOf, factsOf, hotelsIn, checkSaid, bannedLine, compose, readyText, alone, noteEvent, coverName, roadOf } from './posts.mjs';
+import { OWN, READY, AI_FAIL, GONE, channelCfg, getPost, reelOf, aboutReel, factsOf, hotelsIn, checkSaid, bannedLine, compose, readyText, alone, noteEvent, coverName, roadOf } from './posts.mjs';
 
 // ---------- голос канала ----------
 /** Чем читать ролики канала. Пока владелец не выбрал голос на слух, читает первый голос Gemini. */
@@ -38,13 +39,27 @@ export function setReelVoice({ provider = 'gemini', voice = '' } = {}) {
 const briefWords = (p) => p.brief.words || [];
 /** Сколько заняла дорога на видео с часами: программа проверила, что оно без склеек, и это такой же факт, как слова владельца. */
 const roadFact = (sec) => `Дорога до Харама на видео владельца снята без перерыва и заняла ${minutes(sec)}, это примерно ${roadMinutes({ sec })} мин.`;
-/** Файлы владельца и то, что говорят в его видео: отсюда берём факты и по этому же сверяем числа. */
-const docsOf = (p) => [p.brief.docs, ...p.assets.filter((a) => a.seen?.speech).map((a) => `Речь в видео «${a.name}» (расшифровала программа, возможны ошибки): «${a.seen.speech}»`), p.result?.road && roadFact(p.result.road)].filter(Boolean).join('\n\n');
-const hotelsFor = (p) => hotelsIn(briefWords(p), docsOf(p));
+/** Файлы владельца и то, что говорят в его видео: отсюда берём факты и по этому же сверяем числа. stock = false — без кадров со склада: о каком отеле ролик, решают не они. */
+const docsOf = (p, stock = true) => [p.brief.docs, ...p.assets.filter((a) => a.seen?.speech && (stock || !a.clip)).map((a) => `Речь в видео «${a.name}» (расшифровала программа, возможны ошибки): «${a.seen.speech}»`), p.result?.road && roadFact(p.result.road)].filter(Boolean).join('\n\n');
+const hotelsFor = (p) => hotelsIn(briefWords(p), docsOf(p, false));
+/** Отель, о котором ролик. Отелей несколько или ни одного — null: чужие кадры не подмешиваем. */
+const theHotel = (p) => { const [h, more] = hotelsFor(p); return more ? null : h || null; };
 /** Последние ролики, которые владелец одобрил: по ним ИИ видит, какая подача ему подходит. */
 const approvedReels = (not) => all("SELECT s.id FROM studio_projects s JOIN tg_posts t ON t.id = s.post_id WHERE s.target = 'channel' AND s.id != ? AND t.status IN ('approved', 'publishing', 'published') ORDER BY t.id DESC LIMIT 3", not)
   .map(({ id }) => getProject(id)).filter((x) => x.plan?.scenes).map((x) => ({ hook: x.plan.hook, seconds: Math.round(x.result?.duration || 0), sound: x.plan.sound, scenes: x.plan.scenes.map((s) => ({ say: stripTags(s.say), text: s.text || '' })) }));
+const STOCK = 6;                                                // столько кадров со склада предлагаем в один ролик
+/** Чего нет в присланном, а на складе у этого отеля есть. При правке — только то, о чём попросили. */
+async function moreShots(p) {
+  const h = theHotel(p), words = briefWords(p).join('\n'), ask = p.plan ? p.brief.pending?.feedback || '' : words, want = placesAsked(ask);
+  if (!h || onlyNew(words) || (p.plan ? !want.length : p.brief.stock || p.assets.some((a) => a.clip)) || !listClips(h.id).length) return [];
+  try {
+    const fresh = [];
+    for (const a of p.assets) if (!a.clip) fresh.push({ ...a, print: await printOf(a) });
+    return pickClips(h.id, { want, fresh, have: p.plan ? [] : fresh.flatMap((a) => placesOf(a.seen)), skip: p.assets.map((a) => a.clip).filter(Boolean), max: Math.min(p.plan ? 2 : STOCK, MAX_ASSETS - p.assets.length) });
+  } catch (e) { log('Канал: склад кадров —', e.message); return []; }
+}
 setChannelSide({
+  more: moreShots,
   voice: () => reelVoice(),
   hear: hearVideo,
   art: {
@@ -90,26 +105,84 @@ async function takeIn(id, items) {
 /**
  * Ролик из материала. → { ok, id: пост, reel } | { ok: false, error, code?, reel?, items? }
  * reel — проект уже создан и всё хранит сам: повторить можно по его номеру. items — проект не создан, материал цел.
+ * clips — собрать из кадров со склада (идея ролика или просьба без файлов).
  */
-export async function makeReel({ items = [], words = [], author = '', onStart = null } = {}) {
+export async function makeReel({ items = [], clips = [], words = [], author = '', onStart = null } = {}) {
   const said = words.map((w) => String(w).trim()).filter(Boolean);
-  if (!items.some(canCut)) return { ok: false, items, error: items.some((i) => i.kind === 'video') ? 'видео больше 20 МБ Telegram мне не отдаёт. Загрузите его в панели, страница «Канал»' : 'для ролика нужны видео или фото' };
+  if (!clips.length && !items.some(canCut)) return { ok: false, items, error: nothing(items) };
   const own = said.map((w) => READY.exec(w)?.[1]).find(Boolean) || '', about = said.filter((w) => !READY.test(w)), b = parseBrief(about);
-  const p = createProject({ target: 'channel', via: 'channel', author, prompt: b.wish, brief: { ...b, words: about, postText: own, docs: '', notes: [], pending: { feedback: '' } } });
+  const p = createProject({ target: 'channel', via: 'channel', author, prompt: b.wish, brief: { ...b, words: about, postText: own, docs: '', notes: [], ...(clips.length ? { stock: true } : {}), pending: { feedback: '' } } });
   const got = await takeIn(p.id, items);
   if (!got.ok) { deleteProject(p.id); return got; }
-  if (!got.added) { deleteProject(p.id); return { ok: false, items: [], error: `ни один файл не открылся. ${got.notes.join(' ')}` }; }
+  for (const c of clips) addClip(p.id, c);
+  if (!got.added && !clips.length) { deleteProject(p.id); return { ok: false, items: [], error: `ни один файл не открылся. ${got.notes.join(' ')}` }; }
   const speech = [b.speech, got.speech].filter(Boolean).join('\n'), script = [b.script, got.script].filter(Boolean).join('\n');
   setBrief(p.id, { docs: got.docs, notes: got.notes, speech, script, words: [...about, got.speech, got.script].filter(Boolean) });
   await onStart?.(p.id);
   return buildReel(p.id);
 }
+// ---------- склад кадров ----------
+const nothing = (items) => (items.some((i) => i.kind === 'video') ? 'видео больше 20 МБ Telegram мне не отдаёт. Загрузите его в панели, страница «Канал»' : 'для ролика нужны видео или фото');
+/** Присланное, которого на складе ещё нет. */
+const newShots = (p) => p.assets.filter((a) => !a.clip && a.seen?.moments?.length && !(p.brief.kept || []).includes(a.n));
+/** У какого отеля положить кадр. На входе или в лобби вывеска другого отеля — не верим словам и кладём без отеля; на дороге чужие вывески обычны. */
+function shelfOf(a, h) {
+  const shown = hotelsIn([], a.seen.moments.filter((m) => ['entrance', 'lobby', 'room', 'breakfast'].includes(m.place)).map((m) => m.seen).join('\n'));
+  return h ? (shown.length && !shown.some((x) => x.id === h.id) ? 0 : h.id) : shown.length === 1 ? shown[0].id : 0;
+}
+/** Разложить кадры проекта по складу. → { clips: новые, same: сколько уже было, bad: сколько плохих, failed } */
+async function putShots(id) {
+  const p = getProject(id), h = theHotel(p), shown = new Set((p.plan?.scenes || []).map((s) => s.asset)), out = { clips: [], same: 0, bad: 0, failed: [] };
+  for (const a of newShots(p)) {
+    try {
+      const r = await keepClip(a, { hotelId: shelfOf(a, h), author: p.author, used: shown.has(a.n) });
+      if (r.state === 'new') out.clips.push(r.clip); else out[r.state]++;
+    } catch (e) { if (e.code === 'full') throw e; log('Канал: кадр на склад —', e.message); out.failed.push(a.name); }
+    setBrief(id, { kept: [...(getProject(id).brief.kept || []), a.n] });
+  }
+  return out;
+}
+/** Ролик уже в посте: считаем, что взято со склада, и кладём туда новое. Большое видео ужимается минуты, поэтому владелец этого не ждёт. */
+function shelve(id) {
+  const p = getProject(id), counted = p.brief.counted || [], took = [...new Set((p.plan?.scenes || []).map((s) => p.assets[s.asset - 1]?.clip).filter((c) => c && !counted.includes(c)))];
+  if (took.length) { countUse(took); setBrief(id, { counted: [...counted, ...took] }); }
+  if (!newShots(p).length) return;
+  setBrief(id, { keeping: true });
+  inLine(async () => {
+    try { await putShots(id); } catch (e) { log('Канал: склад кадров —', e.message); if (e.code === 'full') noteEvent({ type: 'stock_full', author: p.author, message: e.message }); }
+    if (getProject(id)) setBrief(id, { keeping: false });
+  }).catch((e) => log('Канал: склад кадров —', e.message));
+}
+/** Просто положить на склад, без ролика: так сдают съёмку по списку. → { ok, stored: { clips, same, bad, failed, notes } } */
+export async function storeShots({ items = [], words = [], author = '', onStart = null } = {}) {
+  if (!items.some(canCut)) return { ok: false, items, error: nothing(items).replace('для ролика нужны', 'на склад можно положить только') };
+  const p = createProject({ target: 'channel', via: 'channel', author, prompt: 'Кадры на склад', brief: { store: true, words: words.map((w) => String(w).trim()).filter(Boolean), docs: '', notes: [] } });
+  const got = await takeIn(p.id, items);
+  if (!got.ok) { deleteProject(p.id); return got; }
+  if (!got.added) { deleteProject(p.id); return { ok: false, items: [], error: `ни один файл не открылся. ${got.notes.join(' ')}` }; }
+  setBrief(p.id, { docs: got.docs, notes: got.notes });
+  await onStart?.(p.id);
+  return putAway(p.id);
+}
+async function putAway(id) {
+  try {
+    return await studyProject(id, async (p, notes, step) => {
+      if (!p.assets.some((a) => a.seen?.moments?.length)) throw new Error('ИИ не смог посмотреть кадры, попробуйте ещё раз');
+      step('кладу на склад');
+      const r = await putShots(id);
+      deleteProject(id);
+      return { ok: true, stored: { ...r, notes: [...(p.brief.notes || []), ...notes] } };
+    });
+  } catch (e) { return { ok: false, reel: id, store: true, code: e.code || '', error: low(e.message) }; }
+}
+
 /** Собрать (или дособрать) ролик и показать его в посте. voice — другой голос только для этого ролика. */
 export async function buildReel(id, { voice = null, sound = '' } = {}) {
   id = Number(id);
   let p = getProject(id);
   if (!isChannelReel(p)) return { ok: false, error: 'этого ролика уже нет' };
   if (isBuilding(id)) return { ok: false, busy: true, reel: id, error: 'этот ролик сейчас собирается, подождите' };
+  if (p.brief.store) return putAway(id);
   // одобренный или вышедший пост держится за готовый файл: пересборка его бы стёрла
   if (p.post_id && getPost(p.post_id)?.status !== 'pending') return { ...GONE };
   if (sound) p = setBrief(id, { sound, pending: { feedback: sound === 'place' ? 'Сделай с живым звуком места, без диктора.' : 'Сделай с диктором.' } });
@@ -119,10 +192,16 @@ export async function buildReel(id, { voice = null, sound = '' } = {}) {
   }
   return finish(id);
 }
+/** Что на самом деле попало в кадр: просили одно, а в ролик могло войти другое, и пост не должен обещать лишнего. */
+const shownIn = (p) => [...new Set(p.plan.scenes.flatMap((s) => { const a = p.assets[s.asset - 1], from = s.from || 0, to = s.to || from + (s.seconds || 4); return (a?.seen?.moments || []).filter((m) => a.kind !== 'video' || (m.from < to && m.to > from)).map((m) => m.seen); }))].slice(0, 12);
 /** Что показать в посте: файл и всё, что в нём сказано и написано. */
 function reelItem(p) {
   const r = p.result || {}, notes = [...(p.brief.notes || []), ...(r.notes || []), ...(r.questions || [])];
-  const self = r.self, list = (x) => x.join('; '), road = p.plan.road;
+  const self = r.self, list = (x) => x.join('; '), road = p.plan.road, h = theHotel(p);
+  // владелец должен видеть, что в ролике не из сегодняшней съёмки: в отеле с тех пор могло что-то поменяться
+  const old = [...new Set(p.plan.scenes.map((s) => p.assets[s.asset - 1]).filter((a) => a?.clip))];
+  if (old.length) notes.push(`Со склада взял: ${old.map((a) => `${placeNames(placesOf(a.seen))} (прислано ${dayText(a.came)})`).join(', ')}.`);
+  if (newShots(p).length) notes.push(h ? `Новые кадры сохраню на складе: отель ${h.name}.` : 'Новые кадры сохраню на складе. Какой это отель, не понял: выберите его в панели, на странице «Канал».');
   if (road) {
     notes.push(`На часах дороги ${minutes(road.sec)}: столько идёт ваше видео с ${stamp(road.from)} до ${stamp(road.to)}.`);
     // «5 минут пешком» в посте и «Дошли за 12 мин» в ролике рядом выглядят ошибкой: пусть владелец решит, что верно
@@ -137,12 +216,14 @@ function reelItem(p) {
   }
   if (r.frozen) notes.push('Видео короче, чем слова: в конце сцены картинка стоит. Пришлите ещё видео или фото, и я переделаю.');
   if (r.sound !== 'place' && !voiceChosen()) notes.push('Голос пока временный. Послушать и выбрать свой: команда /voice.');
-  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, ...(p.cover ? { cover: p.cover } : {}), width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), notes };
+  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, ...(p.cover ? { cover: p.cover } : {}), width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), shown: shownIn(p), notes };
 }
 const FILES = 'файлы';                                          // под этим именем в посте лежит текст из файлов и видео
 const writing = new Set();                                      // ролик готов, пишем текст поста
+const dayText = (ms) => new Date(ms).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' });
 const labelled = (b) => [b.wish && `Пожелание к ролику и посту: ${b.wish}`, b.speech && `Текст диктора в ролике: ${b.speech}`, b.script && `Сценарий ролика: ${b.script}`].filter(Boolean);
-async function finish(id) {
+async function finish(id) { const r = await intoPost(id); if (r.ok) shelve(id); return r; }
+async function intoPost(id) {
   const p = getProject(id), item = reelItem(p), b = p.brief, text = docsOf(p), docs = text ? [{ kind: 'text', name: FILES, read: text }] : [];
   /** Урок из правки предлагаем, когда новый ролик уже готов: видно, о чём речь. */
   const lesson = () => { if (!b.lesson) return null; setBrief(id, { lesson: null }); return offerLesson({ text: b.lesson.text, replaces: b.lesson.replaces, author: b.lesson.by, projectId: id }); };
@@ -160,7 +241,7 @@ async function finish(id) {
     if (again?.post_id) return { ok: true, id: again.post_id, reel: id };          // нажали дважды: пост уже есть
     try {
       const words = labelled(b);
-      const r = b.postText ? readyText(b.postText) : await compose({ rubric: OWN, hotels: hotelsFor(p), words, material: text, reel: item.said.join('\n') });
+      const r = b.postText ? readyText(b.postText) : await compose({ rubric: OWN, hotels: hotelsFor(p), words, material: text, reel: aboutReel(item) });
       if (!r.ok) return { ok: false, reel: id, error: `ролик готов, а текст поста не написался: ${r.error}` };
       const post = insert('tg_posts', { rubric: OWN, hotel_ids: JSON.stringify(r.hotels.map((h) => h.id)), title: r.title, text: r.text, rows: JSON.stringify(r.rows), cover_title: r.cover_title, words: JSON.stringify(words), questions: JSON.stringify(r.questions),
         material: JSON.stringify({ items: [item, ...docs], notes: [] }), author: p.author, status: 'pending', slot: null, created_at: Date.now() });
@@ -212,21 +293,25 @@ export function dropReel(id) {
   deleteProject(id);
   return { ok: true };
 }
+/** Не ролик, а съёмка, которую просто кладут на склад. */
+export const isStoring = (id) => !!getProject(id)?.brief.store;
 /** Идёт ли по ролику работа: сборка или текст поста. */
 export const reelBusy = (id) => isBuilding(id) || writing.has(Number(id));
+const short = (s) => (s.length > 60 ? `${s.slice(0, 60).replace(/\s+\S*$/, '')}…` : s);
 /** Что сейчас собирается или не собралось — для панели. */
 export const reelsInWork = () => all("SELECT id FROM studio_projects WHERE target = 'channel' AND (status IN ('working', 'error') OR (status = 'ready' AND post_id = 0)) ORDER BY id DESC LIMIT 20").map(({ id }) => getProject(id))
   .filter((p) => !p.post_id || getPost(p.post_id)?.status === 'pending')
-  .map((p) => ({ id: p.id, post: p.post_id, title: p.title || p.prompt.slice(0, 60) || 'Ролик', author: p.author, busy: p.status === 'working' || reelBusy(p.id), step: writing.has(p.id) ? 'пишу текст поста' : p.step, error: p.status === 'error' ? p.error : p.status === 'ready' ? 'Ролик готов, а текста поста ещё нет' : '', code: p.status === 'error' ? p.result?.fail || '' : '', ways: reelWays(p.id, p.status === 'error' ? p.result?.fail : '') }));
+  .map((p) => ({ id: p.id, post: p.post_id, title: p.title || short(p.prompt) || 'Ролик', author: p.author, busy: p.status === 'working' || reelBusy(p.id), step: writing.has(p.id) ? 'пишу текст поста' : p.step, error: p.status === 'error' ? p.error : p.status === 'ready' ? 'Ролик готов, а текста поста ещё нет' : '', code: p.status === 'error' ? p.result?.fail || '' : '', ways: reelWays(p.id, p.status === 'error' ? p.result?.fail : '') }));
 
 /** После внезапной остановки: ролик собрался, а в пост встать не успел — ставим; не собрался — владельцу кнопка «Собрать заново». */
 export async function recoverReels() {
   for (const { id } of all("SELECT id FROM studio_projects WHERE target = 'channel' AND status IN ('ready', 'error')")) {
     const p = getProject(id), post = p.post_id ? getPost(p.post_id) : null;
+    if (p.brief.keeping) shelve(id);                            // не успели разложить по складу
     if (p.status === 'ready' && post?.status === 'pending' && reelOf(post)?.file !== (p.preview || p.video)) { await finish(id); continue; }
     if (p.post_id && post?.status !== 'pending') continue;
     if (p.brief.told || !(p.status === 'ready' ? !p.post_id : /перезапускался/.test(p.error))) continue;
     setBrief(id, { told: true });
-    noteEvent({ type: 'reel_stopped', reel: id, author: p.author, title: p.title, ways: reelWays(id) });
+    noteEvent({ type: 'reel_stopped', store: !!p.brief.store, reel: id, author: p.author, title: p.title, ways: reelWays(id) });
   }
 }

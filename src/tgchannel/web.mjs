@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { patchConfig, log } from '../config.mjs';
-import { kvGet, kvSet } from '../db.mjs';
+import { get, kvGet, kvSet } from '../db.mjs';
 import { hotelMedia } from '../media.mjs';
 import { saveUpload } from '../studio/web.mjs';
 import { docProblem } from '../documents.mjs';
@@ -12,6 +12,8 @@ import { listLessons, keepLesson, addLesson, dropLesson } from '../studio/lesson
 import { voiceSamples, makeVoiceSamples, samplingNow, ttsStatus, voiceCfg } from '../studio/tts.mjs';
 import * as ch from './posts.mjs';
 import * as reels from './reels.mjs';
+import * as stock from './stock.mjs';
+import { SHOTS, listClips, getClip, dropClip, setClipHotel, placeNames, stockSize, stockLimit } from '../studio/clips.mjs';
 import { MAX_FILE, materialDir, materialFile, kindOfFile, dropFiles } from './material.mjs';
 import { channelBotStatus, syncChannelBot, unbindChannelBot, connectChannel, sendBatch, channelPeople, personName, invitePerson, removePerson, postNews, pauseNews } from './bot.mjs';
 
@@ -22,7 +24,10 @@ const forClient = (p) => {
     rubric: ch.rubricLabel(p.rubric), title: p.title, html: ch.postHtml(p), rich: ch.richOn(), status: p.status, slot: p.slot, when: p.slot ? ch.whenText(p.slot) : '', hard: c.hard, soft: c.soft,
     questions: p.questions, error: p.error, link: p.link, at: p.decided_at, cover: p.cover && fs.existsSync(p.cover) ? p.cover.split('-').pop() : '', buttons: ch.readerButtons(p).map((b) => b.text) };
 };
-let batching = false, sampleError = '';
+let batching = false, sampleError = '', stored = null;            // stored — что легло на склад только что: { at, text }
+/** Что изменилось на складе: страница перечитывает его только тогда. */
+const stockMark = () => Object.values(get('SELECT COUNT(*) n, MAX(id) m, SUM(hotel_id) h, SUM(used) u FROM studio_clips')).join('-');
+const clipView = (c) => ({ id: c.id, hotel: c.hotel_id, kind: c.kind, places: placeNames(c.places), about: [...new Set(c.seen.moments?.map((m) => m.seen) || [])].slice(0, 6), seconds: Math.round(c.duration), at: c.created_at, used: c.used, mb: Math.max(0.1, Math.round(c.bytes / 104857.6) / 10), from: c.author ? personName(c.author) : '' });
 /** Кто может читать ролики канала: что готово к работе, а чего не хватает. */
 const voices = () => {
   const now = reels.reelVoice(), list = [['gemini', 'Google Gemini, бесплатно'], ['elevenlabs', 'ElevenLabs, платно'], ['openai', 'OpenAI, платно'], ['system', 'Голос компьютера']];
@@ -40,7 +45,7 @@ export function channelRoutes(route, httpError) {
       people: channelPeople().map((x) => ({ id: x.id, name: personName(x.id) })),
       settings: { ...settings, hasToken: !!token }, bot: channelBotStatus(), paused: ch.paused(), making: batching || ch.makingNow(), batch: kvGet('channel_batch', null),
       coming: ch.comingPosts().map(forClient), done: ch.donePosts(12).map(forClient),
-      reels: reels.reelsInWork().map((r) => ({ ...r, author: r.author ? personName(r.author) : '' })), voice: voices(), lessons: listLessons().map((l) => ({ id: l.id, text: l.text, from: l.author ? personName(l.author) : '' })),
+      reels: reels.reelsInWork().map((r) => ({ ...r, author: r.author ? personName(r.author) : '' })), voice: voices(), stock: { mark: stockMark(), last: stored && Date.now() - stored.at < 3600000 ? stored.text : '' }, ideas: stock.listIdeas().map((i) => ({ id: i.id, hotel: i.hotel.name, title: i.title, about: i.about, clips: i.clips.filter(getClip) })), lessons: listLessons().map((l) => ({ id: l.id, text: l.text, from: l.author ? personName(l.author) : '' })),
       rubrics: Object.entries(ch.RUBRICS).map(([key, r]) => ({ key, ...r, problem: ch.rubricProblem(key) })),
       hotels: ch.channelHotels().map((h) => ({ id: h.id, name: h.name, distance: h.distance || '', facts: h.channel_facts || '', photos: hotelMedia(h.id).filter((m) => m.kind === 'image').length })),
     };
@@ -88,7 +93,7 @@ export function channelRoutes(route, httpError) {
     kvSet('channel_batch', null);
     const s = channelBotStatus();
     // бот подключён — посты придут и в Telegram, и сюда
-    (s.state === 'connected' && s.bound ? sendBatch() : ch.makeBatch()).catch((e) => { log('Канал, пачка:', e.message); kvSet('channel_batch', { at: Date.now(), made: 0, problems: [e.message] }); }).finally(() => { batching = false; });
+    (s.state === 'connected' && s.bound ? sendBatch() : ch.makeBatch().then(() => stock.makeIdeas())).catch((e) => { log('Канал, пачка:', e.message); kvSet('channel_batch', { at: Date.now(), made: 0, problems: [e.message] }); }).finally(() => { batching = false; });
     return { ok: true };
   });
   route('POST', '/api/tg-channel/make', async (q, p, b) => done(await ch.makePost({ rubric: String(b?.rubric || 'honest'), hotelIds: b?.hotelId ? [Number(b.hotelId)] : [], words: String(b?.words || '').trim() ? [String(b.words).trim().slice(0, 4000)] : [] })));
@@ -118,6 +123,7 @@ export function channelRoutes(route, httpError) {
   const begin = (job) => new Promise((resolve, reject) => {
     job((id) => resolve({ ok: true, reel: id })).then((r) => { if (r.ok) return resolve(r); if (r.items) dropFiles(r.items); return reject(httpError(400, r.error[0].toUpperCase() + r.error.slice(1))); }, (e) => { log('Канал, ролик:', e.message); reject(e); });
   });
+  const noted = (job) => job.then((r) => { if (r.stored) stored = { at: Date.now(), text: stock.storedText(r.stored) }; return r; });
   const text = (x, n = 20000) => String(x || '').trim().slice(0, n);
   const labelled = (b) => [text(b?.words), text(b?.speech) && `Озвучка: ${text(b.speech)}`, text(b?.script) && `Сценарий: ${text(b.script)}`].filter(Boolean);
   route('POST', '/api/tg-channel/reel', async (q, p, b) => {
@@ -129,7 +135,36 @@ export function channelRoutes(route, httpError) {
     if (p.act === 'drop') return done(reels.dropReel(p.id));
     const o = { retry: {}, system: { voice: { provider: 'system' } }, place: { sound: 'place' }, voice: { voice: {} } }[p.act];
     if (!o) throw httpError(404, 'Нет такого действия');
-    return begin((onStart) => { const job = reels.buildReel(p.id, o); if (reels.reelBusy(p.id)) onStart(Number(p.id)); return job; });
+    return begin((onStart) => { const job = noted(reels.buildReel(p.id, o)); if (reels.reelBusy(p.id)) onStart(Number(p.id)); return job; });
+  });
+  // склад кадров и идеи роликов
+  route('POST', '/api/tg-channel/store', (q, p, b) => {
+    const items = uploaded(b?.files, MAX_ASSETS);
+    if (!items.some(reels.canCut)) { dropFiles(items); throw httpError(400, 'Выберите видео или фото для склада'); }
+    stored = null;
+    return begin((onStart) => noted(reels.storeShots({ items, words: labelled(b), onStart })));
+  });
+  route('GET', '/api/tg-channel/clips', () => ({
+    size: stockSize(), limit: stockLimit(), total: Object.keys(SHOTS).length, lost: listClips(0).map(clipView),
+    hotels: stock.shotHotels().map((h) => ({ id: h.id, name: h.name, have: h.have.map((k) => SHOTS[k]), lack: h.lack.map((k) => SHOTS[k]), text: stock.shotText(h), clips: listClips(h.id).map(clipView) })),
+  }));
+  route('GET', '/api/tg-channel/clip/:id/:what', (q, p, b, res, req) => {
+    const c = getClip(p.id), file = { file: c?.file, thumb: c?.thumb }[p.what];
+    if (!file || !fs.existsSync(file)) throw httpError(404, 'Кадра на складе нет');
+    sendFile(req, res, file, p.what === 'file' && c.kind === 'video' ? 'video/mp4' : 'image/jpeg');
+    return undefined;
+  });
+  route('POST', '/api/tg-channel/clip/:id/hotel', (q, p, b) => {
+    const h = ch.channelHotels().find((x) => x.id === Number(b?.hotel));
+    if (!h) throw httpError(400, 'Выберите отель');
+    if (!setClipHotel([p.id], h.id)) throw httpError(400, 'Этого кадра на складе уже нет');
+    return { ok: true };
+  });
+  route('POST', '/api/tg-channel/clip/:id/drop', (q, p) => { const r = done(dropClip(p.id)); return { ok: r.ok }; });
+  route('POST', '/api/tg-channel/idea/:id/:act', (q, p) => {
+    if (p.act === 'no') return done(stock.dropIdea(p.id));
+    if (p.act !== 'do') throw httpError(404, 'Нет такого действия');
+    return begin((onStart) => stock.doIdea(p.id, { onStart }));
   });
   // уроки для роликов: из правки — только по кнопке, здесь можно и записать самому
   route('POST', '/api/tg-channel/lesson', (q, p, b) => done(addLesson(b?.text)));

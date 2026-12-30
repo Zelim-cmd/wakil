@@ -20,6 +20,7 @@ umask 077
 mkdir -p "$DATA"
 tar -xzf "$FILE" -C "$DATA"
 [ -n "${OLD:-}" ] && [ -d "$OLD/models" ] && mv "$OLD/models" "$DATA/models" # модель голоса не качать заново
+[ -n "${OLD:-}" ] && [ -d "$OLD/studio/clips" ] && mkdir -p "$DATA/studio" && mv "$OLD/studio/clips" "$DATA/studio/clips" # склада кадров в копии нет, берём нынешний
 WAKIL_DATA="$DATA" node --no-warnings tools/fix-data-paths.mjs || true # копия с другого сервера — поправить пути к файлам
 [ "$RUNNING" = 1 ] && sudo systemctl start wakil
 echo "Готово."

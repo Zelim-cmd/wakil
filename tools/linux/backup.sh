@@ -1,6 +1,7 @@
 #!/bin/bash
 # Резервная копия Вакиля: всё из data/ (база, настройки, вход в WhatsApp, знания, документы, Студия),
-# кроме модели распознавания голоса (скачается заново) и временных файлов ИИ.
+# кроме модели распознавания голоса (скачается заново), временных файлов ИИ и склада кадров data/studio/clips:
+# он бывает в несколько гигабайт, и 14 таких копий заняли бы весь диск. В облако склад уходит отдельно, один раз.
 #   bash tools/linux/backup.sh
 # Сам запускается каждую ночь (systemd: wakil-backup.timer). Копии — в ~/wakil-backups, хранятся последние 14.
 # Ещё и в облако: впишите WAKIL_BACKUP_REMOTE (например, gdrive:wakil) — нужна настроенная программа rclone.
@@ -25,7 +26,7 @@ if [ -f "$DATA/wakil.db" ]; then node --no-warnings "$DIR/tools/backup-db.mjs" "
 DB=()
 [ -f "$TMP/wakil.db" ] && DB=(-C "$TMP" wakil.db)
 tar -czf "$OUT.part" --anchored \
-  --exclude='./models' --exclude='./ai-work' --exclude='./wakil.db' --exclude='./wakil.db-wal' --exclude='./wakil.db-shm' \
+  --exclude='./models' --exclude='./ai-work' --exclude='./studio/clips' --exclude='./wakil.db' --exclude='./wakil.db-wal' --exclude='./wakil.db-shm' \
   --exclude='./*.tmp' --exclude='./*.part' \
   -C "$DATA" . "${DB[@]}"
 mv "$OUT.part" "$OUT"
@@ -38,6 +39,8 @@ ls -1t "$DEST"/wakil-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm
 if [ -n "${WAKIL_BACKUP_REMOTE:-}" ]; then
   if command -v rclone >/dev/null; then
     rclone copy "$OUT" "$WAKIL_BACKUP_REMOTE" && rclone delete --min-age "${KEEP}d" --include 'wakil-*.tar.gz' "$WAKIL_BACKUP_REMOTE" || echo "Не удалось отправить копию в облако ($WAKIL_BACKUP_REMOTE)"
+    # склад кадров: только новые файлы, из облака ничего не удаляем
+    if [ -d "$DATA/studio/clips" ]; then rclone copy --exclude '*.gray' "$DATA/studio/clips" "$WAKIL_BACKUP_REMOTE/clips" || echo "Не удалось отправить склад кадров в облако"; fi
   else
     echo "WAKIL_BACKUP_REMOTE задан, но программа rclone не установлена: sudo apt install rclone"
   fi
