@@ -13,6 +13,7 @@ import { writePlan, pastResults, fullCaption } from './plan.mjs';
 import { writeReelPlan } from './channelplan.mjs';
 import { watchAssets, reviewReel, goodStart, sameProblem } from './watch.mjs';
 import { forgetOffers } from './lessons.mjs';
+import { linkFile } from './clips.mjs';
 import { publishReel, reelInsights } from './instagram.mjs';
 import { PUBLISH_DEFAULTS, SUB_DEFAULTS, VIDEO_DEFAULTS } from './defaults.mjs';
 
@@ -39,7 +40,7 @@ export function listProjects({ limit = 60, target = 'instagram' } = {}) { return
 export const isChannelReel = (p) => p?.target === 'channel';
 const NOT_IG = 'Этот ролик сделан для Telegram-канала, в Instagram он не уходит';
 let channelSide = null;
-/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, art: { subtitles, video, titles, cover(p, plan, кадр, куда) } — вид ролика, context(p) → { facts, docs, channel, check, banned, lessons, approved } }. */
+/** Правила канала (tgchannel/reels.mjs): { voice(p), hear(файл) → слова из видео, art: { subtitles, video, titles, cover(p, plan, кадр, куда) } — вид ролика, context(p) → { facts, docs, channel, check, banned, lessons, approved }, more(p) → кадры со склада, которых не хватает ролику }. */
 export function setChannelSide(o) { channelSide = o; }
 function save(id, patch) {
   const p = { ...patch, updated_at: Date.now() };
@@ -114,6 +115,16 @@ export async function addAsset(id, src, { name = '', note = '', move = true } = 
   const asset = { n: fresh.assets.length + 1, file, name: String(name || path.basename(file)).slice(0, 120), note: String(note || '').slice(0, 500), kind: info.kind, duration: Math.round(info.duration * 100) / 100, width: info.width, height: info.height, hasAudio: info.hasAudio };
   return save(id, { assets: [...fresh.assets, asset] });
 }
+/** Кадр со склада: он уже проверен и просмотрен. Файл общий, поэтому места не занимает и уцелеет, даже если со склада его уберут. */
+export function addClip(id, c) {
+  const p = getProject(id), n = p.assets.length + 1;
+  if (n > MAX_ASSETS) return p;
+  const file = path.join(dirOf(id), 'in', `${String(n).padStart(2, '0')}-s${c.id}${path.extname(c.file)}`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.rmSync(file, { force: true });
+  linkFile(c.file, file);
+  return save(id, { assets: [...p.assets, { n, file, name: c.name || path.basename(file), note: '', kind: c.kind, duration: c.duration, width: c.width, height: c.height, hasAudio: c.hasAudio, seen: c.seen, clip: c.id, came: c.created_at }] });
+}
 export function removeAsset(id, n) {
   const p = getProject(id);
   const a = p.assets.find((x) => x.n === Number(n));
@@ -125,6 +136,22 @@ export function removeAsset(id, n) {
 let chain = Promise.resolve();
 const building = new Set();
 export function isBuilding(id) { return building.has(Number(id)); }
+/** Тяжёлая работа в общей очереди с монтажом: два ffmpeg сразу слабый сервер не потянет. */
+export function inLine(fn) { const job = chain.then(fn); chain = job.catch(() => {}); return job; }
+/** Посмотреть материал без ролика (кадры на склад). then(p, notes, step) — что сделать с просмотренным. */
+export function studyProject(id, then) {
+  id = Number(id);
+  building.add(id);
+  save(id, { status: 'working', step: 'жду очереди', error: '' });
+  const step = (s) => emit('progress', save(id, { step: s }));
+  return inLine(async () => {
+    try { const { p, notes } = await lookAt(id, step); return await then(p, notes, step); } catch (e) {
+      log('Студия: материал', id, '—', e.message);
+      save(id, { status: 'error', step: '', error: String(e.message || e).slice(0, 600), result: { fail: e.code || 'other' } });
+      throw e;
+    }
+  }).finally(() => building.delete(id));
+}
 
 /** Картинки для ИИ: фото — уменьшенное, видео — лист из 6–9 кадров с временем. */
 async function aiImages(p) {
@@ -165,7 +192,7 @@ async function coverFrame(plan, assets, dir) {
  */
 async function selfCheck(id, first, { shoot, plan: common, step }) {
   const p = getProject(id), side = channelSide.context(p), whats = (list) => [...new Set(list.map((x) => x.what))];
-  const look = (cut, old = []) => reviewReel({ file: cut.r.file, duration: cut.r.duration, timeline: cut.r.timeline, plan: cut.plan, assets: p.assets, brief: p.brief, facts: side.facts, docs: side.docs, lessons: side.lessons, old, dir: path.join(dirOf(id), 'ai') });
+  const look = (cut, old = []) => reviewReel({ file: cut.r.file, duration: cut.r.duration, timeline: cut.r.timeline, plan: cut.plan, assets: p.assets, brief: p.brief, facts: side.facts, docs: side.docs, lessons: side.lessons, old, field: channelSide.art?.video?.field, dir: path.join(dirOf(id), 'ai') });
   let found, next;
   step('проверяю готовый ролик');
   try { found = await look(first); } catch (e) { log('Студия: самопроверка —', e.message); return { cut: first, self: { fixed: [], left: [], fail: e.message } }; }
@@ -225,6 +252,8 @@ async function runBuild(id, { feedback, replan, voice }) {
     if (replan || !plan) {
       const seen = reel ? await lookAt(id, step) : { p, notes: [] };
       p = seen.p;
+      // чего нет в присланном, возьмём со склада того же отеля
+      if (reel) for (const c of await channelSide?.more?.(p) || []) p = addClip(id, c);
       step(feedback ? 'переписываю сценарий' : reel ? 'пишу сценарий' : 'смотрю материалы и пишу сценарий');
       const images = await aiImages(p);
       const past = pastResults(listProjects({ limit: 40 }).filter((x) => x.status === 'published').map((x) => ({ ...x, hook: x.plan?.hook, duration: x.result?.duration })));

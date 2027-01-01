@@ -1,4 +1,4 @@
-// Панель → Канал: подключение, «Стоп», посты на неделю с обложками, ролики и голос для них, факты об отелях, как писать.
+// Панель → Канал: подключение, «Стоп», посты на неделю с обложками, ролики и голос для них, идеи роликов и склад кадров, факты об отелях, как писать.
 // Пользуется общими помощниками из app.js ($, api, esc, toast, fieldHtml, collect, busy, every…).
 'use strict';
 
@@ -36,6 +36,26 @@ const chPeopleHtml = (d) => `<div class="card" id="chPeople"><h2>Кто рабо
     <button class="btn" id="chInviteGo" style="margin-top:10px">➕ Пригласить человека</button></div>`;
 /** Ролики в работе и те, что не собрались. Обновляется на месте, не трогая остальную страницу. */
 const chReelsHtml = (d) => d.reels.map((r) => `<div class="lesson" data-reel="${r.id}"><div class="txt">${r.busy ? '<span class="spin"></span> ' : '⚠️ '}<b>${esc(r.title)}</b><div class="muted small">${r.busy ? `${esc(r.step || 'начинаю')}. Обычно это несколько минут, страницу можно закрыть` : `${esc(r.error)}${r.post ? '. Прежний ролик остался в посте' : ''}`}${r.author ? `. Готовит: ${esc(r.author)}` : ''}</div>${r.busy ? '' : `<div class="row" style="margin-top:8px"><button class="btn small primary" data-do="retry">Собрать ещё раз</button>${r.ways.system ? '<button class="btn small" data-do="system">Голосом компьютера</button>' : ''}${r.ways.place ? '<button class="btn small" data-do="place">С живым звуком, без диктора</button>' : ''}${r.ways.drop ? '<button class="btn small" data-do="drop">Убрать</button>' : ''}</div>`}</div></div>`).join('');
+/** Идеи роликов из того, что лежит на складе. Без «Сделай» ничего не собирается. */
+const chIdeasHtml = (d) => (d.ideas.length ? `<div class="card"><h2>Идеи роликов</h2>
+    <p class="muted small">Кадры для них уже есть на складе, снимать ничего не нужно. Готовый ролик тоже будет ждать вашей кнопки.</p>
+    ${d.ideas.map((i) => `<div class="lesson ch-idea" data-idea="${i.id}"><div class="ch-strip">${i.clips.slice(0, 3).map((c) => `<img src="/api/tg-channel/clip/${c}/thumb" alt="" loading="lazy">`).join('')}</div>
+      <div class="txt"><b>${esc(i.title)}</b><div class="muted small">${esc(i.hotel)}</div><div class="small">${esc(i.about)}</div>
+      <div class="row" style="margin-top:8px"><button class="btn small primary" data-idea-act="do">Сделай</button><button class="btn small" data-idea-act="no">Не надо</button></div></div></div>`).join('')}</div>` : '');
+/** Какой отель открыт на складе. 0 — кадры без отеля. */
+let chShelf = null;
+const chDay = (ms) => new Date(ms).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+function chStockHtml(s, last) {
+  const h = s.hotels.find((x) => x.id === chShelf), clips = chShelf ? h?.clips || [] : s.lost, gb = (n) => (n / 1024 ** 3).toLocaleString('ru-RU', { maximumFractionDigits: 1 });
+  return `<div class="row"><h2 class="grow" style="margin:0">Склад кадров</h2><span class="muted small">Занято ${gb(s.size)} из ${gb(s.limit)} ГБ</span></div>
+    <p class="muted small">Кадры из ваших роликов хранятся здесь по отелям, и бот берёт их в новые ролики. Сам он отсюда ничего не удаляет.</p>
+    ${last ? `<div class="ch-note small" style="white-space:pre-wrap;margin-bottom:10px">${esc(last)}</div>` : ''}
+    ${s.hotels.length || s.lost.length ? `<label class="f"><span>Отель</span><select id="chShelfPick">${s.lost.length ? `<option value="0" ${chShelf === 0 ? 'selected' : ''}>Без отеля: ${s.lost.length}</option>` : ''}${s.hotels.map((x) => `<option value="${x.id}" ${x.id === chShelf ? 'selected' : ''}>${x.lack.length ? '' : '✅ '}${esc(x.name)}: ${x.lack.length === s.total ? 'не снят' : x.lack.length ? `нет ${x.lack.length} из ${s.total}` : 'всё снято'}</option>`).join('')}</select></label>` : '<p class="muted">Карточек отелей Мекки пока нет.</p>'}
+    ${chShelf === 0 && s.lost.length ? '<p class="small">Бот не понял, какой это отель. Нажмите на кадр и выберите отель.</p>' : ''}
+    ${h ? `<div class="row ch-shots">${h.have.map((x) => `<span class="tag green">✓ ${esc(x)}</span>`).join('')}${h.lack.map((x) => `<span class="tag">нет: ${esc(x)}</span>`).join('')}</div>` : ''}
+    ${clips.length ? `<div class="ch-clips">${clips.map((c) => `<button class="ch-clip" data-clip="${c.id}"><img src="/api/tg-channel/clip/${c.id}/thumb" alt="${esc(c.places)}" loading="lazy"><b>${esc(c.places)}</b><span class="muted small">${c.kind === 'video' ? `видео ${c.seconds} с` : 'фото'}, ${chDay(c.at)}</span></button>`).join('')}</div>` : h ? '<p class="muted small">Кадров этого отеля пока нет.</p>' : ''}
+    ${h?.text ? `<details style="margin-top:10px"><summary class="small">Сообщение для того, кто снимает</summary><div class="ch-note small" id="chShotText" style="white-space:pre-wrap;margin-top:8px">${esc(h.text)}</div><button class="btn small" id="chShotCopy" style="margin-top:8px">Скопировать</button></details>` : ''}`;
+}
 const chLessonsHtml = ({ lessons: l }) => `<h2>Уроки для роликов</h2>
     <p class="muted small">Так бот делает все ролики. Поправите ролик словами, и он спросит, запомнить ли это на будущее. Сам он ничего не запоминает.</p>
     ${l.map((x) => `<div class="lesson"><div class="txt">${esc(x.text)}${x.from ? `<div class="muted small">От кого: ${esc(x.from)}</div>` : ''}</div><button class="btn small" data-lesson-drop="${x.id}">Убрать</button></div>`).join('') || '<p class="muted small">Пока пусто.</p>'}`;
@@ -63,8 +83,8 @@ function chPostHtml(p) {
       ${(p.reel?.lessons || []).map((l) => `<div class="ch-note"><div class="small">Запомнить это для следующих роликов?</div><b>${esc(l.text)}</b>${l.instead ? `<div class="small muted">Прежний урок забудет: ${esc(l.instead)}</div>` : ''}<div class="row" style="margin-top:8px"><button class="btn small primary" data-learn="${l.id}">Запомнить</button><button class="btn small" data-once="${l.id}">Только для этого ролика</button></div></div>`).join('')}
       <div class="row ch-acts">${wait && p.reel ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="approve" ${p.hard.length ? 'disabled' : ''}>На ближайший день</button>${p.reel.busy ? '' : `<button class="btn" data-act="reel">Изменить ролик</button>`}<button class="btn" data-act="revise">Изменить текст</button><button class="btn" data-act="another">Другой текст</button>${p.reel.busy || !p.reel.sound ? '' : `<button class="btn" data-act="sound">${p.reel.sound === 'place' ? 'Живой звук вместо диктора' : 'Озвучить диктором'}</button>`}${p.reel.spare && !p.reel.busy ? '<button class="btn" data-act="spare">Вернуть голос канала</button>' : ''}<button class="btn" data-act="skip">Не надо</button>`
         : wait && p.own ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="approve" ${p.hard.length ? 'disabled' : ''}>На ближайший день</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой вариант</button>${p.video ? '' : '<button class="btn" data-act="photo">Другая обложка</button>'}${p.extra.length || p.hidden ? `<button class="btn" data-act="extras">${p.hidden ? 'Вернуть фото' : 'Без остальных фото'}</button>` : ''}<button class="btn" data-act="skip">Не надо</button>`
-        : wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
-        : p.status === 'approved' ? '<button class="btn" data-act="unapprove">Снять</button>' : ''}</div></div></div>`;
+        : wait ? `<button class="btn primary" data-act="approve" ${p.hard.length ? 'disabled' : ''}>Одобрить</button><button class="btn" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="revise">Изменить</button><button class="btn" data-act="another">Другой пост</button><button class="btn" data-act="photo">Другое фото</button><button class="btn" data-act="skip">Не надо</button>`
+        : p.status === 'approved' ? `<button class="btn primary" data-act="publish" ${p.hard.length ? 'disabled' : ''}>Опубликовать сейчас</button><button class="btn" data-act="unapprove">Снять</button>` : ''}</div></div></div>`;
 }
 
 PAGES.channel = async () => {
@@ -87,14 +107,17 @@ PAGES.channel = async () => {
         <label class="f" style="margin-top:8px"><span>Текст для диктора. Прочитает слово в слово</span><textarea id="chReelSpeech" rows="4"></textarea></label>
         <label class="f"><span>Сценарий: какие кадры и в каком порядке</span><textarea id="chReelScript" rows="4" placeholder="1. Вход в отель, голос: «Выходим из отеля»&#10;2. Дорога&#10;3. Ворота Харама"></textarea></label></details>
       <div class="row" style="margin-top:8px"><label class="btn">🎬 Выбрать видео и фото<input type="file" id="chReelFiles" multiple hidden accept="video/*,image/*,.heic,.pdf,.docx,.txt"></label><span class="small muted grow" id="chReelList">Файлы не выбраны</span></div>
-      <button class="btn primary" id="chReelGo" style="margin-top:10px">Смонтировать ролик</button>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="chReelGo">Смонтировать ролик</button><button class="btn" id="chStoreGo">📦 Только на склад</button></div>
+      <p class="muted small" style="margin:8px 0 0">Кнопка «Только на склад» сохранит съёмку без ролика. Напишите выше, какой это отель.</p>
       <div id="chReels" style="margin-top:10px">${chReelsHtml(d)}</div></div>
+    <div id="chIdeas">${chIdeasHtml(d)}</div>
     <div class="card"><div class="row"><h2 class="grow" style="margin:0;min-width:180px">Посты на неделю</h2>
       ${d.making ? '<span class="muted"><span class="spin"></span> Пишу посты, на каждый минута-две</span>' : `${waiting > 1 ? `<button class="btn" id="chAll">Одобрить все (${waiting})</button>` : ''}<button class="btn primary" id="chBatch">Собрать пачку</button>`}</div>
       ${d.coming.length ? '' : '<p class="muted">Пока пусто. Нажмите «Собрать пачку»: бот напишет по посту на каждый день выхода.</p>'}
       ${!d.making && d.batch?.problems?.length ? `<div class="small ch-note ${d.batch.made ? 'warn' : 'bad'}" style="margin-top:8px"><b>${d.batch.made ? 'В последней пачке не всё получилось' : 'Последняя пачка не собралась'}:</b>${d.batch.problems.map((p) => `<div>${esc(p)}</div>`).join('')}</div>` : ''}
       ${lacks.length ? `<details style="margin-top:8px"><summary class="small">Чего не хватает для рубрик (${lacks.length})</summary>${lacks.map((r) => `<div class="small">«${esc(r.label)}»: ${esc(r.problem)}</div>`).join('')}</details>` : ''}</div>
     <div class="ch-posts">${[...d.coming].sort((a, b) => (b.own && !b.when) - (a.own && !a.when) || (a.own && !a.when ? b.id - a.id : 0)).map(chPostHtml).join('')}</div>
+    <div class="card" id="chStock" style="margin-top:14px"><h2>Склад кадров</h2><p class="muted small"><span class="spin"></span> Открываю</p></div>
     <div class="grid c2" style="margin-top:14px"><div>
       ${c.hasToken && d.bot.bound ? chPeopleHtml(d) : ''}
       <div class="card" id="chVoice">${chVoiceHtml(d)}</div>
@@ -155,22 +178,61 @@ PAGES.channel = async () => {
     $(`.ch-post[data-id="${r.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   showFiles($('#chReelFiles'), $('#chReelList'));
-  on('#chReelGo', async () => {
+  const sendReel = (where, done) => async () => {
     const files = $('#chReelFiles').files, line = $('#chReelList');
-    if (!files.length) throw new Error('Выберите видео или фото для ролика');
+    if (!files.length) throw new Error('Выберите видео или фото');
     try {
       const sent = await sendFiles(files, line, 'reel');
       line.textContent = 'Проверяю файлы';
-      await post('reel', { files: sent, words: $('#chReelWords').value, speech: $('#chReelSpeech').value, script: $('#chReelScript').value }, 'Начал. Готовый пост появится ниже');
+      await post(where, { files: sent, words: $('#chReelWords').value, speech: $('#chReelSpeech').value, script: $('#chReelScript').value }, done);
     } catch (e) { $('#chReelFiles').onchange(); throw e; }
     await redraw();
-  });
+  };
+  on('#chReelGo', sendReel('reel', 'Начал. Готовый пост появится ниже'));
+  on('#chStoreGo', sendReel('store', 'Начал. Кадры появятся на складе ниже'));
+  // склад перечитываем, только когда на нём что-то изменилось
+  let stock = null, mark = '', last = '';
+  const drawStock = async (n = null, force = false) => {
+    if (n && !force && n.stock.mark === mark && n.stock.last === last) return;
+    if (n) { mark = n.stock.mark; last = n.stock.last; }
+    stock = await api('/api/tg-channel/clips');
+    showStock();
+  };
+  const showStock = () => {
+    const el = $('#chStock');
+    if (!el) return;
+    if (chShelf === null || (chShelf ? !stock.hotels.some((h) => h.id === chShelf) : !stock.lost.length)) chShelf = stock.lost.length ? 0 : stock.hotels[0]?.id ?? 0;
+    const open = el.querySelector('details')?.open;
+    el.innerHTML = chStockHtml(stock, last);
+    if (open && el.querySelector('details')) el.querySelector('details').open = true;
+    if ($('#chShelfPick')) $('#chShelfPick').onchange = (e) => { chShelf = Number(e.target.value); showStock(); };
+    if ($('#chShotCopy')) $('#chShotCopy').onclick = async () => { const t = $('#chShotText'); getSelection().selectAllChildren(t); await navigator.clipboard.writeText(t.textContent).catch(() => document.execCommand('copy')); getSelection().removeAllRanges(); toast('Скопировано, можно отправлять'); };
+  };
+  drawStock(d).catch((e) => { if ($('#chStock')) $('#chStock').innerHTML = `<h2>Склад кадров</h2><p class="muted">${esc(e.message)}</p>`; });
+  $('#chStock').onclick = (e) => {
+    const id = Number(e.target.closest('[data-clip]')?.dataset.clip), c = [...stock?.lost || [], ...(stock?.hotels || []).flatMap((h) => h.clips)].find((x) => x.id === id);
+    if (!c) return;
+    const src = `/api/tg-channel/clip/${c.id}`;
+    modal(`<h2>${esc(c.places[0].toUpperCase() + c.places.slice(1))}</h2>
+      ${c.kind === 'video' ? `<video class="ch-video" src="${src}/file" poster="${src}/thumb" preload="none" controls playsinline></video>` : `<img class="ch-photo" src="${src}/file" alt="">`}
+      <p class="small">${c.about.map(esc).join('<br>')}</p>
+      <p class="muted small">Прислано ${chDay(c.at)}${c.from ? `, от кого: ${esc(c.from)}` : ''}. ${c.used ? `Был в роликах: ${c.used}` : 'В роликах ещё не был'}. Занимает ${c.mb.toLocaleString('ru-RU')} МБ.</p>
+      <label class="f"><span>Отель</span><select id="chClipHotel">${c.hotel ? '' : '<option value="">выберите отель</option>'}${stock.hotels.map((h) => `<option value="${h.id}" ${h.id === c.hotel ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select></label>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="chClipSave">Сохранить</button><button class="btn danger" id="chClipDrop">Убрать со склада</button><button class="btn" data-close>Закрыть</button></div>`, () => {
+      $('#chClipSave').onclick = () => busy($('#chClipSave'), async () => { await post(`clip/${c.id}/hotel`, { hotel: Number($('#chClipHotel').value) }, 'Сохранено'); closeModal(); await drawStock(await api('/api/tg-channel'), true); });
+      $('#chClipDrop').onclick = () => (confirm('Убрать этот кадр насовсем? Готовые ролики с ним останутся.') ? busy($('#chClipDrop'), async () => { await post(`clip/${c.id}/drop`, {}, 'Убрал'); closeModal(); await drawStock(await api('/api/tg-channel'), true); }) : undefined);
+    });
+  };
+  $('#chIdeas').onclick = (e) => {
+    const b = e.target.closest('[data-idea-act]'), act = b?.dataset.ideaAct;
+    return b ? busy(b, async () => { await post(`idea/${b.closest('[data-idea]').dataset.idea}/${act}`, {}, act === 'do' ? 'Начал. Готовый пост появится ниже' : 'Хорошо, не делаю'); await fresh(); }) : undefined;
+  };
   // ролики в работе и голоса перерисовываем сами по себе, поэтому нажатия ловит вся карточка
   const inPlace = (n) => {
-    for (const [id, html] of [['#chReels', chReelsHtml(n)], ['#chVoice', chVoiceHtml(n)], ['#chLessons', chLessonsHtml(n)]]) { const el = $(id); if (el && el.dataset.html !== html && ![...el.querySelectorAll('audio')].some((a) => !a.paused)) { const open = el.querySelector('details')?.open; el.innerHTML = html; el.dataset.html = html; if (open) el.querySelector('details').open = true; } }
+    for (const [id, html] of [['#chReels', chReelsHtml(n)], ['#chVoice', chVoiceHtml(n)], ['#chLessons', chLessonsHtml(n)], ['#chIdeas', chIdeasHtml(n)]]) { const el = $(id); if (el && el.dataset.html !== html && ![...el.querySelectorAll('audio')].some((a) => !a.paused)) { const open = el.querySelector('details')?.open; el.innerHTML = html; el.dataset.html = html; if (open) el.querySelector('details').open = true; } }
   };
   const fresh = async () => inPlace(await api('/api/tg-channel'));
-  $('#chReels').dataset.html = chReelsHtml(d); $('#chVoice').dataset.html = chVoiceHtml(d); $('#chLessons').dataset.html = chLessonsHtml(d);
+  $('#chReels').dataset.html = chReelsHtml(d); $('#chVoice').dataset.html = chVoiceHtml(d); $('#chLessons').dataset.html = chLessonsHtml(d); $('#chIdeas').dataset.html = chIdeasHtml(d);
   $('#chReels').onclick = (e) => {
     const b = e.target.closest('[data-do]'), id = b?.closest('[data-reel]').dataset.reel;
     if (!b || (b.dataset.do === 'drop' && !confirm('Убрать этот ролик? Присланные для него файлы тоже удалятся.'))) return undefined;
@@ -234,6 +296,7 @@ PAGES.channel = async () => {
     const n = await api('/api/tg-channel').catch(() => null);
     if (!n || !$('#chReels')) return;
     inPlace(n);
+    if (document.activeElement?.id !== 'chShelfPick') await drawStock(n).catch(() => {});
     // набранное пожелание, выбранные файлы и просмотр ролика не прерываем
     const typed = ['#chOwnWords', '#chReelWords', '#chReelSpeech', '#chReelScript', '#chLessonText'].some((x) => $(x)?.value.trim()) || ['#chOwnFiles', '#chReelFiles'].some((x) => $(x)?.files.length);
     if (typed || /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName || '') || $$('video, audio').some((v) => !v.paused)) return;

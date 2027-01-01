@@ -42,6 +42,7 @@ import { setDocumentSend, photosFromDocuments } from './documents.mjs';
 import { listSuppliers, addSupplier, updateSupplier, removeSupplier, listSourcings, listDeals, sendSummary, rejectOffer, listDrafts, sendDraft, skipDraft, sendSourcing, dropSourcing, holdSupplier, releaseSupplier, supplierState, supplierStateText, setSuppliersPaused, ownerReachable } from './broker.mjs';
 import * as tgUser from './channels/tg-user.mjs';
 import { servePublic } from './studio/instagram.mjs';
+import { freeHotelClips } from './studio/clips.mjs';
 
 const WEB = path.join(ROOT, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.pdf': 'application/pdf' };
@@ -240,7 +241,7 @@ route('POST', '/api/hotels/:id/media', (q, p, raw) => {
   if (!kind) throw httpError(400, 'Подойдут фото JPG, PNG, WebP и видео MP4');
   return as400(() => ({ ok: true, ...addHotelMedia(Number(p.id), raw, { kind, ext: ext === '.jpeg' ? '.jpg' : ext }) }))();
 }, { raw: true, limit: 30 * 1024 * 1024 });
-route('POST', '/api/hotels/:id/delete', (q, p) => { for (const m of hotelMedia(Number(p.id))) deleteHotelMedia(m.id); run('DELETE FROM hotels WHERE id = ?', Number(p.id)); return { ok: true }; });
+route('POST', '/api/hotels/:id/delete', (q, p) => { for (const m of hotelMedia(Number(p.id))) deleteHotelMedia(m.id); run('DELETE FROM hotels WHERE id = ?', Number(p.id)); freeHotelClips(p.id); return { ok: true }; });
 // проверка отелей: «было — стало», номера без числа мест, фото из прайсов, чего не хватает
 route('GET', '/api/hotel-check', () => {
   const hotels = listHotels({ activeOnly: true });

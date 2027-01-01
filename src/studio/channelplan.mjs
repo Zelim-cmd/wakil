@@ -94,7 +94,7 @@ export const reelSchema = (own, edits, learn) => ({
   required: ['title', 'idea', 'sound', 'voice_style', 'hook', 'scenes', ...(edits ? ['edits'] : []), ...(learn ? ['lesson', 'lesson_replaces'] : []), 'cover_asset', 'cover_at', 'questions'],
 });
 
-function system({ name, voice, rules, own, script, sound, tagsOk, lessons = [], learn = false }) {
+function system({ name, voice, rules, own, script, sound, tagsOk, stock = '', lessons = [], learn = false }) {
   return `Ты - монтажёр Telegram-канала «${name}» об отелях Мекки и Медины. Из съёмок владельца собираешь вертикальный ролик 9:16: пишешь сценарий по сценам, а программа монтирует, озвучивает и ставит субтитры.
 Сначала рассмотри все материалы и реши, о чём ролик и что в нём главное для человека, который выбирает отель. Потом расставь сцены так, чтобы их хотелось досмотреть.
 
@@ -107,7 +107,7 @@ function system({ name, voice, rules, own, script, sound, tagsOk, lessons = [], 
 - Фото: чередуй движение камеры (motion).
 - На кадре вывеска другого отеля - не бери: зритель решит, что это он и есть. Спроси в questions.
 - Крупно лица посторонних людей не бери. Без такого кадра не обойтись - предупреди в questions.
-- Длина: ${own ? 'столько, сколько звучит текст владельца' : '20-40 секунд, дорога до Харама - до минуты; владелец просил другую - сделай, как просил'}.
+${stock === 'some' ? `- Материалы с пометкой СО СКЛАДА сняты раньше, отель тот же. Главное в ролике - то, что владелец прислал сейчас. Со склада бери только то, чего в новом нет и без чего ролик хуже: вход, номер, вид. Не нужны - не бери ни одного.\n` : stock ? '- Все материалы со склада: сняты в разные дни, отель тот же. Возьми те, что подходят к теме, остальные не бери.\n' : ''}- Длина: ${own ? 'столько, сколько звучит текст владельца' : '20-40 секунд, дорога до Харама - до минуты; владелец просил другую - сделай, как просил'}.
 
 ЗВУК (sound)
 ${sound ? `- Владелец уже решил: ${sound === 'voice' ? 'voice, читает диктор' : 'place, живой звук места без диктора'}.` : own ? '- voice: владелец дал текст для диктора.' : `- voice: диктор рассказывает, о чём кадры. Подходит, когда надо объяснить: номер, вид, чем удобен отель, фото без звука.
@@ -216,7 +216,7 @@ export async function writeReelPlan({ brief, notes = [], assets, images, previou
   if (approved.length) parts.push(`ПОСЛЕДНИЕ РОЛИКИ, КОТОРЫЕ ВЛАДЕЛЕЦ ОДОБРИЛ (образец подачи и длины; факты и слова из них не бери)\n${approved.map((x) => JSON.stringify(x)).join('\n')}`);
   if (previous && review) parts.push(`СЦЕНАРИЙ СЕЙЧАС\n${JSON.stringify(nowPlan(previous))}`, `РОЛИК ПО НЕМУ СОБРАН, И ПРОВЕРКА НАШЛА ОШИБКИ\n${review.map((x) => `• ${x.scene ? `сцена ${x.scene}` : 'обложка'}: ${x.what}. ${x.fix}`).join('\n')}\n\nВерни полный сценарий, в котором исправлены только они. Остальные сцены, слова и всё, о чём просил владелец, оставь как есть.`);
   else if (previous && feedback) parts.push(`СЦЕНАРИЙ СЕЙЧАС\n${JSON.stringify(nowPlan(previous))}`, `ВЛАДЕЛЕЦ ПРОСИТ ИЗМЕНИТЬ\n${feedback}\n\nВерни полный новый сценарий. Выполни просьбу, остальное оставь как было.${own ? '' : ' Переставил или заменил кадр - поправь слова и надпись этой сцены: они должны быть о том кадре, который теперь стоит.'}`);
-  const base = parts.join('\n\n'), sys = system({ ...channel, own, script: !!brief.script, sound: brief.sound, tagsOk, lessons, learn });
+  const base = parts.join('\n\n'), sys = system({ ...channel, own, script: !!brief.script, sound: brief.sound, tagsOk, stock: assets.every((a) => a.clip) ? 'all' : assets.some((a) => a.clip) ? 'some' : '', lessons, learn });
   // плохой кусок просим заменить, только если есть чем и владелец не выбирал кадры сам
   const choice = !brief.script && !feedback && assets.some((a) => a.seen?.moments.some((m) => m.quality !== 'bad'));
   let best = null, prompt = base;

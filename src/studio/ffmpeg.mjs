@@ -175,7 +175,7 @@ const fmtT = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart
  * times — свои моменты вместо равномерных, labels — свои подписи вместо времени, w×h — размер одного кадра.
  * @returns {Promise<{file:string, times:number[]}>}
  */
-export async function contactSheet(file, duration, out, { n = 6, tile = 320, w = tile, h = tile, cols = 3, times = null, labels = null, light = false } = {}) {
+export async function contactSheet(file, duration, out, { n = 6, tile = 320, w = tile, h = tile, cols = 3, times = null, labels = null, light = false, field = '' } = {}) {
   times ||= Array.from({ length: n }, (_, i) => Math.max(0, Math.min(duration - 0.1, (duration * (i + 0.5)) / n)));
   const font = path.join(FONTS_DIR, 'Montserrat-Bold.ttf').replace(/\\/g, '/').replace(/:/g, '\\:');
   const inputs = [], parts = [], raw = `${out}.gray`;
@@ -195,7 +195,13 @@ export async function contactSheet(file, duration, out, { n = 6, tile = 320, w =
   if (!fs.existsSync(out)) throw new Error('кадры видео не читаются, пришлите его ещё раз');
   if (!light) return { file: out, times };
   // яркость: темнее этого числа (0-255) три четверти точек. Меньше 45 — кадр почти чёрный; ночной кадр с огнями сюда не попадает
-  const px = fs.readFileSync(raw), bright = times.map((_, i) => [...px.subarray(i * 1024, (i + 1) * 1024)].sort((a, b) => a - b)[767]), dark = bright.map((x) => x < 45);
+  // field — цвет поля вокруг широкого кадра: строки, где только поле, не считаем, иначе светлое фото на тёмном поле сойдёт за чёрное
+  const c = /^#[0-9a-f]{6}$/i.test(field) ? parseInt(field.slice(1), 16) : -1, tone = c < 0 ? -99 : 0.299 * (c >> 16) + 0.587 * ((c >> 8) & 255) + 0.114 * (c & 255);
+  const px = fs.readFileSync(raw), bright = times.map((_, i) => {
+    const all = [...px.subarray(i * 1024, (i + 1) * 1024)], own = all.filter((_, k) => { const at = k - (k % 32); return !all.slice(at, at + 32).every((x) => Math.abs(x - tone) <= 4); });
+    const some = (own.length >= 96 ? own : all).sort((a, b) => a - b);
+    return some[Math.floor(some.length * 0.75) - 1];
+  }), dark = bright.map((x) => x < 45);
   fs.rmSync(raw, { force: true });
   return { file: out, times, bright, dark };
 }

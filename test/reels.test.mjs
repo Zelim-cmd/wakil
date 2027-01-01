@@ -86,7 +86,9 @@ before(async () => {
   await bot.syncChannelBot();
 });
 after(async () => { bot.stopChannelBot(); await sleep(100); db.closeDb(); fs.rmSync(DIR, { recursive: true, force: true }); setTimeout(() => process.exit(0), 50); });
-beforeEach(() => {
+beforeEach(async () => {
+  await studio.inLine(async () => {});                         // прошлый ролик мог ещё раскладывать кадры по складу
+  db.run('DELETE FROM studio_clips');
   calls = []; asked = []; plan = PLAN(); voiceFail = null; spoken = []; looked = []; checked = []; seen = SEEN; found = []; heard = ''; refuseRich = false;
   db.run('DELETE FROM tg_posts'); db.run('DELETE FROM studio_projects'); db.run('DELETE FROM studio_lessons'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%' OR key = 'channel_invites'");
   patchConfig({ tgChannel: { people: [], paused: false, reelVoice: { provider: '' } } });
@@ -266,6 +268,9 @@ test('почти чёрные кадры меряет программа', needF
   await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=360x640:r=30:d=4', '-vf', "eq=brightness=-0.45:contrast=0.4:enable='lt(t,2)'", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f]);
   assert.deepEqual((await contactSheet(f, 4, out, { times: [0.5, 1.5, 2.5, 3.5], light: true })).dark, [true, true, false, false]);
   assert.ok(!fs.existsSync(`${out}.gray`));
+  // широкое фото стоит на тёмно-синем поле: поле - это не чернота
+  const wide = async (color) => { const w = path.join(DIR, 'wide.mp4'); await runFf(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=360x110:r=30:d=2`, '-vf', 'pad=360:640:0:265:color=0x152438', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', w]); return (await contactSheet(w, 2, out, { times: [1], light: true, field: '#152438' })).dark[0]; };
+  assert.equal(await wide('0xC8B090'), false); assert.equal(await wide('0x060606'), true);
 });
 test('сцена не заезжает на плохое место: начало сдвигается, но внутри хорошего куска', () => {
   const m = (from, to, quality) => ({ from, to, seen: 'улица', quality, why: quality === 'bad' ? 'смазано' : '', face: false });

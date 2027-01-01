@@ -1180,6 +1180,8 @@ PAGES.settings = async () => {
 // ---------- старт ----------
 if (document.body.dataset.login) showLogin();
 else {
-  refreshOverview().then(route);
+  // страницы «Канал», «Студия» и другие лежат в своих файлах: ждём, пока загрузятся все, иначе вместо них откроется сводка
+  const loaded = new Promise((r) => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); });
+  Promise.all([refreshOverview(), loaded]).then(route);
   setInterval(refreshOverview, 10000);
 }
