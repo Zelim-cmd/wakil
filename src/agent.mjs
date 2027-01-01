@@ -2,7 +2,7 @@
 import { config, log } from './config.mjs';
 import { get, all, update, insert, addEvent, kvGet, kvSet } from './db.mjs';
 import { ask, patient } from './ai/providers.mjs';
-import { transcribeAny } from './voice.mjs';
+import { transcribeAny, voiceTrouble } from './voice.mjs';
 import * as hub from './channels/hub.mjs';
 import { knowledgeText, hotelsText } from './knowledge.mjs';
 import { lessonsForPrompt, ownerChat } from './learning.mjs';
@@ -337,7 +337,11 @@ export async function handleInbound(msg) {
   if (owner && msg.channel !== 'test' && msg.channel !== 'instagram' && digits(msg.phone || msg.chatId).endsWith(owner.slice(-10)) && owner.length >= 7) {
     if (Date.now() - at > 10 * 60000) return;
     let ownerText = msg.text || '';
-    if (msg.media?.kind === 'audio' && msg.media.path) { const t = await transcribeAny(msg.media.path, msg.media.mime); ownerText = t.ok ? t.text : ''; }
+    if (msg.media?.kind === 'audio' && msg.media.path) { 
+      const t = await transcribeAny(msg.media.path, msg.media.mime), trouble = voiceTrouble(t);
+      if (trouble) { const sent = await hub.send(msg.channel, msg.chatId, trouble); rememberEcho(msg.channel, msg.chatId, trouble, sent.extIds); return; }
+      ownerText = t.text;
+    }
     if (!ownerText) return;
     const r = await ownerChat(ownerText, { via: 'whatsapp', images: msg.media?.kind === 'image' && msg.media.path ? [{ path: msg.media.path, mime: 'image/jpeg' }] : [] });
     const say = `${r.reply}${r.proposal || r.batch ? '\n\nПрименить изменение можно в панели: «Поведение бота» и «Отели и знания».' : ''}`;
@@ -377,9 +381,9 @@ export async function handleInbound(msg) {
 /** Голосовое владельца → текст в историю чата (в фоне, на ответы не влияет). */
 function hearOwner(messageId, media) {
   transcribeAny(media.path, media.mime).then((t) => {
-    if (!t.ok || !t.text) return;
-    const bad = t.understood === false || looksGarbled(t.text);
-    update('messages', messageId, bad ? { unclear: 1, file_text: String(t.meaning || t.text).slice(0, 1000) } : { text: String(t.text).slice(0, 4000) });
+    if (!t.ok) return;
+    const bad = !t.text || t.understood === false || looksGarbled(t.text);
+    update('messages', messageId, bad ? { unclear: 1, file_text: String(t.meaning || t.text || '').slice(0, 1000) } : { text: String(t.text).slice(0, 4000) });
   }).catch((e) => log('Голосовое владельца:', e.message));
 }
 

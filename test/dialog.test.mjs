@@ -188,6 +188,19 @@ test('голосовое не разобрать: клиенту честно, �
   voice.setMockVoice(async () => ({ ok: true, text: 'Нужен отель на три ночи', lang: 'ru' }));
 });
 
+test('голосовое владельца не разобрано: помечаем, примерный смысл виден в панели, в ИИ не идёт', async () => {
+  const p = newTester(41);
+  const file = path.join(DIR, 'o.ogg'); fs.writeFileSync(file, 'OggS');
+  const voiceOut = () => say(p, '', { fromMe: true, media: { kind: 'audio', path: file, mime: 'audio/ogg' } });
+  const rows = () => db.all("SELECT text, unclear, file_text FROM messages WHERE contact_id = ? AND dir = 'out' AND media_kind = 'audio' ORDER BY id", contact(p).id);
+  voice.setMockVoice(async () => ({ ok: true, text: '', lang: 'ru', understood: false, meaning: '' }));
+  await voiceOut(); await until(() => rows()[0]?.unclear);
+  voice.setMockVoice(async () => ({ ok: true, text: 'Отель хаза ю', lang: 'ce', understood: false, meaning: 'Отель хороший' }));
+  await voiceOut(); await until(() => rows()[1]?.unclear);
+  assert.deepEqual(rows().map((m) => ({ ...m })), [{ text: '', unclear: 1, file_text: '' }, { text: '', unclear: 1, file_text: 'Отель хороший' }]);
+  voice.setMockVoice(async () => ({ ok: true, text: 'Нужен отель на три ночи', lang: 'ru' }));
+});
+
 test('владелец ведёт чат и замолчал: через 15 минут бот отвечает сам; «Отвечу сам» — только черновик', async () => {
   const p = newTester(5);
   await say(p, 'Есть номер на двоих?'); await until(() => toClient.length);

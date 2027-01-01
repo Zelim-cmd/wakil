@@ -173,6 +173,21 @@ test('уведомления идут в Telegram, а в WhatsApp — тольк
   patchConfig({ telegram: { ownerChatId: OWNER } });
 });
 
+test('голосовое помощнику не разобрано: говорим примерный смысл и ничего не запоминаем', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, o) => (String(url).includes('/file/bot') ? new Response(Buffer.from('OggS')) : realFetch(url, o));
+  try {
+    const lessons = () => db.all('SELECT id FROM lessons').length, n = lessons();
+    voice.setMockVoice(async () => ({ ok: true, text: 'Отель хаза ю', lang: 'ce', understood: false, meaning: 'Отель хороший' }));
+    await tg.handleUpdate(msg({ voice: { file_id: 'V9', mime_type: 'audio/ogg' } }));
+    assert.match(lastSent().text, /Не уверен, что разобрал[\s\S]*«Отель хороший»[\s\S]*по-русски/);
+    voice.setMockVoice(async () => ({ ok: true, text: '', lang: 'ru', understood: false, meaning: '' }));
+    await tg.handleUpdate(msg({ voice: { file_id: 'V10', mime_type: 'audio/ogg' } }));
+    assert.match(lastSent().text, /Не смог разобрать голосовое/);
+    assert.equal(lessons(), n);
+  } finally { globalThis.fetch = realFetch; voice.setMockVoice(async () => ({ ok: true, text: 'Нужен отель в Медине на три ночи', lang: 'ru' })); }
+});
+
 test('голосовые: чтение OGG/Opus (как в WhatsApp и Telegram)', async () => {
   const pcm = await voice.decodeAudio(path.join(import.meta.dirname, 'fixtures', 'tone.ogg'));
   assert.ok(pcm.length > 16000 * 1.3 && pcm.length < 16000 * 1.7, `длина ${pcm.length}`);

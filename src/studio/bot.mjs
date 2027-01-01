@@ -167,12 +167,13 @@ export async function handleStudioUpdate(u) {
     }
     let text = (m.text || '').trim();
     if (m.voice || m.audio) {
-      const { transcribeAny } = await import('../voice.mjs');
+      const { transcribeAny, voiceTrouble } = await import('../voice.mjs');
       await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
       const dl = await download((m.voice || m.audio).file_id, (m.voice || m.audio).file_size);
       const t = await transcribeAny(dl.file, (m.voice || m.audio).mime_type || 'audio/ogg');
       fs.rmSync(dl.file, { force: true });
-      if (!t.ok || !t.text) return send(`🎤 Не смог разобрать голосовое${t.error ? ` (${t.error})` : ''}. Напишите, пожалуйста, текстом.`, { replyTo: m.message_id });
+      const trouble = voiceTrouble(t);
+      if (trouble) return send(trouble, { replyTo: m.message_id });
       text = t.text;
       await send(`🎤 «${text}»`, { replyTo: m.message_id });
     }

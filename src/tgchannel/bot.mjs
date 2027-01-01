@@ -316,14 +316,15 @@ async function download(fileId, size) {
 }
 async function heard(m) {
   const v = m.voice || m.audio;
-  const { transcribeAny } = await import('../voice.mjs');
+  const { transcribeAny, voiceTrouble } = await import('../voice.mjs');
   const { buf } = await download(v.file_id, v.file_size);
   const file = path.join(DATA, 'channel', `voice-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.ogg`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, buf);
   try {
     const t = await transcribeAny(file, v.mime_type || 'audio/ogg');
-    if (!t.ok || !t.text) { await send(`🎤 Не смог разобрать голосовое${t.error ? ` (${t.error})` : ''}. Напишите, пожалуйста, текстом.`, { replyTo: m.message_id }); return ''; }
+    const trouble = voiceTrouble(t);
+    if (trouble) { await send(trouble, { replyTo: m.message_id }); return ''; }
     const words = fixHaram(t.text);
     await send(`🎤 «${words}»`, { replyTo: m.message_id });
     return words;

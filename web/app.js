@@ -340,13 +340,13 @@ function mediaHtml(m) {
   if (!m.media_kind) return '';
   const file = m.media_path ? `/api/media/${encodeURIComponent(m.media_path.split(/[\\/]/).pop())}` : '';
   if (m.media_kind === 'image' && file) return `<a href="${file}" target="_blank"><img src="${file}" alt="фото"></a>`;
-  if (m.media_kind === 'audio' && file) return `<audio controls src="${file}" style="max-width:240px"></audio><br>${m.unclear ? '<span class="tag gold">бот не разобрал, послушайте</span> ' : ''}`;
+  if (m.media_kind === 'audio' && file) return `<audio controls src="${file}" style="max-width:240px"></audio><br>${m.unclear ? '<span class="tag gold">бот не разобрал, послушайте</span> ' : ''}${m.unclear && m.file_text ? `<div class="muted small">Примерно, могу ошибаться: «${esc(m.file_text)}»</div>` : ''}`;
   if (m.media_kind === 'document' && file && m.dir === 'in') return `<a href="${file}" target="_blank">📎 ${esc(m.file_name || 'файл')}</a><br>`;
   return `<span class="muted">[${({ image: 'фото', audio: 'голосовое', video: 'видео', document: 'файл', sticker: 'стикер' })[m.media_kind] || 'вложение'}]</span> `;
 }
 function renderMessages(msgs, el = $('#msgs'), opts = {}) {
   if (!el) return;
-  const key = msgs.map((m) => m.id + (m.corrected ? 'c' : '')).join(',') + (opts.typing ? 't' : '');
+  const key = msgs.map((m) => m.id + (m.corrected ? 'c' : '') + (m.media_kind !== 'audio' ? '' : m.unclear ? 'u' : m.text ? 't' : '')).join(',') + (opts.typing ? 't' : '');
   if (el.dataset.key === key) return;
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80 || !el.dataset.key;
   el.dataset.key = key;
@@ -1096,7 +1096,7 @@ PAGES.connect = async () => {
         ${c.voice?.engine === 'local' ? fieldHtml({ k: 'voice.model', label: 'Модель', type: 'select', options: Object.entries(s.voiceModels) }, c) : ''}
         ${c.voice?.engine === 'groq' || c.voice?.engine === 'openai' ? fieldHtml({ k: 'voice.apiKey', label: 'Ключ', type: 'password', hint: c.voice.engine === 'groq' ? 'Бесплатно: зарегистрируйтесь на <a href="https://console.groq.com/keys" target="_blank">console.groq.com</a> → API Keys' : '<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com/api-keys</a>' }, c) : ''}
       </div>
-      <p class="muted small">${c.voice?.engine === 'gemini' ? 'Google Gemini: лучше понимает русский и арабский, узнаёт чеченский. Голос отправляется в Google. Не ответит — расшифрую на этом компьютере. Что не разобрал, пришлю вам послушать.' : c.voice?.engine === 'local' ? 'На этом компьютере: бесплатно, голос никуда не отправляется. Первый раз скачивается модель (≈250 МБ), потом 10 секунд речи расшифровываются за 2–5 секунд.' : c.voice?.engine === 'groq' ? 'Groq: точнее и быстрее, бесплатного лимита хватает на сотни голосовых в день. Голос отправляется в Groq.' : ''}</p>
+      <p class="muted small">${c.voice?.engine === 'gemini' ? 'Google Gemini: понимает русский и арабский. Чеченский только узнаёт: покажу вам примерный смысл, а клиенту по нему не отвечу. Каждое голосовое проверяет второй распознаватель Google: услышали разное — значит, не разобрано. Голос отправляется в Google. Не ответит — расшифрую на этом компьютере.' : c.voice?.engine === 'local' ? 'На этом компьютере: бесплатно, голос никуда не отправляется. Первый раз скачивается модель (≈250 МБ), потом 10 секунд речи расшифровываются за 2–5 секунд.' : c.voice?.engine === 'groq' ? 'Groq: точнее и быстрее, бесплатного лимита хватает на сотни голосовых в день. Голос отправляется в Groq.' : ''}</p>
       <button class="btn primary" data-save="voiceCard">Сохранить</button>
     </div>
 

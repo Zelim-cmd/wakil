@@ -603,12 +603,13 @@ export async function handleUpdate(u) {
     // голосовое → текст
     let text = m.text || m.caption || '';
     if (m.voice || m.audio || m.video_note) {
-      const { transcribeAny } = await lazy.voice();
+      const { transcribeAny, voiceTrouble } = await lazy.voice();
       await call('sendChatAction', { chat_id: owner(), action: 'typing' }).catch(() => {});
       const fileId = (m.voice || m.audio || m.video_note).file_id;
       const file = await download(fileId, m.voice ? '.ogg' : '');
       const t = await transcribeAny(file, (m.voice || m.audio)?.mime_type || '');
-      if (!t.ok || !t.text) return send(`🎤 Не смог разобрать голосовое${t.error ? ` (${t.error})` : ''}. Напишите, пожалуйста, текстом.`, { replyTo: m.message_id });
+      const trouble = voiceTrouble(t);
+      if (trouble) return send(trouble, { replyTo: m.message_id });
       text = t.text;
       // голосовой ответ на черновик поставщику — сначала покажем, что поняли
       if (replyLink?.w) return replyToDraft(replyLink.w, text, { voice: true, replyTo: m.message_id });
