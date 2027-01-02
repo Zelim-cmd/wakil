@@ -6,6 +6,7 @@
 //  3) субтитры, заголовок, подписи, логотип; 4) звук: озвучка + звук съёмки и музыка, которые сами притихают под голосом;
 //     громкость — как у Reels (−14 LUFS).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runFf, FONTS_DIR, ensureFfmpeg } from './ffmpeg.mjs';
 import { buildAss } from './text.mjs';
@@ -153,8 +154,9 @@ export async function renderReel(o) {
     fc.push(`[vs][lg]overlay=${pos}:shortest=1[vout]`);
   } else fc.push('[vs]null[vout]');
   fc.push(`[${audioIdx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${f3(T)}[aout]`);
+  const rate = o.maxMb ? rateFor(T, o.maxMb) : 10000;
   args.push('-filter_complex', fc.join(';'), '-map', '[vout]', '-map', '[aout]', '-t', f3(T), '-r', String(fps),
-    '-c:v', 'libx264', '-preset', scale < 1 ? 'veryfast' : 'medium', '-crf', '20', '-maxrate', '10M', '-bufsize', '20M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', String(fps * 2),
+    '-c:v', 'libx264', '-preset', scale < 1 || os.cpus().length < 3 ? 'veryfast' : 'medium', '-crf', '20', '-maxrate', `${rate}k`, '-bufsize', `${rate * 2}k`, '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', String(fps * 2),
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', o.outFile);
   fs.writeFileSync(path.join(work, 'filter.txt'), fc.join(';\n'));
   await runFf(args, { cwd: work, timeoutMs: 30 * 60000 });
@@ -259,6 +261,8 @@ export function mixAudio({ T, orig, music, voice, voiced = [], origVol = 0.25, m
   return out;
 }
 
+/** Сколько кбит/с отдать картинке, чтобы ролик уместился в mb мегабайт. Очень длинному — не меньше 2500: дальше лучше уменьшить кадр. */
+export function rateFor(seconds, mb) { return Math.round(Math.max(2500, Math.min(10000, (mb * 8388.608) / (seconds + 2) - 210))); }
 /** Лёгкая копия для Telegram (боты могут отправлять до 50 МБ). */
 export async function telegramCopy(file, out) {
   if (fs.statSync(file).size < 48 * 1024 * 1024) return file;

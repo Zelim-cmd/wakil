@@ -172,6 +172,12 @@ test('картинка замирает на своём плане, а не на
   await renderReel({ scenes: [{ asset: 1, say: '', seconds: 4, ...startOf(0.5, 4, a) }], assets: [a], speech: null, hook: '', outro: '', video: {}, subtitles: {}, workDir: path.join(DIR, 'held'), outFile: out, scale: 0.25 });
   assert.deepEqual(await Promise.all([0.5, 2.5, 3.8].map((x) => colorAt(out, x))), ['r', 'r', 'r']);
 });
+test('ролик для канала сразу влезает в Telegram', async () => {
+  const { rateFor } = await import('../src/studio/render.mjs'), mb = (sec) => ((rateFor(sec, 46) + 192) * (sec + 2)) / 8388.608;
+  assert.equal(rateFor(20, 46), 10000, 'короткому хватает полного качества');
+  for (const sec of [40, 77, 97, 130]) assert.ok(mb(sec) <= 46.1, `${sec} с: ${mb(sec).toFixed(1)} МБ`);
+  assert.equal(rateFor(600, 46), 2500);
+});
 async function colorAt(file, at) { const out = path.join(DIR, `c-${Math.random().toString(36).slice(2)}.rgb`); await runFf(['-v', 'error', '-y', '-ss', at.toFixed(3), '-i', file, '-frames:v', '1', '-vf', 'crop=20:20,scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', out]); const [r, g, b] = fs.readFileSync(out); return r > g + 40 && r > b + 40 ? 'r' : b > r + 40 && b > g + 40 ? 'b' : g > r + 20 && g > b + 20 ? 'g' : `${r},${g},${b}`; }
 /** Ролик, который уже собрал бот. */
 async function ready({ channel = true } = {}) {

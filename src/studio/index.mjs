@@ -321,7 +321,8 @@ async function runBuild(id, { feedback, replan, voice }) {
       const r = await renderReel({
         scenes: plan.scenes, assets: p.assets, speech, hook: start === 'none' ? '' : plan.hook, outro: reel ? '' : (sc().video?.outroText || '').trim() || plan.outro || '',
         subtitles: look.subtitles, video: resolveMedia(look.video), intro, road: plan.road || null, titles: look.titles,
-        cover: plan.cover, workDir: dir, outFile: path.join(outDir, `reel-${stamp}.mp4`), scale: renderScale, onStep: (s) => step('монтирую: ' + s),
+        cover: plan.cover, workDir: dir, outFile: path.join(outDir, `reel-${stamp}.mp4`), scale: renderScale, maxMb: reel ? 46 : 0,   // канал: Telegram берёт до 50 МБ, а уменьшать готовый ролик — терять качество
+        onStep: (s) => step('монтирую: ' + s),
       });
       if (speech?.lost) plan = { ...plan, notes: [...(plan.notes || []), `Диктор, похоже, пропустил слова: «${speech.lost}». Послушайте это место: в редакторе фразу можно прочитать заново.`] };
       if (reel && speech && !speech.timed && speech.provider !== 'system') plan = { ...plan, notes: [...(plan.notes || []), 'Когда звучит каждое слово, в этот раз посчитал примерно: Google не ответил. Если субтитры спешат или отстают, соберите ролик ещё раз в редакторе.'] };
