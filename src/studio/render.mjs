@@ -1,114 +1,67 @@
 // Монтаж ролика 9:16 (1080×1920, 30 кадров/с) — всё делает ffmpeg:
-//  1) каждая сцена — отдельный кусок: видео обрезаем/ускоряем под длину фразы, вертикальное — по кадру,
-//     горизонтальное — на размытом фоне; фото — с плавным приближением или проездом;
-//  2) склейка с переходами; 3) субтитры, заголовок, подписи, логотип; 4) звук: озвучка + оригинальный звук
-//     и музыка, которые сами притихают под голосом; громкость — как у Reels (−14 LUFS).
+//  1) каждая сцена — отдельный кусок: видео обрезаем и ускоряем под длину фразы, фото — с плавным движением камеры;
+//     где лежит кадр и как едет камера, считает web/reelmath.mjs, тот же счёт показывает редактор;
+//  2) стык двух сцен — тоже отдельный кусочек со своим переходом. Клеим всё подряд, по одному файлу за раз: сколько бы ни было
+//     сцен, памяти нужно одинаково (раньше все сцены открывались сразу, и длинный ролик сервер бы не потянул);
+//  3) субтитры, заголовок, подписи, логотип; 4) звук: озвучка + звук съёмки и музыка, которые сами притихают под голосом;
+//     громкость — как у Reels (−14 LUFS).
 import fs from 'node:fs';
 import path from 'node:path';
 import { runFf, FONTS_DIR, ensureFfmpeg } from './ffmpeg.mjs';
 import { buildAss } from './text.mjs';
 import { VIDEO_DEFAULTS } from './defaults.mjs';
 import { roadTimeline, roadHold } from './road.mjs';
-export { VIDEO_DEFAULTS };
+import { buildTimeline, joinsOf, transitionOf, subtitleWords, cameraOf, placeOf, backOf, pieceOf, sizeOf } from '../../web/reelmath.mjs';
+export { VIDEO_DEFAULTS, buildTimeline };
 
-const XFADE = { fade: 'fade', slide: 'slideleft', zoom: 'zoomin', wipe: 'wipeleft', dissolve: 'dissolve' };
-const MOTIONS = ['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pan_down'];
-
-/**
- * Раскладка по времени: сцена длится, пока звучит её фраза; сцены без слов — заданное число секунд.
- * @param {{asset:number, say?:string, seconds?:number|null}[]} scenes
- * @param {{text,part,start,end}[]} words время слов в файле озвучки (part = номер сцены)
- * @returns {{scenes:{i:number, start:number, dur:number, voice:null|{from:number,to:number}}[], total:number, words:{text,part,start,end}[]}}
- */
-export function buildTimeline(scenes, words, voiceDuration, { lead = 0.18, tail = 0.45, minScene = 1.2, silentScene = 2.5, outroSec = 0 } = {}) {
-  const byPart = scenes.map((_, i) => words.filter((w) => w.part === i));
-  const voiced = byPart.map((ws) => ws.length > 0);
-  const out = [];
-  let t = 0;
-  for (let i = 0; i < scenes.length; i++) {
-    const ws = byPart[i];
-    let voice = null, dur;
-    if (ws.length) {
-      const prevVoiced = i > 0 && voiced[i - 1];
-      const nextVoiced = i < scenes.length - 1 && voiced[i + 1];
-      const from = prevVoiced ? (byPart[i - 1].at(-1).end + ws[0].start) / 2 : Math.max(0, ws[0].start - lead);
-      const to = nextVoiced ? (ws.at(-1).end + byPart[i + 1][0].start) / 2 : Math.min(voiceDuration, ws.at(-1).end + tail);
-      voice = { from, to };
-      dur = Math.max(minScene, to - from);
-    } else {
-      dur = Math.max(1, Math.min(10, Number(scenes[i].seconds) || silentScene));
-    }
-    out.push({ i, start: t, dur, voice });
-    t += dur;
-  }
-  if (outroSec > 0 && out.length) { out.at(-1).dur += outroSec; t += outroSec; }
-  // время слов — уже по ролику
-  const tw = [];
-  for (const sc of out) {
-    if (!sc.voice) continue;
-    for (const w of byPart[sc.i]) tw.push({ ...w, start: sc.start + w.start - sc.voice.from, end: sc.start + w.end - sc.voice.from });
-  }
-  return { scenes: out, total: t, words: tw };
-}
-
+const FPS = 30;
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
-const f3 = (n) => Number(n).toFixed(3);
+const f3 = (n) => Number(n).toFixed(3), f5 = (n) => Number(n).toFixed(5);
+const STEREO = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
-function fitFilter(mode, W, H, color, field = '#000000') {
-  const eq = color ? ',eq=saturation=1.12:contrast=1.04' : '';
-  // ровное поле вместо размытого фона; кадр чуть крупнее экрана, чтобы не был узкой полоской
-  if (mode === 'field') return `scale=${even(W * 1.15)}:-2,crop=${W}:'min(ih,${H})',setsar=1${eq},pad=${W}:${H}:0:(oh-ih)/2:color=${field.replace('#', '0x')}`;
-  if (mode === 'crop') return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1${eq}`;
-  return `split[fa][fb];[fa]scale=${even(W / 4)}:${even(H / 4)}:force_original_aspect_ratio=increase,crop=${even(W / 4)}:${even(H / 4)},boxblur=10:2,scale=${W}:${H},eq=brightness=-0.06${eq}[bg];` +
-    `[fb]scale=${W}:${H}:force_original_aspect_ratio=decrease${eq}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1`;
-}
-const fillMode = (setting, a) => (setting === 'crop' || setting === 'blur' ? setting : a.width && a.height && a.width / a.height < 0.75 ? 'crop' : setting === 'field' ? 'field' : 'blur');
-
-/** Один кусок ролика: L секунд, 1080×1920, 30 к/с, звук стерео 48 кГц (свой или тишина). */
-async function renderScene({ asset, scene, L, out, W, H, fps, settings, cwd, road = null }) {
-  const mode = fillMode(settings.fill, asset), fit = (w, h) => fitFilter(mode, w, h, settings.color !== false, settings.field);
-  const args = ['-y'];
-  let vf, af = null;
+/** Один кусок ролика: frames кадров W×H без звука; свой звук съёмки, если он нужен, — рядом в WAV. */
+async function renderScene({ asset, scene, frames, cuts, out, wav, W, H, settings, cwd, road = null }) {
+  const L = frames / FPS, look = { fill: settings.fill, motion: settings.motion !== false && !scene.cover, seconds: L }, cam = cameraOf(asset, scene, look), back = backOf(scene, settings.fill);
+  const eq = settings.color !== false ? ',eq=saturation=1.12:contrast=1.04' : '', field = (settings.field || '#000000').replace('#', '0x');
+  const args = ['-y'], sound = [];
+  // размытый фон: сам кадр, растянутый на весь экран и смазанный
+  const blurred = (w, h) => `scale=${even(w / 4)}:${even(h / 4)}:force_original_aspect_ratio=increase,crop=${even(w / 4)}:${even(h / 4)},boxblur=10:2,scale=${w}:${h},setsar=1,eq=brightness=-0.06${eq}`;
+  let vf;
   if (asset.kind === 'image') {
-    // фото: собираем один кадр в 2× размере (так приближение идёт плавно), потом zoompan
-    const N = Math.max(2, Math.round(L * fps));
-    const motion = settings.motion === false || scene.cover ? 'none' : MOTIONS.includes(scene.motion) ? scene.motion : 'zoom_in';
-    const Z = 1.12;
-    const zp = {
-      none: [`1`, `iw/2-(iw/zoom/2)`, `ih/2-(ih/zoom/2)`],
-      zoom_in: [`1+${Z - 1}*on/${N}`, `iw/2-(iw/zoom/2)`, `ih/2-(ih/zoom/2)`],
-      zoom_out: [`${Z}-${Z - 1}*on/${N}`, `iw/2-(iw/zoom/2)`, `ih/2-(ih/zoom/2)`],
-      pan_left: [`${Z}`, `(iw-iw/zoom)*(1-on/${N})`, `ih/2-(ih/zoom/2)`],
-      pan_right: [`${Z}`, `(iw-iw/zoom)*on/${N}`, `ih/2-(ih/zoom/2)`],
-      pan_up: [`${Z}`, `iw/2-(iw/zoom/2)`, `(ih-ih/zoom)*(1-on/${N})`],
-      pan_down: [`${Z}`, `iw/2-(iw/zoom/2)`, `(ih-ih/zoom)*on/${N}`],
-    }[motion];
+    // фото: собираем один большой кадр (так камера едет плавно), потом zoompan
+    const z = Math.max(cam.from.z, cam.to.z), S = Math.max(2, Math.min(4, z * 2)), CW = even(W * S), CH = even(H * S), covered = Math.min(cam.from.z, cam.to.z) >= sizeOf(asset).full - 0.01;
+    const line = (a, b) => `${f5(a)}+${f5(b - a)}*on/${frames}`.replace('+-', '-');
     args.push('-i', asset.file);
-    vf = `[0:v]${fit(W * 2, H * 2)},zoompan=z='${zp[0]}':x='${zp[1]}':y='${zp[2]}':d=${N}:s=${W}x${H}:fps=${fps},trim=end_frame=${N},format=yuv420p[v]`;
-  } else if (road) {
-    // дорога с часами: картинка ускорена ровно, живой звук - с обычной скоростью
-    args.push('-ss', f3(road.from), '-t', f3(road.len + 0.1), '-i', asset.file);
-    vf = `[0:v]setpts=(PTS-STARTPTS)/${road.speed.toFixed(5)},fps=${fps},${fit(W, H)},tpad=stop_mode=clone:stop_duration=${f3(L)},trim=duration=${f3(L)},setpts=PTS-STARTPTS,format=yuv420p[v]`;
-    if (asset.hasAudio && scene.keep_sound !== false) { args.push('-ss', f3(road.sound), '-t', f3(L), '-i', asset.file); af = `[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${f3(L)},asetpts=PTS-STARTPTS[a]`; }
+    const fit = back === 'field' || covered ? `scale=${CW}:${CH}:force_original_aspect_ratio=decrease,setsar=1${eq},pad=${CW}:${CH}:(ow-iw)/2:(oh-ih)/2:color=${field}`
+      : `split[fa][fb];[fa]${blurred(CW, CH)}[bg];[fb]scale=${CW}:${CH}:force_original_aspect_ratio=decrease,setsar=1${eq}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
+    vf = `[0:v]${fit},zoompan=z='${line(cam.from.z, cam.to.z)}':x='(${line(cam.from.x, cam.to.x)})*iw-iw/zoom/2':y='(${line(cam.from.y, cam.to.y)})*ih-ih/zoom/2':d=${frames}:s=${W}x${H}:fps=${FPS},trim=end_frame=${frames},setsar=1,format=yuv420p[v]`;
   } else {
-    const dur = asset.duration || L;
-    let from = Math.max(0, Math.min(Number(scene.from) || 0, Math.max(0, dur - 0.5)));
-    let speed = 1; // >1 — замедляем
-    if (from + L > dur) {
-      if (dur >= L) from = dur - L;
-      else { from = 0; speed = Math.min(1.45, L / dur); }
-    }
-    const srcLen = Math.min(dur - from, L / speed);
-    args.push('-ss', f3(from), '-t', f3(srcLen + 0.1), '-i', asset.file);
-    vf = `[0:v]${speed > 1.001 ? `setpts=${f3(speed)}*PTS,` : ''}fps=${fps},${fit(W, H)},tpad=stop_mode=clone:stop_duration=${f3(L)},trim=duration=${f3(L)},setpts=PTS-STARTPTS,format=yuv420p[v]`;
-    if (asset.hasAudio && scene.keep_sound !== false) {
-      af = `[0:a]${speed > 1.001 ? `atempo=${f3(Math.max(0.5, 1 / speed))},` : ''}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${f3(L)},asetpts=PTS-STARTPTS[a]`;
+    // дорога с часами: картинка ускорена ровно, живой звук — с обычной скоростью
+    const piece = road ? { from: road.from, len: road.len, speed: road.speed } : pieceOf(asset, scene, L);
+    // запас в 0,1 с — на округление; если картинка в конце стоит, запаса нет: иначе она замрёт на первом кадре соседнего плана
+    args.push('-ss', f3(piece.from), '-t', f3(piece.len + (piece.stuck > 0 ? 0 : 0.1)), '-i', asset.file);
+    const b = placeOf(asset, cam.from), mw = even(b.width * W), mh = even(b.height * H), cw = Math.min(mw, W), ch = Math.min(mh, H), cx = Math.max(0, Math.min(mw - cw, Math.round(-b.left * W))), cy = Math.max(0, Math.min(mh - ch, Math.round(-b.top * H)));
+    const part = `scale=${mw}:${mh},crop=${cw}:${ch}:${cx}:${cy},setsar=1${eq}`;
+    const fit = cw === W && ch === H ? part : back === 'field' ? `${part},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${field}` : `split[fa][fb];[fa]${blurred(W, H)}[bg];[fb]${part}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
+    vf = `[0:v]setpts=(PTS-STARTPTS)/${f5(piece.speed)},fps=${FPS},${fit},tpad=stop_mode=clone:stop_duration=${f3(L + 1)},trim=end_frame=${frames},setpts=PTS-STARTPTS,format=yuv420p[v]`;
+    if (wav && asset.hasAudio && scene.keep_sound !== false) {
+      const tempo = road || Math.abs(piece.speed - 1) < 0.001 ? '' : `${piece.speed > 2 ? `atempo=2,atempo=${f3(piece.speed / 2)}` : `atempo=${f3(Math.max(0.5, piece.speed))}`},`;
+      if (road) args.push('-ss', f3(road.sound), '-t', f3(L), '-i', asset.file);
+      vf += `;[${road ? 1 : 0}:a]${tempo}${STEREO},apad,atrim=duration=${f3(L)},asetpts=PTS-STARTPTS[a]`;
+      sound.push('-map', '[a]', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-t', f3(L), wav);
     }
   }
-  if (!af) { args.push('-f', 'lavfi', '-t', f3(L), '-i', 'anullsrc=r=48000:cl=stereo'); af = `[1:a]atrim=duration=${f3(L)},asetpts=PTS-STARTPTS[a]`; }
-  args.push('-filter_complex', `${vf};${af}`, '-map', '[v]', '-map', '[a]', '-r', String(fps),
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', '-t', f3(L), out);
+  // опорные кадры ровно там, где кончается и начинается переход: склейка потом берёт середину куска без перекодирования
+  const keys = cuts.filter((x) => x > 0 && x < frames).map((x) => f5((x - 0.25) / FPS));
+  args.push('-filter_complex', vf, '-map', '[v]', '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-bf', '0', ...(keys.length ? ['-force_key_frames', keys.join(',')] : []), '-pix_fmt', 'yuv420p', '-frames:v', String(frames), out, ...sound);
   await runFf(args, { cwd, timeoutMs: 10 * 60000 });
+  return sound.length > 0;
+}
+/** Кусочек перехода: последние frames кадров одной сцены и первые frames другой. */
+async function renderJoin({ a, aFrames, b, frames, kind, out, cwd }) {
+  const norm = `fps=${FPS},settb=1/${FPS},trim=end_frame=${frames},setpts=PTS-STARTPTS,format=yuv420p`;
+  await runFf(['-y', '-ss', f5((aFrames - frames) / FPS), '-i', a, '-i', b, '-filter_complex', `[0:v]${norm}[x];[1:v]${norm}[y];[x][y]xfade=transition=${transitionOf(kind)?.ff || 'fade'}:duration=${f5(frames / FPS)}:offset=0,trim=end_frame=${frames},format=yuv420p[v]`,
+    '-map', '[v]', '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '14', '-bf', '0', '-pix_fmt', 'yuv420p', out], { cwd, timeoutMs: 10 * 60000 });
 }
 
 /**
@@ -123,7 +76,7 @@ export async function renderReel(o) {
   await ensureFfmpeg();
   const settings = { ...VIDEO_DEFAULTS, ...(o.video || {}), music: { ...VIDEO_DEFAULTS.music, ...(o.video?.music || {}) }, logo: { ...VIDEO_DEFAULTS.logo, ...(o.video?.logo || {}) } };
   const scale = o.scale || 1;
-  const W = even(1080 * scale), H = even(1920 * scale), fps = 30;
+  const W = even(1080 * scale), H = even(1920 * scale), fps = FPS;
   const work = o.workDir;
   fs.mkdirSync(work, { recursive: true });
   const scenes = o.scenes.filter((s) => o.assets[s.asset - 1]), shift = o.intro ? 1 : 0;
@@ -131,19 +84,28 @@ export async function renderReel(o) {
   if (o.intro) scenes.unshift({ cover: true, seconds: o.intro.seconds, say: '', text: '', motion: 'none' });
   const outroText = (o.outro ?? settings.outroText ?? '').trim();
   const words = (o.speech?.words || []).map((w) => (shift ? { ...w, part: w.part + shift } : w));
-  const tl = buildTimeline(scenes.map((s) => ({ ...s, say: s.say })), words, o.speech?.duration || 0, { outroSec: outroText ? Number(settings.outroSec) || 2.5 : Math.max(0.4, roadHold(o.road, scenes.length - 1 - shift)) });
-  const X = settings.transition === 'cut' ? 0 : Math.max(0.15, Math.min(0.8, Number(settings.transitionSec) || 0.35));
-  const n = tl.scenes.length, road = o.road ? roadTimeline(o.road, tl.scenes, X, shift) : null;
-  // 1) куски
-  const clips = [];
+  const tl = buildTimeline(scenes, words, o.speech?.duration || 0, { outroSec: outroText ? Number(settings.outroSec) || 2.5 : Math.max(0.4, roadHold(o.road, scenes.length - 1 - shift)) });
+  const n = tl.scenes.length;
+  // всё время — целыми кадрами: тогда куски сходятся встык, а голос и картинка не расползаются
+  const edge = [...tl.scenes.map((x) => Math.round(x.start * FPS)), Math.round(tl.total * FPS)], joins = joinsOf(scenes, tl.scenes.map((x) => x.dur), settings);
+  const cross = joins.map((j, k) => (j.sec ? Math.max(2, Math.min(2 * Math.round((j.sec * FPS) / 2), 2 * Math.floor((Math.min(edge[k] - edge[k - 1], edge[k + 1] - edge[k]) - 1) / 2))) : 0));
+  const road = o.road ? roadTimeline(o.road, tl.scenes, cross.map((x) => x / FPS), shift) : null;
+  // 1) куски и переходы между ними
+  const clips = [], list = [];
+  const put = (file, from, to) => { if (to > from) list.push(`file '${file}'`, `inpoint ${f5((from + 0.25) / FPS)}`, `outpoint ${f5((to - 0.25) / FPS)}`, `duration ${f5((to - from) / FPS)}`); };
   for (let k = 0; k < n; k++) {
-    const sc = tl.scenes[k];
-    const L = sc.dur + (k > 0 ? X / 2 : 0) + (k < n - 1 ? X / 2 : 0);
-    const file = path.join(work, `scene${String(k).padStart(2, '0')}.mkv`);
+    const head = cross[k], end = cross[k + 1] || 0, frames = edge[k + 1] - edge[k] + head / 2 + end / 2, name = `scene${String(k).padStart(2, '0')}`, file = `${name}.mov`, wav = path.join(work, `${name}.wav`);
     if (k >= shift) o.onStep?.(`сцена ${k + 1 - shift} из ${n - shift}`);
-    if (scenes[k].cover) await renderScene({ asset: { kind: 'image', file: o.intro.file, width: 1080, height: 1920 }, scene: scenes[k], L, out: file, W, H, fps, settings: { ...settings, color: false }, cwd: work });
-    else await renderScene({ asset: o.assets[scenes[k].asset - 1], scene: scenes[k], L, out: file, W, H, fps, settings, cwd: work, road: road?.piece(k, L) });
-    clips.push({ file, L });
+    const shot = { scene: scenes[k], frames, cuts: [head, frames - end], out: path.join(work, file), wav, W, H, cwd: work };
+    const loud = scenes[k].cover ? await renderScene({ ...shot, asset: { kind: 'image', file: o.intro.file, width: 1080, height: 1920 }, settings: { ...settings, color: false } })
+      : await renderScene({ ...shot, asset: o.assets[scenes[k].asset - 1], settings, road: road?.piece(k, frames / FPS) });
+    clips.push({ file, frames, at: edge[k] - head / 2, head, end, wav: loud ? wav : '', volume: scenes[k].volume });
+    if (head) {
+      const join = `join${String(k).padStart(2, '0')}.mov`;
+      await renderJoin({ a: clips[k - 1].file, aFrames: clips[k - 1].frames, b: file, frames: head, kind: joins[k].kind, out: join, cwd: work });
+      put(join, 0, head);
+    }
+    put(file, head, frames - end);
   }
   // 2) субтитры
   fs.mkdirSync(path.join(work, 'fonts'), { recursive: true });
@@ -154,58 +116,34 @@ export async function renderReel(o) {
   const outro = outroText ? { text: outroText, start: tl.total - (Number(settings.outroSec) || 2.5), end: tl.total } : null;
   // свои надписи размечены под полный экран 1080×1920: в уменьшенный ролик их впишет сам libass
   const extra = o.titles?.({ hook, captions, road, quiet: !o.speech });
-  fs.writeFileSync(path.join(work, 'subs.ass'), buildAss(extra ? { W: 1080, H: 1920, words: tl.words, style: o.subtitles || {}, outro, extra } : { W, H, words: tl.words, style: o.subtitles || {}, hook, captions, outro }));
+  const shown = subtitleWords(tl.words, scenes, { shift: Number(o.subtitles?.shift) || 0 });
+  fs.writeFileSync(path.join(work, 'subs.ass'), buildAss(extra ? { W: 1080, H: 1920, words: shown, style: o.subtitles || {}, outro, extra } : { W, H, words: shown, style: o.subtitles || {}, hook, captions, outro }));
   // 3) звук: оригинал сцен (с теми же переходами) → озвучка на свои места → музыка; всё сводим сами,
   //    оригинал и музыка притихают, пока звучит голос
   o.onStep?.('свожу звук');
   const T = tl.total;
   const voiced = tl.scenes.filter((sc) => sc.voice);
   const hasVoice = !!o.speech?.file && voiced.length > 0;
-  const origWav = path.join(work, 'orig.wav');
-  {
-    const args = ['-y'];
-    clips.forEach((c) => args.push('-i', c.file));
-    const fc = clips.map((_, k) => `[${k}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[na${k}]`);
-    if (n === 1) fc.push('[na0]anull[oc]');
-    else if (X === 0) fc.push(`${clips.map((_, k) => `[na${k}]`).join('')}concat=n=${n}:v=0:a=1[oc]`);
-    else { let prev = '[na0]'; for (let k = 0; k < n - 1; k++) { const outL = k === n - 2 ? '[oc]' : `[ax${k}]`; fc.push(`${prev}[na${k + 1}]acrossfade=d=${f3(X)}:c1=tri:c2=tri${outL}`); prev = outL; } }
-    fc.push(`[oc]apad,atrim=duration=${f3(T)}[o]`);
-    args.push('-filter_complex', fc.join(';'), '-map', '[o]', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', origWav);
-    await runFf(args, { cwd: work, timeoutMs: 10 * 60000 });
-  }
+  const base = hasVoice ? Number(settings.origVolume ?? 25) : Number(settings.origVolumeNoVoice ?? 100);
+  const orig = clips.some((c) => c.wav) ? layScenes(clips.filter((c) => c.wav).map((c) => ({ ...readWav(c.wav), at: c.at / FPS, fadeIn: c.head / FPS, fadeOut: c.end / FPS, gain: (Number.isFinite(c.volume) ? c.volume : base) / 100 })), T) : null;
   const musicFile = settings.music.enabled && settings.music.file && fs.existsSync(settings.music.file) ? settings.music.file : '';
   const musicWav = path.join(work, 'music.wav');
   if (musicFile) await runFf(['-y', '-stream_loop', '-1', '-i', musicFile, '-t', f3(T), '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', musicWav], { timeoutMs: 5 * 60000 });
   const mixWav = path.join(work, 'mix.wav');
   mixAudio({
-    T, orig: readWav(origWav), music: musicFile ? readWav(musicWav) : null, voice: hasVoice ? readWav(o.speech.file) : null, voiced,
-    origVol: (hasVoice ? Number(settings.origVolume ?? 25) : Number(settings.origVolumeNoVoice ?? 100)) / 100,
+    T, orig, music: musicFile ? readWav(musicWav) : null, voice: hasVoice ? readWav(o.speech.file) : null, voiced,
+    origVol: 1,
     musicVol: Math.max(0, Math.min(100, Number(settings.music.volume ?? 12))) / 100,
     out: mixWav,
   });
   // 4) финал: картинка с переходами, субтитры, логотип + сведённый звук с громкостью как у Reels
   o.onStep?.('склеиваю ролик');
-  const args = ['-y'];
-  clips.forEach((c) => args.push('-i', c.file));
-  args.push('-i', mixWav);
-  const audioIdx = clips.length;
+  fs.writeFileSync(path.join(work, 'list.txt'), ['ffconcat version 1.0', ...list].join('\n') + '\n');
+  const args = ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-i', mixWav];
+  const audioIdx = 1;
   const logoFile = settings.logo.file && fs.existsSync(settings.logo.file) ? settings.logo.file : '';
   if (logoFile) args.push('-loop', '1', '-i', logoFile);
-  const fc = [];
-  // куски к одной шкале времени и частоте кадров — иначе переходы не склеить
-  clips.forEach((_, k) => fc.push(`[${k}:v]fps=${fps},settb=1/${fps},setpts=PTS-STARTPTS,format=yuv420p[nv${k}]`));
-  if (n === 1) fc.push('[nv0]null[vc]');
-  else if (X === 0) fc.push(`${clips.map((_, k) => `[nv${k}]`).join('')}concat=n=${n}:v=1:a=0[vc]`);
-  else {
-    const kinds = settings.transition === 'mix' ? Object.values(XFADE) : [XFADE[settings.transition] || 'fade'];
-    let prev = '[nv0]';
-    for (let k = 0; k < n - 1; k++) {
-      const off = tl.scenes[k + 1].start - X / 2;
-      const outL = k === n - 2 ? '[vc]' : `[vx${k}]`;
-      fc.push(`${prev}[nv${k + 1}]xfade=transition=${kinds[k % kinds.length]}:duration=${f3(X)}:offset=${f3(off)}${outL}`);
-      prev = outL;
-    }
-  }
+  const fc = [`[0:v]fps=${fps},setpts=PTS-STARTPTS,format=yuv420p[vc]`];
   fc.push('[vc]ass=subs.ass:fontsdir=fonts[vs]');
   if (logoFile) {
     const lw = even(W * Math.max(5, Math.min(40, Number(settings.logo.size) || 16)) / 100);
@@ -226,7 +164,8 @@ export async function renderReel(o) {
   const cover = o.outFile.replace(/\.mp4$/, '.jpg');
   if (o.intro) fs.copyFileSync(o.intro.file, cover);
   else await runFf(['-y', '-ss', f3(coverAt), '-i', o.outFile, '-frames:v', '1', '-q:v', '3', cover], { timeoutMs: 60000 }).catch(() => {});
-  for (const f of [...clips.map((c) => c.file), origWav, musicWav, mixWav]) fs.rmSync(f, { force: true });
+  for (const f of fs.readdirSync(work)) if (/^(?:scene|join)\d+\.(?:mov|wav)$/.test(f)) fs.rmSync(path.join(work, f), { force: true });
+  for (const f of [musicWav, mixWav]) fs.rmSync(f, { force: true });
   return { file: o.outFile, cover: fs.existsSync(cover) ? cover : '', duration: tl.total, coverMs: Math.round(coverAt * 1000), timeline: shift ? { ...tl, scenes: tl.scenes.slice(1).map((s) => ({ ...s, i: s.i - 1 })) } : tl };
 }
 
@@ -257,6 +196,16 @@ export function writeWav(file, ch, rate) {
   buf.writeUInt32LE(rate * C * 2, 28); buf.writeUInt16LE(C * 2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * C * 2, 40);
   for (let i = 0; i < n; i++) for (let c = 0; c < C; c++) buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(ch[c][i] * 32767))), 44 + (i * C + c) * 2);
   fs.writeFileSync(file, buf);
+}
+
+/** Разложить звук съёмки по ролику: у каждой сцены своё место и громкость, на переходах одна тает в другой. */
+export function layScenes(list, T, rate = 48000) {
+  const N = Math.max(1, Math.round(T * rate)), out = [new Float32Array(N), new Float32Array(N)];
+  for (const s of list) {
+    const len = s.ch[0].length, at = Math.round(s.at * rate), a = Math.max(0.01, s.fadeIn) * rate, b = Math.max(0.01, s.fadeOut) * rate;
+    for (let c = 0; c < 2; c++) { const src = s.ch[c] || s.ch[0]; for (let j = Math.max(0, -at); j < len && at + j < N; j++) out[c][at + j] += src[j] * s.gain * Math.min(1, j / a, (len - j) / b); }
+  }
+  return { rate, ch: out };
 }
 
 /** Свести звук ролика: озвучка по сценам + оригинал + музыка; под голосом фон тише в ~3 раза. */

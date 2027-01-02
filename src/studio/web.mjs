@@ -7,6 +7,7 @@ import * as studio from './index.mjs';
 import * as tts from './tts.mjs';
 import { studioBotStatus, syncStudioBot, unbindStudioBot } from './bot.mjs';
 import { sendFile, checkPublishing } from './instagram.mjs';
+import * as edit from './edit.mjs';
 import { ffmpegStatus, runFf, FONTS_DIR } from './ffmpeg.mjs';
 import { buildAss } from './text.mjs';
 import { SUB_DEFAULTS } from './defaults.mjs';
@@ -111,6 +112,39 @@ export function studioRoutes(route, httpError) {
     return undefined;
   });
   route('POST', '/api/studio/check', async () => checkPublishing());
+
+  // ---------- ручной редактор ролика ----------
+  const tidy = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw e.status ? e : httpError(400, e.message); } };
+  route('GET', '/api/studio/edit/:id', (q, p) => { need(p.id); return edit.editState(p.id); });
+  route('POST', '/api/studio/edit/:id/draft', tidy((q, p, b) => edit.saveDraft(p.id, b?.plan || null, b?.version)));
+  route('POST', '/api/studio/edit/:id/build', tidy((q, p, b) => edit.buildEdited(p.id, b?.plan, b?.version)));
+  route('POST', '/api/studio/edit/:id/say', tidy(async (q, p, b) => ({ bank: await edit.sayPhrases(p.id, b?.says, b?.version) })));
+  route('POST', '/api/studio/edit/:id/cover', tidy((q, p, b) => edit.tryCover(p.id, b?.plan)));
+  route('POST', '/api/studio/edit/:id/past', tidy((q, p, b) => edit.pastPlan(p.id, b?.at)));
+  route('POST', '/api/studio/edit/:id/upload', tidy(async (q, p, req) => {
+    need(p.id);
+    const name = safeName(q.get('name')), prob = studio.mediaProblem(name), dir = path.join(paths.studio, 'incoming');
+    if (prob) throw httpError(400, `${name}: ${prob}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `${Date.now()}-${crypto.randomBytes(3).toString('hex')}${path.extname(name)}`);
+    await saveUpload(req, tmp, studio.MAX_UPLOAD);
+    try { return await edit.addFile(p.id, tmp, name); } finally { fs.rmSync(tmp, { force: true }); }
+  }), { stream: true });
+  route('GET', '/api/studio/edit/:id/clips', (q, p) => { need(p.id); return { clips: edit.shelfClips(p.id).map((c) => ({ id: c.id, kind: c.kind, seconds: Math.round(c.duration || 0), about: [...new Set((c.seen?.moments || []).map((m) => m.seen))].slice(0, 3).join(', '), thumb: `/api/tg-channel/clip/${c.id}/thumb` })) }; });
+  route('POST', '/api/studio/edit/:id/clip', tidy((q, p, b) => edit.takeClip(p.id, b?.clip)));
+  route('GET', '/api/studio/edit/:id/file/:name', (q, p, b, res, req) => {
+    const file = edit.editFile(p.id, p.name);
+    if (!file) throw httpError(404, 'Нет файла');
+    sendFile(req, res, file, undefined, 'private, max-age=86400');
+    return undefined;
+  });
+  // шрифт субтитров: в редакторе слова должны выглядеть так же, как в ролике
+  route('GET', '/api/studio/font/:file', (q, p, b, res, req) => {
+    const file = path.join(FONTS_DIR, path.basename(p.file));
+    if (!/\.(ttf|otf)$/i.test(file) || !fs.existsSync(file)) throw httpError(404, 'Нет шрифта');
+    sendFile(req, res, file, 'font/ttf', 'private, max-age=604800');
+    return undefined;
+  });
 
   // ---------- голос ----------
   const keyErr = (e) => httpError(400, e.message);

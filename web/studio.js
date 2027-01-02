@@ -75,14 +75,15 @@ function reelCard(p) {
   const v = p.hasVideo ? `<video src="/api/studio/file/${p.id}/video" ${p.hasCover ? `poster="/api/studio/file/${p.id}/cover"` : ''} controls playsinline preload="none"></video>` :
     `<div class="reel-ph">${p.status === 'working' ? '<span class="spin"></span>' : p.assets.length ? `📎 ${p.assets.length}` : '🎬'}</div>`;
   const btn = (act, text, kind = '') => `<button class="btn sm ${kind}" data-act="${act}" data-id="${p.id}">${text}</button>`;
+  const hands = `<a class="btn sm" href="#reel/${p.id}">✂️ Править руками</a>`;
   let actions = '';
   if (p.status === 'draft') actions = btn('open', '📎 Материалы и задание', 'primary') + btn('delete', '🗑', 'danger');
   else if (p.status === 'working') actions = `<span class="muted small"><span class="spin"></span> ${esc(p.step || 'работаю')}…</span>`;
   else if (p.status === 'publishing') actions = `<span class="muted small"><span class="spin"></span> ${esc(p.step || 'публикую')}…</span>`;
-  else if (p.status === 'ready') actions = btn('publish', '✅ Опубликовать', 'primary') + btn('queue', '🕐 В очередь') + btn('revise', '✏️ Изменить') + btn('revoice', '🎙 Переозвучить') + btn('caption', '📝 Текст поста') + btn('open', '📎') + btn('download', '📥') + btn('delete', '🗑', 'danger');
+  else if (p.status === 'ready') actions = btn('publish', '✅ Опубликовать', 'primary') + btn('queue', '🕐 В очередь') + hands + btn('revise', '✏️ Изменить словами') + btn('revoice', '🎙 Переозвучить') + btn('caption', '📝 Текст поста') + btn('open', '📎') + btn('download', '📥') + btn('delete', '🗑', 'danger');
   else if (p.status === 'queued') actions = `<span class="small">🕐 ${esc(new Date(p.scheduled_at).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</span>` + btn('publish', 'Опубликовать сейчас') + btn('unqueue', 'Убрать из очереди') + btn('caption', '📝') + btn('download', '📥');
   else if (p.status === 'published') actions = (p.permalink ? `<a class="btn sm" href="${esc(p.permalink)}" target="_blank">Открыть в Instagram</a>` : '') + btn('download', '📥') + btn('delete', '🗑', 'danger');
-  else if (p.status === 'error') actions = btn('build', '🔁 Собрать заново', 'primary') + btn('open', '📎') + btn('delete', '🗑', 'danger');
+  else if (p.status === 'error') actions = btn('build', '🔁 Собрать заново', 'primary') + (p.plan ? hands : '') + btn('open', '📎') + btn('delete', '🗑', 'danger');
   const ins = p.insights || {};
   const stats = p.status === 'published' && (ins.views || ins.reach) ? `<div class="small">👁 ${fNum(ins.views || ins.reach)} · ❤️ ${fNum(ins.likes)} · 💬 ${fNum(ins.comments)} · 🔖 ${fNum(ins.saved)}</div>` : '';
   return `<div class="reel">${v}<div class="reel-info">

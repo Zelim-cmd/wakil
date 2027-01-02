@@ -5,7 +5,8 @@
 //  • buildAss — файл субтитров ASS: крупные слова по 2–4 штуки, текущее слово подсвечено, заголовок, подписи, концовка.
 
 import { SUB_DEFAULTS } from './defaults.mjs';
-export { SUB_DEFAULTS };
+import { chunkWords } from '../../web/reelmath.mjs';
+export { SUB_DEFAULTS, chunkWords };
 
 const TAG_RE = /\[([^\[\]\n]{1,40})\]/g;
 const PAUSE = { pause: 0.6, 'short pause': 0.35, 'long pause': 1.1, 'пауза': 0.6 };
@@ -125,54 +126,60 @@ function fill(arr) {
   for (let k = prev + 1; k < n; k++) arr[k] = arr[prev];
 }
 
+/** Сколько «звучит» знак: цифры и сокращения из заглавных читаются дольше, чем пишутся. */
+function soundOf(text, i) {
+  const c = text[i];
+  if (/\d/.test(c)) return 4.5;
+  if (/[A-Z]/.test(c) && /[A-Z]/.test(text[i - 1] || text[i + 1] || '')) return 3;
+  return WORD_CH.test(c) ? 1 : c === ' ' ? 0.5 : 0;
+}
 /**
- * Время по паузам в речи, когда сервис не прислал метки: слова распределяем пропорционально длине
- * (знаки препинания «весят» как паузы), а границы предложений притягиваем к настоящим паузам.
+ * Время по паузам в речи, когда узнать точное не вышло: знаки препинания ставим на настоящие паузы так, чтобы темп речи
+ * между ними был ровным, а слова внутри фразы делим по длине.
  */
 export function estimateAlignment(ttsText, duration, silences = []) {
-  const n = ttsText.length;
-  const weight = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const c = ttsText[i];
-    weight[i] = WORD_CH.test(c) ? 1 : c === ' ' ? 0.6 : /[,;:—–]/.test(c) ? 3 : /[.!?…]/.test(c) ? 6 : 0.3;
-  }
-  // теги и команды пауз внутри текста — тоже паузы
-  for (const m of ttsText.matchAll(/<break time="([\d.]+)s" \/>|\[\[slnc (\d+)\]\]|<(short|long) pause>|\[[^\]]+\]/g)) {
-    const sec = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) / 1000 : m[3] ? (m[3] === 'long' ? 1.1 : 0.5) : 0.3;
-    for (let i = m.index; i < m.index + m[0].length; i++) weight[i] = 0;
-    weight[m.index] = sec * 14;
-  }
+  const n = ttsText.length, weight = new Float64Array(n);
+  for (let i = 0; i < n; i++) weight[i] = soundOf(ttsText, i);
+  // теги и команды пауз внутри текста не звучат, но пауза на их месте есть
+  const marks = new Map();
+  for (const m of ttsText.matchAll(/<break time="([\d.]+)s" \/>|\[\[slnc (\d+)\]\]|<(short|long) pause>|\[[^\]]+\]/g)) { for (let i = m.index; i < m.index + m[0].length; i++) weight[i] = 0; if (m[1] || m[2] || m[3]) marks.set(m.index, 2); }
   const cum = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + weight[i];
-  const W = cum[n] || 1;
-  const lead = silences.find((s) => s[0] <= 0.05);
-  const tail = silences.find((s) => s[1] >= duration - 0.05);
-  const s0 = lead ? Math.min(lead[1], duration * 0.3) : 0.05;
-  const s1 = tail ? Math.max(tail[0], s0 + 0.5) : Math.max(s0 + 0.5, duration - 0.05);
-  // опорные точки: начало, паузы внутри речи ↔ ближайшие границы фраз, конец
-  const anchors = [[0, s0]];
-  const bounds = [];
-  for (let i = 0; i < n; i++) if (/[.!?…,;:—]/.test(ttsText[i]) || weight[i] > 4) bounds.push(cum[i + 1]);
-  const inner = silences.filter((s) => s[0] > s0 + 0.1 && s[1] < s1 - 0.1 && s[1] - s[0] >= 0.22);
-  const lin = (w) => s0 + ((s1 - s0) * w) / W;
-  let lastW = 0;
-  for (const s of inner) {
-    const mid = (s[0] + s[1]) / 2;
-    let best = null, bd = Infinity;
-    for (const b of bounds) { if (b <= lastW) continue; const d = Math.abs(lin(b) - mid); if (d < bd) { bd = d; best = b; } }
-    if (best != null && bd < Math.max(0.9, (s1 - s0) * 0.08)) { anchors.push([best, s[0] + 0.02]); anchors.push([best + 1e-6, s[1] - 0.02]); lastW = best + 1e-6; }
+  const W = cum[n] || 1, lead = silences.find((s) => s[0] <= 0.05), tail = silences.find((s) => s[1] >= duration - 0.05);
+  const s0 = lead ? Math.min(lead[1], duration * 0.3) : 0.05, s1 = tail ? Math.max(tail[0], s0 + 0.5) : Math.max(s0 + 0.5, duration - 0.05);
+  const gaps = silences.filter((s) => s[0] > s0 + 0.1 && s[1] < s1 - 0.1), spots = [];
+  for (let i = 0; i < n; i++) {
+    const c = ttsText[i], strong = marks.get(i) || (/[.!?…]/.test(c) && !/\d/.test(ttsText[i + 1] || '') ? 2 : /[,;:—–]/.test(c) && !/\d/.test(ttsText[i + 1] || '') ? 1 : 0);
+    if (strong) { if (spots.at(-1)?.w === cum[i + 1]) spots.at(-1).strong = Math.max(spots.at(-1).strong, strong); else if (cum[i + 1] > 0 && cum[i + 1] < W) spots.push({ w: cum[i + 1], strong }); }
   }
-  anchors.push([W, s1]);
-  anchors.sort((x, y) => x[0] - y[0]);
-  const at = (w) => {
-    for (let k = 1; k < anchors.length; k++) {
-      const [w0, t0] = anchors[k - 1], [w1, t1] = anchors[k];
-      if (w <= w1) return w1 === w0 ? t1 : t0 + ((t1 - t0) * (w - w0)) / (w1 - w0);
+  // темп: время без пауз на единицу веса
+  const talk = Math.max(0.5, s1 - s0 - gaps.reduce((x, g) => x + g[1] - g[0], 0)), rate = talk / W;
+  // лучший путь по парам «знак — пауза»: штраф за неровный темп, за конец предложения без паузы и за длинную паузу не на знаке
+  const S = [{ w: 0, strong: 0 }, ...spots, { w: W, strong: 0 }], G = [[s0, s0], ...gaps, [s1, s1]], skipS = [0], skipG = [0];
+  S.forEach((s) => skipS.push(skipS.at(-1) + (s.strong === 2 ? 1.6 : s.strong ? 0.15 : 0)));
+  G.forEach((g) => skipG.push(skipG.at(-1) + Math.max(0, g[1] - g[0] - 0.1) * 4));
+  const cost = S.map(() => new Float64Array(G.length).fill(Infinity)), from = S.map(() => new Array(G.length).fill(null));
+  cost[0][0] = 0;
+  for (let i = 1; i < S.length; i++) for (let j = 1; j < G.length; j++) {
+    if ((i === S.length - 1) !== (j === G.length - 1)) continue;
+    for (let a = i - 1; a >= 0 && a >= i - 30; a--) for (let b = j - 1; b >= 0 && b >= j - 30; b--) {
+      if (cost[a][b] === Infinity) continue;
+      let quiet = 0; for (let g = b + 1; g < j; g++) quiet += G[g][1] - G[g][0];
+      const real = G[j][0] - G[b][1] - quiet, want = (S[i].w - S[a].w) * rate;
+      if (real <= 0) continue;
+      const c = cost[a][b] + ((real - want) ** 2) / (0.06 * want + 0.02) + skipS[i] - skipS[a + 1] + skipG[j] - skipG[b + 1];
+      if (c < cost[i][j]) { cost[i][j] = c; from[i][j] = [a, b]; }
     }
+  }
+  const anchors = [];
+  for (let at = [S.length - 1, G.length - 1]; at; at = from[at[0]][at[1]]) { const [i, j] = at; if (i && i < S.length - 1) anchors.unshift([S[i].w, G[j][0]], [S[i].w + 1e-6, G[j][1]]); else anchors[i ? 'push' : 'unshift']([S[i].w, i ? s1 : s0]); }
+  if (anchors.length < 2) anchors.splice(0, anchors.length, [0, s0], [W, s1]);
+  const at = (w) => {
+    for (let k = 1; k < anchors.length; k++) { const [w0, t0] = anchors[k - 1], [w1, t1] = anchors[k]; if (w <= w1) return w1 === w0 ? t1 : t0 + ((t1 - t0) * Math.max(0, w - w0)) / (w1 - w0); }
     return s1;
   };
   const start = new Float64Array(n), end = new Float64Array(n);
-  for (let i = 0; i < n; i++) { start[i] = at(cum[i]); end[i] = at(cum[i + 1]); }
+  for (let i = 0; i < n; i++) { start[i] = at(cum[i] + 2e-6); end[i] = at(cum[i + 1]); }
   return { start, end };
 }
 
@@ -201,28 +208,6 @@ export const assTime = (t) => {
 // libass не умеет экранировать фигурные скобки — меняем на похожие; эмодзи шрифт не покажет — убираем
 const EMOJI = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}]/gu;
 export const assText = (s) => String(s || '').replace(EMOJI, '').replace(/\\/g, '/').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, '\\N').replace(/ {2,}/g, ' ').trim();
-
-/** Делим слова на экранчики по 2–4 слова: по числу слов, длине, знакам препинания и паузам. */
-export function chunkWords(words, { perLine = 3, maxChars = 18 } = {}) {
-  const chunks = [];
-  let cur = [];
-  const len = (arr) => arr.reduce((s, w) => s + w.text.length + 1, -1);
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (cur.length && (cur.length >= perLine || len([...cur, w]) > maxChars || w.start - cur[cur.length - 1].end > 0.6 || w.part !== cur[cur.length - 1].part && w.start - cur[cur.length - 1].end > 0.25)) { chunks.push(cur); cur = []; }
-    cur.push(w);
-    if (/[.!?…]["»)]*$/.test(w.text) || (cur.length >= 2 && /[,;:—]["»)]*$/.test(w.text))) { chunks.push(cur); cur = []; }
-  }
-  if (cur.length) chunks.push(cur);
-  // предлог или союз в конце экранчика («остановиться с») переносим к следующему слову
-  for (let i = 0; i < chunks.length - 1; i++) {
-    const ch = chunks[i], last = ch[ch.length - 1];
-    if (ch.length > 1 && SHORT.test(last.text) && chunks[i + 1][0].part === last.part) chunks[i + 1].unshift(ch.pop());
-  }
-  return chunks;
-}
-const SHORT = /^(в|во|с|со|к|ко|у|о|об|и|а|но|на|по|за|от|до|из|для|не|ни|же|ли|что|как|the|a|to|of)$/i;
-
 
 /**
  * @param {{W:number, H:number, words:{text,start,end,part}[], style:object, hook?:{text,start,end}, captions?:{text,start,end}[], outro?:{text,start,end},

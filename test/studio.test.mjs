@@ -187,10 +187,15 @@ test('Gemini: запрос и ответ, интонация отдельно о
   const wav = path.join(DIR, 'gem.wav'), calls = [];
   await ff.runFf(['-y', '-f', 'lavfi', '-i', 'sine=f=220:d=2', '-ac', '1', wav]);
   const sound = () => json({ steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/wav', data: fs.readFileSync(wav).toString('base64') }] }] });
+  // распознаватель слышит почти то же: «иди» вместо «идём», а времена — настоящие
+  const hw = (text, a, b) => ({ type: 'word_info', text, start_offset: `${a}s`, end_offset: `${b}s` });
+  const heard = { steps: [{ type: 'model_output', content: [{ type: 'text', text: '…', annotations: [hw('Привет', 0.1, 0.5), hw('мир', 0.6, 0.9), hw('идем', 1.4, 1.6), hw('в', 1.62, 1.7), hw('Харам', 1.72, 1.98)] }] }] };
   let answers = [sound];
   fetchMock = async (url, opts) => {
     if (!url.startsWith('https://generativelanguage.googleapis.com')) return null;
-    calls.push({ url, key: opts.headers['x-goog-api-key'], body: JSON.parse(opts.body) });
+    const body = JSON.parse(opts.body);
+    if (body.model === 'gemini-transcribe-1') return json(heard);
+    calls.push({ url, key: opts.headers['x-goog-api-key'], body });
     return (answers.length > 1 ? answers.shift() : answers[0])();
   };
   const go = () => tts.synthesize(['Привет, мир.', '[pause] Идём в Харам.'], path.join(DIR, 'gemtest'), { provider: 'gemini', tone: 'Спокойно', gemini: { voice: 'Kore' } });
@@ -210,6 +215,8 @@ test('Gemini: запрос и ответ, интонация отдельно о
     assert.equal(c.body.generation_config.speech_config[0].voice, 'Kore');
     assert.equal(r.voice, 'Kore'); assert.equal(r.provider, 'gemini');
     assert.deepEqual(r.words.map((w) => w.text), ['Привет,', 'мир.', 'Идём', 'в', 'Харам.']);
+    assert.deepEqual(r.words.map((w) => w.start), [0.1, 0.6, 1.4, 1.62, 1.72], 'время — то, что услышал распознаватель, а слова — наши');
+    assert.equal(r.timed, true);
     // лимит на день: повторять бесполезно
     calls.length = 0; answers = [limit('Quota exceeded: requests per day')];
     await assert.rejects(go(), (e) => e.code === 'voice_day' && /завтра/.test(e.message));

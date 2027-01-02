@@ -145,8 +145,11 @@ const PRICE = 'в тексте цена, а канал у нас без цен';
 /**
  * Проверка слов ролика: что говорит диктор и что написано на кадрах. parts — фразы по порядку. Правила те же, что у поста,
  * только числа в речи сказаны словами: «триста шестьдесят метров».
+ * own — слова самого владельца, которые звучат как есть: его решение, выпускаем, но о цене и призыве напоминаем (own в ответе).
  */
-export function checkSaid(parts, { hotels = [], words = [], material = '' } = {}) {
+export function checkSaid(parts, { hotels = [], words = [], material = '', own = [] } = {}) {
+  const note = ownNotes(own.filter((o) => parts.some((p) => p.includes(o))));
+  if (own.length) { const long = [...own].sort((a, b) => b.length - a.length); parts = parts.map((p) => long.reduce((x, o) => x.split(o).join(' '), p)).filter((p) => p.trim()); }
   const hard = [], soft = [], full = parts.join('\n'), odd = new Set(), sure = [checkedFacts(), material, ...words];
   if (pricesIn(full).length || PER_NIGHT.test(full) || /[₽$﷼]/.test(full) || parts.some(spokenPrice)) hard.push(PRICE);
   const ad = uniq(full.match(AD));
@@ -163,10 +166,17 @@ export function checkSaid(parts, { hotels = [], words = [], material = '' } = {}
   if (cliche.length) soft.push(`рекламные штампы: ${quote(cliche)}`);
   if (faith.length) soft.push(`религиозная тема (${quote(faith)}): проверьте сами и назовите источник`);
   if (uniq(full.match(TEMPLE)).length) soft.push('Харам назван храмом');
-  return { hard, soft };
+  return { hard, soft, own: note };
 }
-/** Почему эту фразу владельца в канале прочитать нельзя; '' — можно. Числам владельца верим. */
-export const bannedLine = (line) => { if (/\[телефон\]|\[карта/.test(line)) return 'в ней телефон или номер карты'; const c = checkSaid([line], { words: [line] }); return c.hard.includes(PRICE) ? 'в ней цена, а канал без цен' : c.hard.length ? c.hard.join('; ') : ''; };
+const LAW = 'С 1 января 2027 реклама в Telegram для России запрещена, а цену и призыв могут счесть рекламой. Решать вам';
+/** Владелец сам назвал в ролике цену или зовёт обратиться: читаем, но напоминаем, чем это грозит. */
+function ownNotes(own) {
+  const t = own.join('\n'), price = pricesIn(t).length || PER_NIGHT.test(t) || own.some(spokenPrice), ad = uniq(t.match(AD)), link = CONTACT.test(t);
+  const has = [price && 'цены', ad.length && `слова ${quote(ad)}`, link && 'контакт'].filter(Boolean);
+  return has.length ? [`по вашему тексту звучат ${has.join(', ')}. ${LAW}`] : [];
+}
+/** Почему эту фразу владельца прочитать нельзя; '' — можно. Цены и числа владельца читаем: это его слова. */
+export const bannedLine = (line) => (/\[телефон\]|\[карта/.test(line) ? 'в ней телефон или номер карты' : '');
 
 /**
  * Можно ли публиковать. hard — нельзя (цена, реклама, число не из карточки, контакт, не влезает), soft — предупредить владельца.
@@ -521,7 +531,7 @@ export function checkNow(p) {
   // ролик проверяем по словам, которые в нём есть на самом деле
   const reel = reelOf(p);
   if (reel && isBuilding(reel.reel)) c.hard.push('ролик сейчас пересобирается, подождите новую версию');   // прежний файл вот-вот исчезнет
-  if (reel) { const text = materialText(p.material.items), x = checkSaid(reel.said || [], { hotels: [...hotels, ...hotelsIn(p.words, text).filter((h) => !hotels.some((y) => y.id === h.id))], words: p.words, material: text }); c.hard.push(...x.hard.map((t) => `в ролике: ${t}`)); c.soft.push(...x.soft.map((t) => `в ролике: ${t}`)); }
+  if (reel) { const text = materialText(p.material.items), x = checkSaid(reel.said || [], { own: reel.own || [], hotels: [...hotels, ...hotelsIn(p.words, text).filter((h) => !hotels.some((y) => y.id === h.id))], words: p.words, material: text }); c.hard.push(...x.hard.map((t) => `в ролике: ${t}`)); c.soft.push(...[...x.soft, ...x.own].map((t) => `в ролике: ${t}`)); }
   if (!leadVideo(p) && (!p.cover || !fs.existsSync(p.cover))) c.hard.push('обложка не нарисовалась, нажмите «Другое фото» или «Другой пост»');
   return c;
 }

@@ -73,9 +73,10 @@ test('часов нет, если верить им нельзя, и сказа�
 
 test('склейку в видео видим, ровную съёмку за склейку не принимаем', needFf, async () => {
   await runFf(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=180x320:r=10:d=12', '-f', 'lavfi', '-i', 'testsrc=s=180x320:r=10:d=12', '-filter_complex', '[0:v]setsar=1[a];[1:v]setsar=1[b];[a][b]concat=n=2:v=1:a=0', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f('cut.mp4')]);
-  const cuts = await cutsOf(f('cut.mp4'));
+  const { cuts, shots } = await cutsOf(f('cut.mp4'));
   assert.equal(cuts.length, 1); assert.ok(Math.abs(cuts[0] - 12) < 0.3);
-  assert.deepEqual(await cutsOf(f('walk.mp4')), []);
+  assert.equal(shots.length, 1); assert.ok(Math.abs(shots[0] - 12) < 0.3);
+  assert.deepEqual(await cutsOf(f('walk.mp4')), { cuts: [], shots: [] });
   assert.match(roadLine({ ...walk, seen: { cuts } }), /склейки: 0:1[12]/);
   assert.match(roadLine(walk), /без перерыва/);
 });

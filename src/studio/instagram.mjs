@@ -29,7 +29,7 @@ export function servePublic(req, res) {
   if (!s || s.until < Date.now() || !fs.existsSync(s.file) || !['GET', 'HEAD'].includes(req.method)) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('not found'); }
   return sendFile(req, res, s.file);
 }
-export function sendFile(req, res, file, type) {
+export function sendFile(req, res, file, type, cache = 'no-store') {
   const size = fs.statSync(file).size;
   const ct = type || ({ '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.webp': 'image/webp' }[path.extname(file).toLowerCase()] || 'application/octet-stream');
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
@@ -38,11 +38,11 @@ export function sendFile(req, res, file, type) {
     let b = range[1] && range[2] ? Number(range[2]) : size - 1;
     a = Math.max(0, a); b = Math.min(size - 1, b);
     if (a > b) { res.writeHead(416, { 'content-range': `bytes */${size}` }); return res.end(); }
-    res.writeHead(206, { 'content-type': ct, 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${size}`, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+    res.writeHead(206, { 'content-type': ct, 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${size}`, 'accept-ranges': 'bytes', 'cache-control': cache });
     if (req.method === 'HEAD') return res.end();
     return fs.createReadStream(file, { start: a, end: b }).pipe(res);
   }
-  res.writeHead(200, { 'content-type': ct, 'content-length': size, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+  res.writeHead(200, { 'content-type': ct, 'content-length': size, 'accept-ranges': 'bytes', 'cache-control': cache });
   if (req.method === 'HEAD') return res.end();
   fs.createReadStream(file).pipe(res);
 }

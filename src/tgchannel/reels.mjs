@@ -58,8 +58,19 @@ async function moreShots(p) {
     return pickClips(h.id, { want, fresh, have: p.plan ? [] : fresh.flatMap((a) => placesOf(a.seen)), skip: p.assets.map((a) => a.clip).filter(Boolean), max: Math.min(p.plan ? 2 : STOCK, MAX_ASSETS - p.assets.length) });
   } catch (e) { log('Канал: склад кадров —', e.message); return []; }
 }
+const saidCheck = (p, plan) => { const docs = docsOf(p); return checkSaid(planTexts(plan), { own: plan.mine || [], hotels: hotelsFor(p), words: briefWords(p), material: [docs, plan.road && roadFact(plan.road.sec)].filter(Boolean).join('\n') }); };
 setChannelSide({
   more: moreShots,
+  // ручной редактор
+  locked: (p) => {
+    const post = p.post_id ? getPost(p.post_id) : null;
+    if (writing.has(p.id)) return 'Бот пишет текст поста к этому ролику, подождите минуту';
+    if (!p.post_id || post?.status === 'pending') return '';
+    return post?.status === 'approved' ? 'Пост с этим роликом уже одобрен. Нажмите под ним «Снять» на странице «Канал», тогда ролик можно править' : 'Этот ролик уже вышел или пост с ним убрали';
+  },
+  notes: (p, plan) => { const r = saidCheck(p, plan); return [...r.hard, ...r.soft, ...r.own].map((x) => x[0].toUpperCase() + x.slice(1)); },
+  shelf: (p) => { const h = theHotel(p); return h ? listClips(h.id) : []; },
+  build: (id) => buildReel(id, { edit: true }),
   voice: () => reelVoice(),
   hear: hearVideo,
   art: {
@@ -73,7 +84,7 @@ setChannelSide({
   context: (p) => {
     const hotels = hotelsFor(p), c = channelCfg(), docs = docsOf(p);
     return { docs, lessons: listLessons(), approved: approvedReels(p.id), facts: hotels.map((h) => factsOf(h).slice(0, 1500)).join('\n\n'), channel: { name: c.title || c.name || 'Отели Харамейн', voice: c.voice || '', rules: c.rules || '' }, banned: bannedLine,
-      check: (plan) => { const r = checkSaid(planTexts(plan), { hotels, words: briefWords(p), material: [docs, plan.road && roadFact(plan.road.sec)].filter(Boolean).join('\n') }); return [...r.hard, ...r.soft]; } };
+      check: (plan) => { const r = saidCheck(p, plan); return [...r.hard, ...r.soft]; } };
   },
 });
 
@@ -176,8 +187,8 @@ async function putAway(id) {
   } catch (e) { return { ok: false, reel: id, store: true, code: e.code || '', error: low(e.message) }; }
 }
 
-/** Собрать (или дособрать) ролик и показать его в посте. voice — другой голос только для этого ролика. */
-export async function buildReel(id, { voice = null, sound = '' } = {}) {
+/** Собрать (или дособрать) ролик и показать его в посте. voice — другой голос только для этого ролика; edit — сценарий поправили в редакторе. */
+export async function buildReel(id, { voice = null, sound = '', edit = false } = {}) {
   id = Number(id);
   let p = getProject(id);
   if (!isChannelReel(p)) return { ok: false, error: 'этого ролика уже нет' };
@@ -186,7 +197,7 @@ export async function buildReel(id, { voice = null, sound = '' } = {}) {
   // одобренный или вышедший пост держится за готовый файл: пересборка его бы стёрла
   if (p.post_id && getPost(p.post_id)?.status !== 'pending') return { ...GONE };
   if (sound) p = setBrief(id, { sound, pending: { feedback: sound === 'place' ? 'Сделай с живым звуком места, без диктора.' : 'Сделай с диктором.' } });
-  const made = p.status === 'ready' && p.video && fs.existsSync(p.video) && !voice && !p.brief.pending;
+  const made = p.status === 'ready' && p.video && fs.existsSync(p.video) && !voice && !edit && !p.brief.pending;
   if (!made) {
     try { await buildProject(id, { feedback: p.plan ? p.brief.pending?.feedback || '' : '', replan: !!p.brief.pending || !p.plan, voice }); } catch (e) { return { ok: false, reel: id, post: p.post_id, code: e.code || '', error: low(e.message) }; }
   }
@@ -214,9 +225,10 @@ function reelItem(p) {
     if (self.left.length) notes.push(`${self.fixed.length ? 'Осталось' : 'Проверил ролик. Сам исправить не смог'}: ${list(self.left)}.`);
     if (!self.fixed.length && !self.left.length) notes.push('Проверил ролик, ошибок не нашёл.');
   }
+  if (r.manual) notes.push('Ролик собран по вашей правке в редакторе.');
   if (r.frozen) notes.push('Видео короче, чем слова: в конце сцены картинка стоит. Пришлите ещё видео или фото, и я переделаю.');
   if (r.sound !== 'place' && !voiceChosen()) notes.push('Голос пока временный. Послушать и выбрать свой: команда /voice.');
-  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, ...(p.cover ? { cover: p.cover } : {}), width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), shown: shownIn(p), notes };
+  return { kind: 'video', name: 'ролик.mp4', file: p.preview || p.video, ...(p.cover ? { cover: p.cover } : {}), width: 1080, height: 1920, seconds: Math.round(r.duration || 0), reel: p.id, version: r.version || 1, sound: r.sound || 'voice', voice: r.sound === 'place' ? '' : voiceName(Object.keys(p.voice || {}).length ? p.voice : reelVoice()), said: planTexts(p.plan), own: p.plan.mine || [], shown: shownIn(p), notes };
 }
 const FILES = 'файлы';                                          // под этим именем в посте лежит текст из файлов и видео
 const writing = new Set();                                      // ролик готов, пишем текст поста
@@ -301,7 +313,7 @@ const short = (s) => (s.length > 60 ? `${s.slice(0, 60).replace(/\s+\S*$/, '')}�
 /** Что сейчас собирается или не собралось — для панели. */
 export const reelsInWork = () => all("SELECT id FROM studio_projects WHERE target = 'channel' AND (status IN ('working', 'error') OR (status = 'ready' AND post_id = 0)) ORDER BY id DESC LIMIT 20").map(({ id }) => getProject(id))
   .filter((p) => !p.post_id || getPost(p.post_id)?.status === 'pending')
-  .map((p) => ({ id: p.id, post: p.post_id, title: p.title || short(p.prompt) || 'Ролик', author: p.author, busy: p.status === 'working' || reelBusy(p.id), step: writing.has(p.id) ? 'пишу текст поста' : p.step, error: p.status === 'error' ? p.error : p.status === 'ready' ? 'Ролик готов, а текста поста ещё нет' : '', code: p.status === 'error' ? p.result?.fail || '' : '', ways: reelWays(p.id, p.status === 'error' ? p.result?.fail : '') }));
+  .map((p) => ({ id: p.id, post: p.post_id, title: p.title || short(p.prompt) || 'Ролик', author: p.author, busy: p.status === 'working' || reelBusy(p.id), edit: !!p.plan?.scenes?.length, step: writing.has(p.id) ? 'пишу текст поста' : p.step, error: p.status === 'error' ? p.error : p.status === 'ready' ? 'Ролик готов, а текста поста ещё нет' : '', code: p.status === 'error' ? p.result?.fail || '' : '', ways: reelWays(p.id, p.status === 'error' ? p.result?.fail : '') }));
 
 /** После внезапной остановки: ролик собрался, а в пост встать не успел — ставим; не собрался — владельцу кнопка «Собрать заново». */
 export async function recoverReels() {

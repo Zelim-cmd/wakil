@@ -15,6 +15,7 @@ import { insert } from '../db.mjs';
 import { geminiKey } from '../voice.mjs';
 import { prepareSpeech, parseDictionary, mapAlignment, estimateAlignment, wordTimes } from './text.mjs';
 import { audioDuration, silences, runFf } from './ffmpeg.mjs';
+import { hearWords, hearMocked, matchWords } from './align.mjs';
 import { VOICE_DEFAULTS } from './defaults.mjs';
 import { findBin } from '../sysbin.mjs';
 export { VOICE_DEFAULTS };
@@ -385,7 +386,8 @@ export function setMockTts(fn) { mockTts = fn; }
  * Озвучить сценарий.
  * @param {string[]} parts текст по сценам (с тегами интонации)
  * @param {object} [over] настройки поверх сохранённых (другой голос для одного ролика)
- * @returns {Promise<{file:string, duration:number, words:{text,part,start,end}[], provider:string, model:string, voice:string, chars:number}>}
+ * @returns {Promise<{file:string, duration:number, words:{text,part,start,end}[], provider:string, model:string, voice:string, chars:number, timed:boolean, lost:string}>}
+ *   timed — время слов настоящее, а не расчётное; lost — что диктор, похоже, пропустил
  */
 export async function synthesize(parts, outBase, over = {}) {
   const c = voiceCfg(over);
@@ -403,11 +405,14 @@ export async function synthesize(parts, outBase, over = {}) {
   await runFf(['-y', '-i', r.file, '-ac', '1', '-ar', '48000', wav], { timeoutMs: 120000 });
   if (r.file !== wav) fs.rmSync(r.file, { force: true });
   const duration = await audioDuration(wav);
-  let align;
-  if (r.alignment?.characters?.length) align = mapAlignment(prepared.ttsText, r.alignment.characters, r.alignment.character_start_times_seconds, r.alignment.character_end_times_seconds);
-  else align = estimateAlignment(prepared.ttsText, duration, await silences(wav).catch(() => []));
   const voice = provider === 'gemini' ? c.gemini.voice : provider === 'elevenlabs' ? c.elevenlabs.voiceName || c.elevenlabs.voiceId : provider === 'openai' ? c.openai.voice : r.model;
-  return { file: wav, duration, words: wordTimes(prepared.words, align), provider, model: r.model || '', voice, chars: r.chars || 0, timed: !!r.alignment };
+  const out = { file: wav, duration, provider, model: r.model || '', voice, chars: r.chars || 0, timed: true, lost: '' };
+  if (r.alignment?.characters?.length) return { ...out, words: wordTimes(prepared.words, mapAlignment(prepared.ttsText, r.alignment.characters, r.alignment.character_start_times_seconds, r.alignment.character_end_times_seconds)) };
+  // сервис не сказал, когда какое слово: слушаем запись ещё раз; не вышло — считаем по паузам
+  const heard = !mockTts || hearMocked() ? await hearWords(wav) : null, match = heard && matchWords(prepared.words, heard, duration, (w) => prepared.ttsText.slice(w.a, w.b));
+  if (match && match.share >= 0.6) return { ...out, words: match.words, lost: match.lost };
+  if (match) log(`Студия: голос услышан иначе (совпало ${Math.round(match.share * 100)}%), время слов считаю по паузам`);
+  return { ...out, timed: false, words: wordTimes(prepared.words, estimateAlignment(prepared.ttsText, duration, await silences(wav).catch(() => []))) };
 }
 
 /** Какая модель ElevenLabs будет выбрана (для «auto» — лучшая с русским). */

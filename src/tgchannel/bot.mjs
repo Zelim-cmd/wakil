@@ -152,10 +152,12 @@ const COMMANDS = [['week', 'Собрать пачку на неделю'], ['pos
 const outButton = (p) => ({ text: '📣 Опубликовать сейчас', callback_data: `P:${p.id}:${ch.versionOf(p)}` });
 /** Пост одобрен и ждёт своего дня: можно не ждать. */
 const queuedButtons = (p) => [[outButton(p)], [{ text: '↩️ Снять', callback_data: `u:${p.id}` }]];
+/** Ручной редактор живёт в панели, а вход в неё только у владельца. Telegram берёт лишь настоящий адрес https. */
+const editorButton = (reel) => { const base = String(config().panel.publicUrl || '').trim().replace(/\/+$/, ''); return chat() === owner() && /^https:\/\//.test(base) ? [{ text: '✂️ Править ролик руками', url: `${base}/#reel/${reel.reel}` }] : null; };
 const ownButtons = (p, blocked) => { const v = ch.versionOf(p), day = ch.freeSlots(1)[0], reel = ch.reelOf(p), sound = reel && reels.otherSound(p); return [
   blocked ? null : [outButton(p)],
   blocked || !day ? null : [{ text: `📅 Поставить на ${ch.whenText(day).replace(/^среда/, 'среду').replace(/^пятница/, 'пятницу').replace(/^суббота/, 'субботу')}`, callback_data: `a:${p.id}:${v}` }],
-  ...(reel ? [[{ text: '✏️ Ролик', callback_data: `er:${p.id}` }, { text: '✏️ Текст поста', callback_data: `e:${p.id}` }], sound ? [{ text: sound === 'place' ? '🔊 Живой звук вместо диктора' : '🎙 Озвучить диктором', callback_data: `S:${p.id}:${sound}` }] : null, reels.spareVoice(p) ? [{ text: '🎙 Вернуть голос канала', callback_data: `Rv:${reel.reel}` }] : null]
+  ...(reel ? [[{ text: '✏️ Ролик', callback_data: `er:${p.id}` }, { text: '✏️ Текст поста', callback_data: `e:${p.id}` }], editorButton(reel), sound ? [{ text: sound === 'place' ? '🔊 Живой звук вместо диктора' : '🎙 Озвучить диктором', callback_data: `S:${p.id}:${sound}` }] : null, reels.spareVoice(p) ? [{ text: '🎙 Вернуть голос канала', callback_data: `Rv:${reel.reel}` }] : null]
     : [[{ text: '✏️ Изменить', callback_data: `e:${p.id}` }, { text: '🔁 Другой вариант', callback_data: `n:${p.id}` }]]),
   [reel ? { text: '🔁 Другой текст', callback_data: `n:${p.id}` } : ch.leadVideo(p) ? null : { text: '🖼 Другая обложка', callback_data: `f:${p.id}` }, ch.extraMedia(p).length ? { text: '➖ Без остальных фото', callback_data: `g:${p.id}` } : p.material.extras === false ? { text: '➕ Вернуть фото', callback_data: `g:${p.id}` } : null, { text: '✖️ Не надо', callback_data: `x:${p.id}` }].filter(Boolean),
 ]; };

@@ -2,17 +2,21 @@
 // Верить им можно, только если дорога снята одним видео без перерыва и с обычной скоростью. Не так — часов нет, а владельцу сказано почему.
 import { runFf } from './ffmpeg.mjs';
 
-const CUT = 0.42, MIN = 20;
-export const ROAD_LONG = MIN;                                   // видео короче — это не дорога целиком, склейки в нём не ищем
+const CUT = 0.42, SHOT = 0.3, MIN = 20;
 export const stamp = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-/** Где в видео склейки: соседние кадры совсем разные. → секунды. */
+/**
+ * Где картинка в видео резко меняется, секунды. cuts — явные склейки: по ним судим, снята ли дорога без перерыва.
+ * shots — вместе с вероятными: по ним держим кусок внутри одного плана, лишняя граница здесь не мешает.
+ */
 export async function cutsOf(file) {
-  const err = await runFf(['-hide_banner', '-an', '-i', file, '-vf', `scale=160:-2:flags=fast_bilinear,select='gt(scene,${CUT})',showinfo`, '-f', 'null', '-'], { timeoutMs: 10 * 60000 });
-  return [...String(err).matchAll(/pts_time:\s*([\d.]+)/g)].map((m) => Math.round(Number(m[1]) * 10) / 10);
+  const err = await runFf(['-hide_banner', '-an', '-i', file, '-vf', `scale=160:-2:flags=fast_bilinear,select='gt(scene,${SHOT})',metadata=print:key=lavfi.scene_score`, '-f', 'null', '-'], { timeoutMs: 10 * 60000 });
+  const all = [...String(err).matchAll(/pts_time:\s*([\d.]+)[\s\S]*?scene_score=([\d.]+)/g)].map((m) => ({ t: Number(m[1]), score: Number(m[2]) })), shots = [];
+  for (const { t } of all) if (t > 0.1 && t - (shots.at(-1) ?? -1) > 0.15) shots.push(Math.round(t * 100) / 100);
+  return { cuts: all.filter((x) => x.score > CUT).map((x) => Math.round(x.t * 10) / 10), shots };
 }
 /** Для сценариста: годится ли видео под часы. */
-export const roadLine = (a) => (a.kind !== 'video' || !a.seen?.cuts ? '' : !a.hasAudio ? 'звука нет: часы дороги не поставить' : a.seen.cuts.length ? `склейки: ${a.seen.cuts.slice(0, 5).map(stamp).join(', ')}` : 'склеек нет, снято без перерыва');
+export const roadLine = (a) => (a.kind !== 'video' || !a.seen?.cuts || a.duration < MIN ? '' : !a.hasAudio ? 'звука нет: часы дороги не поставить' : a.seen.cuts.length ? `склейки: ${a.seen.cuts.slice(0, 5).map(stamp).join(', ')}` : 'склеек нет, снято без перерыва');
 
 /**
  * Сцены с clock → plan.road = { a, b, asset, from, to, sec }: одно видео, сцены подряд. Нельзя — clock снимаем.
@@ -39,12 +43,12 @@ const HOLD = 2.2;
 /** Сколько дополнительно держать последний кадр, если ролик кончается дорогой: успеть прочитать, за сколько дошли. */
 export const roadHold = (road, last) => (road && road.b === last ? HOLD : 0);
 /**
- * Дорога на шкале ролика. shift — сколько сцен добавлено в начало (обложка), X — длина перехода.
+ * Дорога на шкале ролика. shift — сколько сцен добавлено в начало (обложка), X — длина перехода: одна на всех или своя у каждого стыка.
  * → { start, end, until, sec, speed, piece(k, L) } — piece: откуда и как быстро брать кусок сцены k длиной L.
  */
 export function roadTimeline(road, scenes, X, shift = 0) {
   const a = road.a + shift, b = road.b + shift, n = scenes.length, last = b === n - 1;
-  const lead = (k) => (k > 0 ? X / 2 : 0), start = scenes[a].start - lead(a), done = scenes[b].start + scenes[b].dur + (last ? -HOLD : X / 2);
+  const x = (k) => (Array.isArray(X) ? X[k] || 0 : X), lead = (k) => (k > 0 ? x(k) / 2 : 0), start = scenes[a].start - lead(a), done = scenes[b].start + scenes[b].dur + (last ? -HOLD : x(b + 1) / 2);
   // дорога короче, чем рассказ о ней: не замедляем, просто пришли раньше
   const speed = Math.max(1, road.sec / Math.max(1, done - start)), end = start + road.sec / speed;
   return {

@@ -214,11 +214,11 @@ test('видео и фото с просьбой → пост с роликом;
   assert.equal(toChannel().length, 1);
   assert.equal(last().status, 'published');
 });
-test('свой текст диктор читает слово в слово, даже если ИИ всё перепутал; фразу с ценой не читает и говорит об этом', needFf, async () => {
+test('свой текст диктор читает слово в слово и целиком, даже если ИИ всё перепутал: цену владельца называет и напоминает о законе', needFf, async () => {
   plan = PLAN({ scenes: [{ ...scene({}), lines: [2] }, { ...scene({ asset: 2 }), lines: [1] }].map(({ say: _, ...s }) => s) });
   const p = await reel('Смонтируй ролик про Elaf Kinda\nОзвучка: Мы живём рядом с Харамом. Идти семь минут, я засекал! Номер стоит две тысячи риалов. Лифтов три.');
-  assert.equal(spoken[0], 'Мы живём рядом с Харамом. Идти семь минут, я засекал! Лифтов три.');
-  assert.match(texts(), /«Номер стоит две тысячи риалов\.» не озвучил: в ней цена/);
+  assert.equal(spoken[0], 'Мы живём рядом с Харамом. Идти семь минут, я засекал! Номер стоит две тысячи риалов. Лифтов три.');
+  assert.match(texts(), /Проверьте:\n• в ролике: по вашему тексту звучат цены\. С 1 января 2027 реклама/);
   assert.equal(ch.postNotes(p).blocked, false, texts());
   assert.match(asked.filter(isPlan)[0].prompt, /1\. Мы живём[\s\S]*2\. Идти семь/);
   assert.equal(asked.filter(isPlan).length, 3, 'сначала просим исправить, потом раскладываем сами');
@@ -356,7 +356,8 @@ test('исправляя себя, ИИ не меняет текст владе�
   plan = () => (k++ ? own([[1, 2], [3]]) : own([[1], [2, 3]]));
   found = (o, i) => (i === 1 ? [problem()] : []);
   await reel('Смонтируй ролик\nОзвучка: Это наш вход. Лифты тут старые. Идём дальше.');
-  assert.deepEqual(spoken, ['Это наш вход. Лифты тут старые. Идём дальше.', 'Это наш вход. Лифты тут старые. Идём дальше.']);
+  assert.deepEqual(spoken, ['Это наш вход. Лифты тут старые. Идём дальше.'], 'слова те же — голос второй раз не тратим');
+  assert.deepEqual(ch.reelOf(last()).said.slice(1, 3), ['Это наш вход. Лифты тут старые.', 'Идём дальше.']);
   calls = []; k = 0; checked = [];
   plan = (o) => { if (k++) voiceFail = Object.assign(new Error('лимит'), { code: 'voice_day' }); return PLAN({ hook: 'Живы', scenes: [scene({ say: k > 1 ? 'Другие слова.' : 'Идём.' })] }); };
   db.run('DELETE FROM tg_posts'); db.run("DELETE FROM kv WHERE key LIKE 'channel_tg%'");
@@ -467,8 +468,10 @@ test('правка словами пересобирает ролик, текс�
   calls = [];
   await say({ text: 'сделай короче' });
   assert.match(texts(), /в ролике или в тексте/);
+  const v = ch.reelOf(last()).version;
   await press(button(/В ролике/));
-  assert.equal(spoken.length, made + 1);
+  assert.equal(ch.reelOf(last()).version, v + 1, 'ролик собран заново');
+  assert.equal(spoken.length, made, 'слова те же — лимит голоса цел');
 });
 test('владелец просит поменять свою фразу — меняется только она', needFf, async () => {
   const own = (l, edits) => ({ ...PLAN(), scenes: [{ ...scene({}), lines: l }].map(({ say: _, ...s }) => s), ...(edits ? { edits } : {}) });
@@ -476,10 +479,12 @@ test('владелец просит поменять свою фразу — м�
   await reel('Смонтируй ролик\nОзвучка: Это наш вход. Лифты тут старые. Идём дальше.');
   plan = own([1, 3], [{ line: 2, text: '' }]);
   await say({ text: 'убери из ролика фразу про лифты' });
-  assert.equal(spoken.at(-1), 'Это наш вход. Идём дальше.');
+  const now = () => studio.getProject(ch.reelOf(last()).reel).plan.scenes.map((s) => s.say).join(' ');
+  assert.equal(now(), 'Это наш вход. Идём дальше.'); assert.match(texts(), /по просьбе поменял: убрал «Лифты тут старые\.»/);
+  assert.equal(spoken.length, 1, 'фразу вырезали из записи, диктора второй раз не звали');
   plan = own([1, 2], []);
   await say({ text: 'голос спокойнее' });
-  assert.equal(spoken.at(-1), 'Это наш вход. Идём дальше.', 'правка помнится');
+  assert.equal(spoken.at(-1), 'Это наш вход. Идём дальше.', 'правка помнится, а на просьбу о голосе читаем заново');
   // живой звук и обратно: текст владельца ИИ видит, а правки не теряются
   plan = PLAN({ sound: 'place' }); asked = [];
   await press(button(/Живой звук/));
@@ -534,6 +539,15 @@ test('приглашённый человек проходит весь путь
   await press(button(/Опубликовать сейчас/), OTHER);
   assert.equal(last().status, 'published');
   assert.match(texts(), /вышел пост/, 'владелец об этом узнаёт');
+});
+test('кнопка «Править ролик руками»: только владельцу и только когда у панели есть адрес https', needFf, async () => {
+  const link = () => buttons().filter((b) => b.url?.includes('#reel/')).at(-1);
+  await reel(); assert.equal(link(), undefined, 'адреса нет — Telegram такую кнопку не примет');
+  patchConfig({ panel: { publicUrl: 'https://panel.example.org/' }, tgChannel: { people: [{ id: String(OTHER), name: 'М' }] } }); calls = [];
+  try {
+    await reel(); assert.equal(link()?.url, `https://panel.example.org/#reel/${project().id}`); calls = [];
+    await reel('Смонтируй ролик про дорогу от Elaf Kinda', OTHER); assert.ok(buttons().length); assert.equal(buttons().some((b) => b.url?.includes('#reel/')), false, 'у приглашённого нет входа в панель');
+  } finally { patchConfig({ panel: { publicUrl: '' } }); }
 });
 test('/voice: шесть проб, выбранный голос читает ролики канала', needFf, async () => {
   await say({ text: '/voice' });
